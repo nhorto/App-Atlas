@@ -214,7 +214,13 @@ export function analyzeTypeScript(ctx: PluginContext): PluginResult {
             fileId,
             project,
             signals: project.signals,
-            enclosing: (node) => declaredNodeId(node, posKey, registered, fileId),
+            // A Next.js metadata file may re-export a handler in another file.
+            enclosing: (node) => declaredNodeId(
+              node,
+              node.getSourceFile() === bucket.sf ? posKey : normPath(node.getSourceFile().getFilePath()),
+              registered,
+              fileId,
+            ),
           }),
         );
       } catch (err) {

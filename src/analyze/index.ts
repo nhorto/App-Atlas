@@ -20,6 +20,7 @@ import type {
 } from '../model/types.js';
 import { classifyOpenDoors, isAuthRelevant, tallyOpenDoors } from '../model/exposure.js';
 import { accessGateFor, computeAccess, tallyAccess } from '../model/access.js';
+import { nextStaticMetadata } from './boundaries/next-metadata.js';
 import { loadIntent, verifyIntent } from './intent.js';
 import { authProviderForPackage } from './boundaries/catalog.js';
 import { countStaleDocs } from '../model/staleness.js';
@@ -341,7 +342,8 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
       ? null
       : AnalysisCache.open(rootDir, fingerprintProject(project, TOOL_VERSION, pluginOptions));
   if (cache && caching === 'refresh') cache.clear();
-  const plan = cache?.plan(project.files) ?? null;
+  const next = Boolean(project.signals.nextAppDir || project.signals.nextPagesDir);
+  const plan = cache?.plan(project.files, next ? 3 : 1) ?? null;
 
   const warnings = [...project.warnings];
   const nodes: AtlasNode[] = [];
@@ -462,6 +464,7 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
   // Merged once across every language, so a Python route and a TypeScript route land
   // in the same list rather than two parallel ones.
   if (detectBoundaries) {
+    appendAll(findings, nextStaticMetadata(project));
     const boundary = buildBoundaryGraph({
       findings,
       appId,

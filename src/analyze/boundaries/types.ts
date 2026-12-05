@@ -46,6 +46,8 @@ export interface EndpointFinding {
   handlerUnlinked?: boolean;
   /** The code says in as many words that this door is open on purpose — see EndpointMeta. */
   declaredPublic?: boolean;
+  /** Next.js serves this reserved metadata file directly or runs its function to generate it. */
+  nextMetadata?: 'static' | 'function';
   /**
    * The route was registered on a router that arrived as a function parameter whose
    * type is definitionally a sub-group (`*gin.RouterGroup`), so its prefix was decided
@@ -215,6 +217,8 @@ export interface GuardFinding {
   nodeId: string | null;
   /** Set when scope is `matcher`: Next.js-style path patterns. */
   matchers: string[];
+  /** Use Next.js URL matching, including exclusions and uncertain coverage of dynamic routes. */
+  nextMiddleware?: boolean;
   /**
    * The router variable a matcher was written on, when it was written on one.
    *

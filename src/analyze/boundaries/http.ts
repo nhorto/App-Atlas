@@ -38,6 +38,8 @@ import {
 } from './ast.js';
 import { unreadHead } from './address.js';
 import { guardAt, guardFromName } from './auth.js';
+import { nextIdentityRefusal } from './next-auth.js';
+import { nextMetadataAddress, nextMetadataDoor } from './next-metadata.js';
 import { declarationStops, handlerFunction, middlewareStop, routeStops, stopAtTop, stopGuard } from './stops.js';
 import type {
   ArgPosition,
@@ -58,6 +60,7 @@ const ROUTER_METHODS = new Set([...HTTP_METHODS.map((m) => m.toLowerCase()), 'al
 // Next.js — the file system is the router
 // ---------------------------------------------------------------------------
 
+/** Finds Next.js doors at their reserved route files and exported server actions. */
 export const nextRoutesDetector: BoundaryDetector = {
   id: 'next-routes',
   enabled: (ctx) => Boolean(ctx.signals.nextAppDir || ctx.signals.nextPagesDir),
@@ -71,6 +74,23 @@ export const nextRoutesDetector: BoundaryDetector = {
       const base = fileBase(rest);
       if (base === 'route') return appRouteHandlers(ctx, rest);
       if (base === 'page') return appPage(ctx, rest);
+      const address = nextMetadataAddress(rest);
+      if (address) {
+        const variant = address === '/sitemap.xml' ? 'generateSitemaps' : 'generateImageMetadata';
+        if (ctx.sf.getExportedDeclarations().has(variant)) return;
+        const local = defaultExport(ctx.sf);
+        const reExport = ctx.sf.getExportDeclarations().find((decl) => decl.getNamedExports().some((name) =>
+          (name.getAliasNode()?.getText() ?? name.getName()) === 'default'));
+        const component = local ?? (reExport ? ctx.sf.getExportedDeclarations().get('default')?.[0] : undefined);
+        if (component && !component.getSourceFile().isDeclarationFile()) {
+          const { guards } = nextHandlerStops(component, ctx);
+          const handlerId = ctx.enclosing(component);
+          const metadata = nextMetadataDoor(address, ctx.site(local ?? reExport ?? ctx.sf, address), guards, 'function', handlerId);
+          if (handlerId === ctx.fileId && reExport && !local) metadata.handlerUnlinked = true;
+          ctx.emit(metadata);
+          return;
+        }
+      }
     }
 
     if (pagesDir && isUnder(relPath, pagesDir)) {
@@ -93,7 +113,7 @@ function appRouteHandlers(ctx: DetectorContext, rest: string): void {
     if (!decl) continue;
     found = true;
     // The stop-the-caller rule on the handler's own top: `if (!session) return 401`.
-    const stops = declarationStops(decl, ctx);
+    const stops = nextHandlerStops(decl, ctx);
     ctx.emit({
       type: 'endpoint',
       endpointKind: 'http-route',
@@ -137,7 +157,7 @@ function appPage(ctx: DetectorContext, rest: string): void {
   const component = defaultExport(ctx.sf);
   // A page refuses by redirecting to sign-in (or `notFound()`) when nobody is signed in.
   // Reading the session and rendering anyway is not that, and earns nothing here.
-  const stops = component ? declarationStops(component, ctx) : { guards: [], firstCalls: [] };
+  const stops = component ? nextHandlerStops(component, ctx) : { guards: [], firstCalls: [] };
   ctx.emit({
     type: 'endpoint',
     endpointKind: 'http-route',
@@ -155,6 +175,13 @@ function appPage(ctx: DetectorContext, rest: string): void {
     handlerId: component ? ctx.enclosing(component) : ctx.fileId,
   });
   serverActions(ctx);
+}
+
+function nextHandlerStops(decl: Node, ctx: DetectorContext): ReturnType<typeof declarationStops> {
+  const stops = declarationStops(decl, ctx);
+  if (stops.guards.length) return stops;
+  const refusal = nextIdentityRefusal(decl, ctx);
+  return refusal ? { ...stops, guards: [refusal] } : stops;
 }
 
 function pagesRouterFile(ctx: DetectorContext, rest: string): void {
@@ -182,7 +209,8 @@ function pagesRouterFile(ctx: DetectorContext, rest: string): void {
 /**
  * Server actions are the quietest door in a Next.js app: an exported async function
  * that any browser can invoke. Worth surfacing precisely because they do not look
- * like an endpoint.
+ * like an endpoint. Read their own missing-sign-in branch before following their
+ * references, so a session lookup linked from elsewhere cannot stand in for a refusal.
  */
 function serverActions(ctx: DetectorContext): void {
   const fileLevel = fileHasDirective(ctx.sf, 'use server');
@@ -191,6 +219,7 @@ function serverActions(ctx: DetectorContext): void {
     if (!fn.isExported() && !fn.isDefaultExport()) continue;
     if (!fileLevel && !hasDirective(fn, 'use server')) continue;
     const name = fn.getName() ?? 'default';
+    const refusal = nextIdentityRefusal(fn, ctx);
     ctx.emit({
       type: 'endpoint',
       endpointKind: 'server-action',
@@ -200,7 +229,7 @@ function serverActions(ctx: DetectorContext): void {
       route: null,
       framework: 'Next.js',
       writes: true,
-      guards: [],
+      guards: refusal ? [refusal] : [],
       site: ctx.site(fn, `${name}()`),
       handlerId: ctx.enclosing(fn),
     });
@@ -211,6 +240,7 @@ function serverActions(ctx: DetectorContext): void {
     if (!init || !(Node.isArrowFunction(init) || Node.isFunctionExpression(init))) continue;
     if (!decl.getVariableStatement()?.isExported()) continue;
     if (!fileLevel && !hasDirective(init, 'use server')) continue;
+    const refusal = nextIdentityRefusal(decl, ctx);
     ctx.emit({
       type: 'endpoint',
       endpointKind: 'server-action',
@@ -220,7 +250,7 @@ function serverActions(ctx: DetectorContext): void {
       route: null,
       framework: 'Next.js',
       writes: true,
-      guards: [],
+      guards: refusal ? [refusal] : [],
       site: ctx.site(decl, `${decl.getName()}()`),
       handlerId: ctx.enclosing(decl),
     });

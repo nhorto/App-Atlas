@@ -343,6 +343,19 @@ function decide(
   }
 
   const reader = meta.guards.find((g) => !guardRefuses(g));
+  if (meta.nextMetadata) {
+    const metadataEffect = meta.nextMetadata === 'function' ? effects(node) : null;
+    if (reader || meta.identityOnly || meta.writes || metadataEffect) {
+      return {
+        verdict: 'unknown',
+        reason: 'the metadata route uses identity or data, so App Atlas could not tell whether it is public',
+        receipt: [doorSite, metadataEffect?.site].filter((at): at is CodeSite => Boolean(at)),
+        source: 'code',
+      };
+    }
+    return { verdict: 'intended-open', reason: 'Next.js serves this metadata for crawlers, browser tabs or link previews',
+      receipt: doorSite ? [doorSite] : [], source: 'convention' };
+  }
   if (meta.method === 'PAGE' && !meta.writes) {
     if (reader) {
       return {

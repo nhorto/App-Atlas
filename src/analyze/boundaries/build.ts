@@ -44,6 +44,7 @@ import { declaredWorkerServices } from './outbound.js';
 import { workerEnvDoc, workerForFile } from './env.js';
 import { classifyZone } from '../zones.js';
 import { isCatchAllMatcher, matcherMatches } from './auth.js';
+import { nextMatcherCoverage } from './next-middleware.js';
 import { allowCovers } from './stops.js';
 import { answersTo, composeRoutePrefixes, moduleOf, mountGraph, routerKey as moduleRouterKey } from './mounts.js';
 import {
@@ -535,6 +536,8 @@ function collectEndpoints(input: BuildInput): Map<string, MergedEndpoint> {
       if (!declaredInTest(finding)) delete existing.meta.declaredInTest;
       existing.meta.sites.push(finding.site);
       existing.meta.writes = existing.meta.writes || finding.writes;
+      // An ordinary route also claiming this address cancels the metadata convention.
+      if (existing.meta.nextMetadata !== finding.nextMetadata) delete existing.meta.nextMetadata;
       for (const guard of finding.guards) existing.meta.guards.push(guard);
       if (finding.handlerId) existing.handlerIds.add(finding.handlerId);
       if (finding.handlerId && finding.handlerIsScope) existing.scopeIds.add(finding.handlerId);
@@ -564,6 +567,7 @@ function collectEndpoints(input: BuildInput): Map<string, MergedEndpoint> {
         ...(finding.generatedEntry ? { generatedEntry: true } : {}),
         ...(finding.handlerUnlinked ? { handlerUnlinked: true } : {}),
         ...(finding.declaredPublic ? { declaredPublic: true } : {}),
+        ...(finding.nextMetadata ? { nextMetadata: finding.nextMetadata } : {}),
         ...(declaredInTest(finding) ? { declaredInTest: true } : {}),
         ...(finding.supabaseFunction ? { supabaseFunction: finding.supabaseFunction } : {}),
         ...(finding.firstCalls?.length ? { firstCalls: [...finding.firstCalls] } : {}),
@@ -1147,6 +1151,7 @@ function applyGuards(
   handoffs: RouterHandoffFinding[],
 ): void {
   const byFile = new Map<string, GuardFinding[]>();
+  const byHandler = new Map<string, GuardFinding[]>();
   const matchers: GuardFinding[] = [];
 
   const mountedAt = mountGraph(builds, mounts);
@@ -1162,6 +1167,11 @@ function applyGuards(
     const list = byFile.get(file);
     if (list) list.push(guard);
     else byFile.set(file, [guard]);
+    if (guard.nodeId && guard.scope === 'node') {
+      const entries = byHandler.get(guard.nodeId);
+      if (entries) entries.push(guard);
+      else byHandler.set(guard.nodeId, [guard]);
+    }
   }
 
   const above = registeredAboveTheGate(mountedAt, builds, handoffs);
@@ -1177,11 +1187,15 @@ function applyGuards(
     // APP_GUARD means, and immich's 46 unresolved-prefix routes are exactly as
     // behind its global AuthGuard as the 224 readable ones. HTTP routes only —
     // a server action or an IPC channel is not what a route middleware serves.
-    const covers = (guard: GuardFinding): boolean =>
-      onRouter(endpoint, guard) &&
-      (addressable
+    const nextCoverage = (guard: GuardFinding) => guard.matchers.map((matcher) => nextMatcherCoverage(matcher, route));
+    const covers = (guard: GuardFinding): boolean => {
+      if (guard.nextMiddleware) {
+        return endpoint.meta.framework === 'Next.js' && nextCoverage(guard).some((coverage) => coverage !== 'none');
+      }
+      return onRouter(endpoint, guard) && (addressable
         ? guard.matchers.some((matcher) => matcherMatches(matcher, route as string) || isCatchAllMatcher(matcher))
         : endpoint.kind === 'http-route' && guard.matchers.some(isCatchAllMatcher));
+    };
 
     // Asked once, and answered for the whole endpoint rather than for one of the ways
     // its check reaches it. `app.use(requireAuth)` in the file that also *defines*
@@ -1234,6 +1248,13 @@ function applyGuards(
       // of its handler (#255). `mountAdmin` imports `requireAdmin` for the door on the
       // line above; the door below it references nothing and is guarded by nothing.
       if (endpoint.scopeIds.has(handlerId)) continue;
+      if (endpoint.meta.nextMetadata === 'function') {
+        // The metadata file can re-export a handler. Match that handler's own
+        // checks even when the public route and the implementation are in different files.
+        for (const guard of byHandler.get(handlerId) ?? []) {
+          if (!gated.has(head(guard.guard.name))) pushGuard(endpoint, guard.guard);
+        }
+      }
       for (const hop of reached.get(handlerId) ?? []) {
         const through = guardThroughHops(hop);
         if (gated.has(head(through.name))) continue;
@@ -1253,7 +1274,9 @@ function applyGuards(
       }
       // An app-wide check that waves this door through by name (a `PUBLIC` set in an `onRequest` hook).
       // The door is open on purpose, and the allow-list line is its receipt.
-      if (guard.except && addressable && guard.except.some((entry) => allowCovers(entry, route as string))) {
+      const partial = guard.nextMiddleware &&
+        (guard.exceptUnread || !nextCoverage(guard).includes('all'));
+      if (!partial && guard.except && addressable && guard.except.some((entry) => allowCovers(entry, route as string))) {
         if (!endpoint.meta.declaredInTest) {
           const at = guard.exceptAt ?? { path: guard.guard.path ?? '', line: guard.guard.line ?? 1 };
           endpoint.meta.allowListed ??= { path: at.path, line: at.line, nodeId: null, check: guard.guard.name };
@@ -1262,7 +1285,7 @@ function applyGuards(
       }
       // An app-wide check that lets some requests through on a condition App Atlas could
       // not read. Whether this door is one of them is not known, so it is not checked.
-      if (guard.exceptUnread) {
+      if (guard.exceptUnread || partial) {
         if (!endpoint.meta.declaredInTest) {
           endpoint.meta.gateUnclear ??= {
             path: guard.guard.path ?? '',

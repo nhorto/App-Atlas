@@ -481,7 +481,7 @@ function detectFrameworks(pkg: Record<string, unknown> | null, signals: ProjectS
  * Applies the repo's root .gitignore. Generated code is the single biggest source of
  * noise in these maps, and .gitignore is the most reliable signal for it.
  */
-function applyGitignore(root: string, relPaths: string[]): string[] {
+export function applyGitignore(root: string, relPaths: string[]): string[] {
   const gitignorePath = path.join(root, '.gitignore');
   if (!fs.existsSync(gitignorePath)) return relPaths;
   try {

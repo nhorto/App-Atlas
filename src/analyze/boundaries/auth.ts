@@ -30,9 +30,9 @@ import {
   looksLikeRouter,
   objectProp,
   permitsEverything,
-  stringArray,
 } from './ast.js';
 import type { BoundaryDetector, DetectorContext } from './types.js';
+import { nextMatcherConfig } from './next-middleware.js';
 import { gateStop, middlewareFunction, projectFunction, refusalIn } from './stops.js';
 import type { Stop } from './stops.js';
 
@@ -1017,22 +1017,22 @@ function routeSpec(arg: Node): { path: string; method: string | null } | null {
 
 const MIDDLEWARE_FILES = new Set(['middleware.ts', 'middleware.js', 'src/middleware.ts', 'src/middleware.js']);
 
+/** Reads refusals in Next.js middleware and the URL patterns that send requests through it. */
 export const middlewareDetector: BoundaryDetector = {
   id: 'next-middleware',
-  enabled: (ctx) => MIDDLEWARE_FILES.has(ctx.ref.relPath),
+  enabled: (ctx) => MIDDLEWARE_FILES.has(ctx.ref.relPath)
+    && Boolean(ctx.signals.nextAppDir || ctx.signals.nextPagesDir),
   fileScan(ctx) {
-    // No `config.matcher` means Next.js runs the middleware on every request.
-    const matchers = readMatchers(ctx.sf);
-    const covers = matchers.length > 0 ? matchers : ['/:path*'];
+    const { paths, conditional } = nextMatcherConfig(ctx.sf);
 
     // Read with the app-wide gate rule first: whether it refuses a stranger, and which
     // paths it waves through before doing so. A hand-written middleware that answers 401
     // imports no auth library and calls nothing named like a check, and is still a check.
-    const entry = middlewareEntry(ctx.sf);
+    const entry = middlewareEntry(ctx);
     const gate = entry ? gateStop(entry, 2) : null;
     if (gate) {
       const named = middlewareGuard(ctx);
-      ctx.emit({
+      const finding = {
         type: 'guard',
         guard: {
           name: named?.name ?? 'middleware',
@@ -1046,24 +1046,28 @@ export const middlewareDetector: BoundaryDetector = {
         },
         scope: 'matcher',
         nodeId: null,
-        matchers: covers,
+        nextMiddleware: true,
         ...(gate.allow.length > 0 ? { except: gate.allow, exceptAt: { path: ctx.ref.relPath, line: gate.allowLine ?? 1 } } : {}),
         ...(gate.unclear ? { exceptUnread: true } : {}),
         sourceId: ctx.fileId,
-      });
+      } as const;
+      if (paths.length) ctx.emit({ ...finding, matchers: paths });
+      if (conditional.length) ctx.emit({ ...finding, matchers: conditional, exceptUnread: true });
       return;
     }
 
     const guard = middlewareGuard(ctx);
     if (!guard) return;
-    ctx.emit({
+    const finding = {
       type: 'guard',
       guard,
       scope: 'matcher',
       nodeId: null,
-      matchers: covers,
+      nextMiddleware: true,
       sourceId: ctx.fileId,
-    });
+    } as const;
+    if (paths.length) ctx.emit({ ...finding, matchers: paths });
+    if (conditional.length) ctx.emit({ ...finding, matchers: conditional, exceptUnread: true });
   },
 };
 
@@ -1076,6 +1080,8 @@ function middlewareGuard(ctx: DetectorContext): GuardInfo | null {
   // asks `gateStop` first). Whether it refuses is read from its code, not from which
   // library it imports: `clerkMiddleware()` on its own makes every route public.
   const evidence: Pick<GuardInfo, 'basis' | 'refusal'> = { basis: 'session-read' };
+  const expression = ctx.sf.getExportAssignment((node) => !node.isExportEquals())?.getExpression()
+    ?? ctx.sf.getVariableDeclaration('middleware')?.getInitializer();
   for (const binding of ctx.imports.values()) {
     if (!binding.external) continue;
     const provider = authProviderForPackage(binding.module);
@@ -1087,8 +1093,12 @@ function middlewareGuard(ctx: DetectorContext): GuardInfo | null {
         path: ctx.ref.relPath,
         line: 1,
         confidence: 'likely',
-        // next-auth's `withAuth` and Clerk's older `authMiddleware` refuse by default.
-        ...(LIBRARY_GATES.has(binding.local) ? { basis: 'library' as const } : evidence),
+        // Count the default behavior only when the library gate is actually wired
+        // and receives no options that could let anonymous callers through.
+        ...(LIBRARY_GATES.get(binding.imported) === binding.module &&
+          expression && Node.isCallExpression(expression) && !expression.getArguments().length &&
+          expression.getExpression().getText() === binding.local
+          ? { basis: 'library' as const } : evidence),
       };
     }
   }
@@ -1105,43 +1115,34 @@ function middlewareGuard(ctx: DetectorContext): GuardInfo | null {
 }
 
 /** Library middleware whose default is to refuse a signed-out visitor. */
-const LIBRARY_GATES = new Set(['withAuth', 'authMiddleware']);
+const LIBRARY_GATES = new Map([['withAuth', 'next-auth'], ['authMiddleware', '@clerk/nextjs']]);
 
 /** The function Next.js runs as middleware: `export function middleware`, or the default export. */
-function middlewareEntry(sf: SourceFile): Node | null {
+function middlewareEntry(ctx: DetectorContext): Node | null {
+  const { sf } = ctx;
   const named = sf.getFunction('middleware');
   if (named?.isExported()) return named;
   for (const decl of sf.getVariableDeclarations()) {
     if (decl.getName() !== 'middleware' || !decl.isExported()) continue;
     const init = decl.getInitializer();
-    if (init) return middlewareFunction(init) ?? innerFunction(init);
+    if (init) return middlewareFunction(init) ?? clerkCallback(init, ctx);
   }
   const def = sf.getDefaultExportSymbol()?.getDeclarations()[0];
   if (!def) return null;
   if (Node.isFunctionDeclaration(def)) return def;
   if (Node.isExportAssignment(def)) {
     const expr = def.getExpression();
-    return middlewareFunction(expr) ?? innerFunction(expr);
+    return middlewareFunction(expr) ?? clerkCallback(expr, ctx);
   }
   return null;
 }
 
 /** `clerkMiddleware(async (auth, req) => …)` — the function handed to a wrapper. */
-function innerFunction(node: Node): Node | null {
+function clerkCallback(node: Node, ctx: DetectorContext): Node | null {
   if (!Node.isCallExpression(node)) return null;
+  const binding = ctx.imports.get(node.getExpression().getText());
+  if (!binding?.external || binding.module !== '@clerk/nextjs' || binding.imported !== 'clerkMiddleware') return null;
   return node.getArguments().find((a) => Node.isArrowFunction(a) || Node.isFunctionExpression(a)) ?? null;
-}
-
-function readMatchers(sf: SourceFile): string[] {
-  for (const decl of sf.getVariableDeclarations()) {
-    if (decl.getName() !== 'config') continue;
-    const init = decl.getInitializer();
-    if (!init || !Node.isObjectLiteralExpression(init)) continue;
-    const prop = init.getProperty('matcher');
-    if (!prop || !Node.isPropertyAssignment(prop)) continue;
-    return stringArray(prop.getInitializer());
-  }
-  return [];
 }
 
 // ---------------------------------------------------------------------------

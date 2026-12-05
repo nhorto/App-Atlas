@@ -528,6 +528,8 @@ export interface EndpointMeta {
    * decisions on the worry list. Neither is what the author wrote down.
    */
   declaredPublic?: boolean;
+  /** The App Router serves this metadata file directly or generates it from a function. */
+  nextMetadata?: 'static' | 'function';
   /**
    * The suite declared this door, not the app (#247). Nobody can knock on it: it exists
    * for the length of a test run, inside a server the harness stood up.
