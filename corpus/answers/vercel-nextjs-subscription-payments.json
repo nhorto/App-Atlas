@@ -137,6 +137,164 @@
       "check": "getUser and missing-user throw",
       "where": "utils/stripe/server.ts:122",
       "why": "Throws if getUser returns no user, before accessing Stripe customer and portal operations."
+    },
+    {
+      "method": "GET",
+      "route": "/rest/v1/users",
+      "truth": "checked",
+      "check": "Supabase row-level security",
+      "where": "supabase/migrations/20230530034630_init.sql:15",
+      "why": "Supabase applies the row policy before returning or changing rows. The authenticated user ID must match the row owner."
+    },
+    {
+      "method": "POST",
+      "route": "/rest/v1/users",
+      "truth": "checked",
+      "check": "Supabase row-level security",
+      "where": "supabase/migrations/20230530034630_init.sql:15",
+      "why": "Row-level security denies this operation to ordinary clients because there is no applicable policy. The privileged service role can bypass row-level policies."
+    },
+    {
+      "method": "PATCH",
+      "route": "/rest/v1/users",
+      "truth": "checked",
+      "check": "Supabase row-level security",
+      "where": "supabase/migrations/20230530034630_init.sql:15",
+      "why": "Supabase applies the row policy before returning or changing rows. The authenticated user ID must match the row owner."
+    },
+    {
+      "method": "DELETE",
+      "route": "/rest/v1/users",
+      "truth": "checked",
+      "check": "Supabase row-level security",
+      "where": "supabase/migrations/20230530034630_init.sql:15",
+      "why": "Row-level security denies this operation to ordinary clients because there is no applicable policy. The privileged service role can bypass row-level policies."
+    },
+    {
+      "method": "GET",
+      "route": "/rest/v1/customers",
+      "truth": "checked",
+      "check": "Supabase row-level security",
+      "where": "supabase/migrations/20230530034630_init.sql:44",
+      "why": "Row-level security denies this operation to ordinary clients because there is no applicable policy. The privileged service role can bypass row-level policies."
+    },
+    {
+      "method": "POST",
+      "route": "/rest/v1/customers",
+      "truth": "checked",
+      "check": "Supabase row-level security",
+      "where": "supabase/migrations/20230530034630_init.sql:44",
+      "why": "Row-level security denies this operation to ordinary clients because there is no applicable policy. The privileged service role can bypass row-level policies."
+    },
+    {
+      "method": "PATCH",
+      "route": "/rest/v1/customers",
+      "truth": "checked",
+      "check": "Supabase row-level security",
+      "where": "supabase/migrations/20230530034630_init.sql:44",
+      "why": "Row-level security denies this operation to ordinary clients because there is no applicable policy. The privileged service role can bypass row-level policies."
+    },
+    {
+      "method": "DELETE",
+      "route": "/rest/v1/customers",
+      "truth": "checked",
+      "check": "Supabase row-level security",
+      "where": "supabase/migrations/20230530034630_init.sql:44",
+      "why": "Row-level security denies this operation to ordinary clients because there is no applicable policy. The privileged service role can bypass row-level policies."
+    },
+    {
+      "method": "GET",
+      "route": "/rest/v1/products",
+      "truth": "public-ok",
+      "where": "supabase/migrations/20230530034630_init.sql:65",
+      "why": "The public SELECT policy permits reads of the catalog through the hosted API."
+    },
+    {
+      "method": "POST",
+      "route": "/rest/v1/products",
+      "truth": "checked",
+      "check": "Supabase row-level security",
+      "where": "supabase/migrations/20230530034630_init.sql:65",
+      "why": "Row-level security denies this operation to ordinary clients because there is no applicable policy. The privileged service role can bypass row-level policies."
+    },
+    {
+      "method": "PATCH",
+      "route": "/rest/v1/products",
+      "truth": "checked",
+      "check": "Supabase row-level security",
+      "where": "supabase/migrations/20230530034630_init.sql:65",
+      "why": "Row-level security denies this operation to ordinary clients because there is no applicable policy. The privileged service role can bypass row-level policies."
+    },
+    {
+      "method": "DELETE",
+      "route": "/rest/v1/products",
+      "truth": "checked",
+      "check": "Supabase row-level security",
+      "where": "supabase/migrations/20230530034630_init.sql:65",
+      "why": "Row-level security denies this operation to ordinary clients because there is no applicable policy. The privileged service role can bypass row-level policies."
+    },
+    {
+      "method": "GET",
+      "route": "/rest/v1/prices",
+      "truth": "public-ok",
+      "where": "supabase/migrations/20230530034630_init.sql:98",
+      "why": "The public SELECT policy permits reads of the catalog through the hosted API."
+    },
+    {
+      "method": "POST",
+      "route": "/rest/v1/prices",
+      "truth": "checked",
+      "check": "Supabase row-level security",
+      "where": "supabase/migrations/20230530034630_init.sql:98",
+      "why": "Row-level security denies this operation to ordinary clients because there is no applicable policy. The privileged service role can bypass row-level policies."
+    },
+    {
+      "method": "PATCH",
+      "route": "/rest/v1/prices",
+      "truth": "checked",
+      "check": "Supabase row-level security",
+      "where": "supabase/migrations/20230530034630_init.sql:98",
+      "why": "Row-level security denies this operation to ordinary clients because there is no applicable policy. The privileged service role can bypass row-level policies."
+    },
+    {
+      "method": "DELETE",
+      "route": "/rest/v1/prices",
+      "truth": "checked",
+      "check": "Supabase row-level security",
+      "where": "supabase/migrations/20230530034630_init.sql:98",
+      "why": "Row-level security denies this operation to ordinary clients because there is no applicable policy. The privileged service role can bypass row-level policies."
+    },
+    {
+      "method": "GET",
+      "route": "/rest/v1/subscriptions",
+      "truth": "checked",
+      "check": "Supabase row-level security",
+      "where": "supabase/migrations/20230530034630_init.sql:137",
+      "why": "Supabase applies the row policy before returning or changing rows. The authenticated user ID must match the row owner."
+    },
+    {
+      "method": "POST",
+      "route": "/rest/v1/subscriptions",
+      "truth": "checked",
+      "check": "Supabase row-level security",
+      "where": "supabase/migrations/20230530034630_init.sql:137",
+      "why": "Row-level security denies this operation to ordinary clients because there is no applicable policy. The privileged service role can bypass row-level policies."
+    },
+    {
+      "method": "PATCH",
+      "route": "/rest/v1/subscriptions",
+      "truth": "checked",
+      "check": "Supabase row-level security",
+      "where": "supabase/migrations/20230530034630_init.sql:137",
+      "why": "Row-level security denies this operation to ordinary clients because there is no applicable policy. The privileged service role can bypass row-level policies."
+    },
+    {
+      "method": "DELETE",
+      "route": "/rest/v1/subscriptions",
+      "truth": "checked",
+      "check": "Supabase row-level security",
+      "where": "supabase/migrations/20230530034630_init.sql:137",
+      "why": "Row-level security denies this operation to ordinary clients because there is no applicable policy. The privileged service role can bypass row-level policies."
     }
   ],
   "otherDoors": [],
@@ -147,7 +305,8 @@
       "where": "utils/supabase/server.ts:11",
       "aliases": [
         "Supabase Database",
-        "Database"
+        "Database",
+        "Supabase Postgres"
       ]
     }
   ],
@@ -206,5 +365,5 @@
     }
   ],
   "realProblems": [],
-  "notes": "The single /signin/:id registration includes both public forms and the session-restricted update_password view. The label describes the registration’s ordinary public entry, with the restrictive branch noted in why. The two legacy starters were requested examples and are not asserted to have agent provenance."
+  "notes": "The single /signin/:id registration includes both public forms and the session-restricted update_password view. The label describes the registration’s ordinary public entry, with the restrictive branch noted in why. The two legacy starters were requested examples and are not asserted to have agent provenance. Hosted Supabase PostgREST routes use the standard public-schema exposure and the pinned migration policies. A deployment that restricts the exposed schemas can remove those routes."
 }
