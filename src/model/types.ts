@@ -538,6 +538,13 @@ export interface EndpointMeta {
    * `atlas.json`'s `guards` list is matched against. Names as written: `requireAgent`.
    */
   firstCalls?: string[];
+  /**
+   * The code answering this door was only pinned down to the scope that registered it
+   * (an inline handler inside a file or a setup function), not to a function of its own.
+   * What that scope does is not what this door does, so a door like this is never
+   * called open — only checked, open on purpose, or couldn't tell.
+   */
+  handlerIsScope?: boolean;
   /** Cron expression, when a scheduler is what knocks. */
   schedule?: string;
   /** Only on the single `env` endpoint. */

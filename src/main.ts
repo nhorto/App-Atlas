@@ -309,6 +309,10 @@ async function produceAtlas(
   const carried = {
     ...(atlas.meta.stats.unreadLanguages?.length ? { unreadLanguages: atlas.meta.stats.unreadLanguages } : {}),
     ...(atlas.meta.stats.unreadFrameworks?.length ? { unreadFrameworks: atlas.meta.stats.unreadFrameworks } : {}),
+    // The access gate and the unread-registration count are facts about the run, not the
+    // nodes, and would vanish in this recount the same way (WP2).
+    ...(atlas.meta.stats.accessGate ? { accessGate: atlas.meta.stats.accessGate } : {}),
+    ...(atlas.meta.stats.unreadRoutes ? { unreadRoutes: atlas.meta.stats.unreadRoutes } : {}),
   };
   atlas.meta.stats = { ...computeStats(atlas.nodes, atlas.edges), ...carried };
 

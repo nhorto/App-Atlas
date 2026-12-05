@@ -18,6 +18,7 @@ import type {
   Zone,
 } from '../model/types.js';
 import { classifyOpenDoors, isAuthRelevant, tallyOpenDoors } from '../model/exposure.js';
+import { accessGateFor, computeAccess, tallyAccess } from '../model/access.js';
 import { authProviderForPackage } from './boundaries/catalog.js';
 import { countStaleDocs } from '../model/staleness.js';
 import { FORMAT_VERSION, makeAppId, makeEdgeId } from '../model/types.js';
@@ -27,7 +28,7 @@ import { headCommit } from '../util/head.js';
 import { classifyArchetype } from './archetype.js';
 import { buildBoundaryGraph } from './boundaries/build.js';
 import { buildExportDoors } from './boundaries/exports.js';
-import type { BoundaryFinding } from './boundaries/types.js';
+import type { BoundaryFinding, RouteUnreadFinding } from './boundaries/types.js';
 import { AnalysisCache, fingerprintProject } from './cache.js';
 import { buildModuleTree } from './modules.js';
 import { declaredEntryFor, frameworkOwnerOf } from './owned.js';
@@ -562,6 +563,23 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
     if (node) node.meta.open = verdict;
   }
 
+  // The one access verdict per door (checked / open on purpose / couldn't tell / open),
+  // built from everything stamped above. Every surface reads `meta.access` and nothing
+  // else, so the CLI, ATLAS.md, the browser and MCP cannot disagree about a door.
+  const unreadRouteFindings = findings.filter((f): f is RouteUnreadFinding => f.type === 'route-unread');
+  const accessGate = accessGateFor(nodes, {
+    frameworks: project.frameworks,
+    unreadFrameworks: frameworksWithoutRouteReader(project.frameworks),
+    unreadRoutes: unreadRouteFindings.length,
+    firstUnreadRoute: unreadRouteFindings[0]
+      ? { path: unreadRouteFindings[0].path, line: unreadRouteFindings[0].line, nodeId: null }
+      : null,
+  });
+  for (const [id, access] of computeAccess(nodes, liveEdges, { gate: accessGate })) {
+    const node = byId.get(id);
+    if (node) node.meta.access = access;
+  }
+
   options.onProgress?.('Building the map', 1, 1);
 
   // Read last, so it names the commit the analysis finished on rather than one a commit
@@ -594,6 +612,10 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
         // Read off the manifest for the same reason: no node was ever built for these
         // routes, so nothing downstream can recover the fact that they exist (#257).
         ...(unreadFrameworks.length > 0 ? { unreadFrameworks } : {}),
+        // Facts from the run, not from the nodes, so they are stamped here (and carried
+        // across the CLI's recount in main.ts for the same reason as the two above).
+        accessGate,
+        ...(unreadRouteFindings.length > 0 ? { unreadRoutes: unreadRouteFindings.length } : {}),
       },
       incremental: { reused, analyzed },
       // Written down rather than inferred later, because every one of these facts is
@@ -1026,6 +1048,9 @@ export function computeStats(nodes: AtlasNode[], edges: AtlasEdge[]): AtlasStats
     // ran and refused nobody. The split exists so each row can say what that was, not
     // so the total can shrink (#237).
     unprotectedRoutes: open.worthALook + open.identityOnly,
+    // The verdicts written on each door, counted. The CLI, ATLAS.md, the browser and MCP
+    // all quote this one tally.
+    access: tallyAccess(nodes),
     // Inside the number above, and said anyway. On directus that fold is 219 of 245, so
     // without these two the headline could not reach the thing 89% of it was made of —
     // and #237 wrote the per-door sentence for exactly that reader (#284).

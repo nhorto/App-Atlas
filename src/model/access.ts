@@ -1,0 +1,578 @@
+/**
+ * @fileoverview The one answer to "can a stranger use this door?" — worked out once,
+ * here, and written onto every door so the CLI, ATLAS.md, the browser and MCP all say
+ * the same thing.
+ *
+ * Every door a stranger can knock on gets exactly one of four verdicts:
+ *
+ *   - **checked** — code on its path stops a caller who has no identity or token before
+ *     the real work. The receipt is the refusal itself (`auth.ts:104 throw new
+ *     HttpError(401, …)`), never a name that merely sounds like a check.
+ *   - **open on purpose** — public by nature (signing in, a health check, a page that
+ *     shows everyone the same thing, a webhook that checks its sender's signature), let
+ *     through by name by the app's own gate, or declared public in `atlas.json`.
+ *   - **couldn't tell** — anything not proven either way, with the reason. Never red,
+ *     and never counted as unprotected.
+ *   - **open** — red, and only when App Atlas can write the stranger sentence: "Anyone
+ *     can send POST /x and it will write to the database. I followed the code from A to
+ *     B and nothing stops them." That needs the handler itself (not the file it sits
+ *     in), a real effect, nothing on the path it could not read, and a framework whose
+ *     routing it reads properly.
+ *
+ * The facts all come from the analyzer (`guards` with their `basis`, `open`,
+ * `allowListed`, …); nothing here reads code. Getting a door wrong in the green
+ * direction is the worst thing this tool can do, so every rule below leans the other
+ * way: when in doubt, "couldn't tell".
+ */
+import { isAuthRelevant } from './exposure.js';
+import type {
+  AccessCounts,
+  AccessGate,
+  AtlasEdge,
+  AtlasNode,
+  CodeSite,
+  DoorAccess,
+  EndpointMeta,
+  GuardInfo,
+  ServiceMeta,
+} from './types.js';
+
+/** What a project's `atlas.json` says about its doors — see `analyze/intent.ts`. */
+export interface IntentFile {
+  /** Where the file is, relative to the repo, for receipts and warnings. */
+  path: string;
+  /** Function names that are checks: a call to one at the top of a handler checks the door. */
+  guards: string[];
+  /** Route patterns that are open on purpose: `/api/auth/*`, `/api/e/:token`. */
+  public: string[];
+  /** One door each, with the reason it is open on purpose: `"GET /api/me": "…"`. */
+  intended: Record<string, string>;
+}
+
+/** Frameworks whose routing App Atlas reads closely enough to ever call a door open. */
+const OPEN_CAPABLE = new Set(['Express', 'Fastify', 'Hono', 'Koa', 'Next.js', 'Next.js App Router']);
+
+/** Services that cost money or send things in the owner's name when called. */
+const PAID_CATEGORIES = new Set(['ai', 'payments', 'email', 'sms']);
+
+/** Calls that only read who is signed in. Never a check on their own. */
+const SESSION_READERS = /(^|\.)(getServerSession|getServerAuthSession|auth|getAuth|getSession|getUser|currentUser|getCurrentUser|validateRequest|ClerkExpressWithAuth|clerkMiddleware)$/;
+
+/** Names the stop-the-caller reader gives a refusal written in the handler itself. */
+const HANDLER_REFUSAL = /^a (401|403|sign-in redirect|not-found answer|refusal) in the handler$/;
+
+/** Whether a door is one this verdict is about: a door a stranger can knock on. */
+export function hasAccessQuestion(meta: EndpointMeta): boolean {
+  return isAuthRelevant(meta) || (meta.endpointKind === 'webhook' && meta.verified === true);
+}
+
+/** Whether a guard is evidence that somebody is turned away, rather than a name or a read. */
+export function guardRefuses(guard: GuardInfo): boolean {
+  if (guard.basis === 'refusal' || guard.basis === 'library') return true;
+  if (guard.basis === 'session-read' || guard.basis === 'name') return false;
+  // Older detectors (decorators, other languages) report checks by their framework's own
+  // vocabulary. Those stand — except the ones that only read the session.
+  return !SESSION_READERS.test(guard.name);
+}
+
+/**
+ * The verdict for every door in the atlas, keyed by node id. Doors that are not about
+ * access (crons, queues, the env bundle) are absent.
+ */
+export function computeAccess(
+  nodes: AtlasNode[],
+  edges: AtlasEdge[],
+  options: { intent?: IntentFile | null; gate?: AccessGate } = {},
+): Map<string, DoorAccess> {
+  const out = new Map<string, DoorAccess>();
+  const effects = effectFinder(nodes, edges);
+  for (const node of nodes) {
+    if (node.kind !== 'endpoint') continue;
+    const meta = node.meta as unknown as EndpointMeta;
+    if (!hasAccessQuestion(meta)) continue;
+    let access = decide(node, meta, options.intent ?? null, effects);
+    // No safety headline means no red either: a door we cannot place in an app we
+    // cannot read is not one we can follow to the end.
+    if (options.gate && !options.gate.readable && access.verdict === 'open') {
+      access = {
+        verdict: 'unknown',
+        reason: options.gate.reason ?? "I can't read how this app registers routes yet",
+        receipt: access.receipt,
+        source: 'code',
+      };
+    }
+    out.set(node.id, access);
+  }
+  return out;
+}
+
+/** How many doors got each verdict, leaving out the ones the test suite declared. */
+export function tallyAccess(nodes: AtlasNode[]): AccessCounts {
+  const counts: AccessCounts = { checked: 0, intendedOpen: 0, unknown: 0, open: 0 };
+  for (const node of nodes) {
+    if (node.kind !== 'endpoint') continue;
+    const meta = node.meta as unknown as EndpointMeta;
+    if (!meta.access || meta.declaredInTest) continue;
+    if (meta.access.verdict === 'checked') counts.checked++;
+    else if (meta.access.verdict === 'intended-open') counts.intendedOpen++;
+    else if (meta.access.verdict === 'open') counts.open++;
+    else counts.unknown++;
+  }
+  return counts;
+}
+
+// ---------------------------------------------------------------------------
+// One door
+// ---------------------------------------------------------------------------
+
+function site(path: string | null, line: number | null, snippet?: string): CodeSite {
+  return { path: path ?? '', line: line ?? 1, nodeId: null, ...(snippet ? { snippet } : {}) };
+}
+
+function where(s: CodeSite | undefined): string {
+  return s && s.path ? `${s.path}:${s.line}` : 'an unknown place';
+}
+
+function doorLabel(meta: EndpointMeta, node: AtlasNode): string {
+  if (meta.method && meta.route && meta.method !== 'PAGE') return `${meta.method} ${meta.route}`;
+  return meta.route ?? node.name;
+}
+
+function decide(
+  node: AtlasNode,
+  meta: EndpointMeta,
+  intent: IntentFile | null,
+  effects: (node: AtlasNode) => Effect | null,
+): DoorAccess {
+  const doorSite = meta.sites[0];
+
+  if (meta.declaredInTest) {
+    return {
+      verdict: 'unknown',
+      reason: 'declared by the test suite — nobody outside a test run can knock on this',
+      receipt: doorSite ? [doorSite] : [],
+      source: 'code',
+    };
+  }
+
+  const refusing = meta.guards.filter(guardRefuses);
+  const onlyInHandler = refusing.length > 0 && refusing.every((g) => HANDLER_REFUSAL.test(g.name));
+  const convention = conventionFor(meta);
+
+  // A sign-in door answers a wrong password with a 401. That is the door working, not a
+  // check on who may use it — so a refusal written in its own handler does not outrank
+  // what the door is for.
+  if (refusing.length > 0 && !(onlyInHandler && convention?.kind === 'sign-in')) {
+    // A named check (requirePerson, the app-wide hook) says more to a reader than the
+    // handler's own 403, which is often about *which* signed-in user may do this.
+    const ranked = [...refusing].sort((a, b) => Number(HANDLER_REFUSAL.test(a.name)) - Number(HANDLER_REFUSAL.test(b.name)));
+    const best = ranked.find((g) => g.refusal) ?? ranked[0];
+    const refusal = best.refusal ?? site(best.path, best.line);
+    const receipt = [refusal];
+    if (best.path && (best.path !== refusal.path || best.line !== refusal.line)) receipt.push(site(best.path, best.line));
+    return {
+      verdict: 'checked',
+      reason: `${best.name} turns away a caller without a valid sign-in or token (${where(refusal)})`,
+      receipt,
+      source: 'code',
+      check: best.name,
+    };
+  }
+
+  if (meta.allowListed) {
+    return {
+      verdict: 'intended-open',
+      reason: `the app-wide check (${meta.allowListed.check}) lets this path through by name, at ${where(meta.allowListed)}`,
+      receipt: [site(meta.allowListed.path, meta.allowListed.line)],
+      source: 'code',
+    };
+  }
+
+  // atlas.json: a check the project names, called first in this handler.
+  const named = intent?.guards.find((name) => (meta.firstCalls ?? []).some((call) => sameName(call, name)));
+  if (named) {
+    return {
+      verdict: 'checked',
+      reason: `${named} is called first, and ${intent!.path} says it is a check`,
+      receipt: doorSite ? [doorSite] : [],
+      source: 'intent-file',
+      check: named,
+    };
+  }
+
+  const declared = intent ? intendedFor(meta, intent) : null;
+  if (declared) {
+    return { verdict: 'intended-open', reason: declared, receipt: doorSite ? [doorSite] : [], source: 'intent-file' };
+  }
+
+  if (meta.endpointKind === 'webhook' && meta.verified) {
+    return {
+      verdict: 'intended-open',
+      reason: "a webhook that checks the sender's signature — the signature is its lock",
+      receipt: doorSite ? [doorSite] : [],
+      source: 'convention',
+    };
+  }
+
+  const open = meta.open;
+  if (open?.kind === 'unreadable' || open?.kind === 'unlinked' || open?.kind === 'generated') {
+    return { verdict: 'unknown', reason: open.because ?? 'App Atlas could not follow this door', receipt: doorSite ? [doorSite] : [], source: 'code' };
+  }
+  if (open?.kind === 'auth-mount') {
+    return { verdict: 'intended-open', reason: open.because ?? 'the door people sign in through', receipt: doorSite ? [doorSite] : [], source: 'convention' };
+  }
+  if (open?.kind === 'declared-public') {
+    return { verdict: 'intended-open', reason: open.because ?? 'the code marks it open on purpose', receipt: doorSite ? [doorSite] : [], source: 'code' };
+  }
+  if (convention) {
+    return { verdict: 'intended-open', reason: convention.reason, receipt: doorSite ? [doorSite] : [], source: 'convention' };
+  }
+
+  if (meta.gateUnclear) {
+    return {
+      verdict: 'unknown',
+      reason: `an app-wide check (${meta.gateUnclear.check}, ${where(meta.gateUnclear)}) lets some requests through on a condition App Atlas couldn't read`,
+      receipt: [site(meta.gateUnclear.path, meta.gateUnclear.line)],
+      source: 'code',
+    };
+  }
+
+  const reader = meta.guards.find((g) => !guardRefuses(g));
+  if (meta.method === 'PAGE' && !meta.writes) {
+    if (reader) {
+      return {
+        verdict: 'unknown',
+        reason: `the page reads who is signed in (${reader.name}) but shows itself to everyone — couldn't tell whether anything private is on it`,
+        receipt: doorSite ? [doorSite] : [],
+        source: 'code',
+      };
+    }
+    const effect = effects(node);
+    if (effect?.reads) {
+      return {
+        verdict: 'unknown',
+        reason: `a page anyone can open that reads ${effect.target} — couldn't tell whether that data is private`,
+        receipt: doorSite ? [doorSite, effect.site] : [effect.site],
+        source: 'code',
+      };
+    }
+    return {
+      verdict: 'intended-open',
+      reason: 'a page that shows everyone the same thing and reads no stored data App Atlas can see',
+      receipt: doorSite ? [doorSite] : [],
+      source: 'convention',
+    };
+  }
+
+  return openOrUnknown(node, meta, reader, effects);
+}
+
+/**
+ * The last step: nothing on the path refuses a stranger. Red only with the stranger
+ * sentence; otherwise "couldn't tell", saying which part of the walk was missing.
+ */
+function openOrUnknown(
+  node: AtlasNode,
+  meta: EndpointMeta,
+  reader: GuardInfo | undefined,
+  effects: (node: AtlasNode) => Effect | null,
+): DoorAccess {
+  const doorSite = meta.sites[0];
+  const receipt = doorSite ? [doorSite] : [];
+  const unknown = (reason: string): DoorAccess => ({ verdict: 'unknown', reason, receipt, source: 'code' });
+
+  if (meta.identityOnly) {
+    return unknown(`${meta.identityOnly} runs in front of it and reads who is calling, but turns nobody away — couldn't tell whether anything further in does`);
+  }
+  if (reader) {
+    return unknown(
+      reader.basis === 'name'
+        ? `calls ${reader.name}, which is named like a check, but App Atlas couldn't read it to see whether it turns anyone away`
+        : `reads who is signed in (${reader.name}) but never turns a signed-out caller away that App Atlas could see`,
+    );
+  }
+  if (!OPEN_CAPABLE.has(meta.framework)) {
+    return unknown(`nothing found turns a stranger away, but App Atlas doesn't read ${meta.framework} routing closely enough yet to say the door is open`);
+  }
+  if (meta.handlerIsScope) {
+    return unknown("nothing in the handler turns a stranger away, but App Atlas couldn't follow the handler on its own to see what it does");
+  }
+  const effect = effects(node);
+  if (!effect) {
+    return unknown("nothing found turns a stranger away, but App Atlas didn't see it change data, read a store or call a paid service");
+  }
+  const door = doorLabel(meta, node);
+  const action = effect.reads ? `read ${effect.target}` : effect.paid ? `call ${effect.target}` : `write to ${effect.target}`;
+  const knock =
+    meta.method === 'PAGE'
+      ? `open the page ${door}`
+      : meta.endpointKind === 'server-action'
+        ? `call the server action ${door}`
+        : `send ${door}`;
+  return {
+    verdict: 'open',
+    reason:
+      `anyone can ${knock} and it will ${action}. ` +
+      `App Atlas followed the code from ${where(doorSite)} to ${where(effect.site)} and nothing stops them`,
+    receipt: doorSite ? [doorSite, effect.site] : [effect.site],
+    source: 'code',
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Conventions: doors that are public by their nature
+// ---------------------------------------------------------------------------
+
+interface Convention {
+  kind: 'sign-in' | 'health' | 'token-link';
+  reason: string;
+}
+
+const SIGN_IN_LAST =
+  /^(log-?in|sign-?in|signin|sign-?up|signup|register|log-?out|sign-?out|signout|forgot-?password|reset-?password|password-?reset|refresh|refresh-?token|verify-?email|magic-?link)$/i;
+const SIGN_OUT_LAST = /^(log-?out|sign-?out|signout)$/i;
+const AUTH_SEGMENT = /^(auth|oauth|sso|session|login|signin)$/i;
+const AUTH_STEP_LAST = /^(start|verify|token|confirm|code|callback|exchange|otp)$/i;
+const HEALTH = /^\/(api\/)?(v\d+\/)?(health|healthz|healthcheck|health-check|ping|ready|readyz|livez|live|alive|status|version)$/i;
+const TOKEN_PARAM = /^(token|magic[-_]?token|magic[-_]?link|otp|nonce|invite[-_]?token|login[-_]?token)$/i;
+
+function segmentsOf(route: string): string[] {
+  return route.split('/').filter(Boolean);
+}
+
+function paramName(segment: string): string | null {
+  const m = /^(?::(\w+)|\[(\w+)\]|\{(\w+)\})$/.exec(segment);
+  return m ? (m[1] ?? m[2] ?? m[3]) : null;
+}
+
+/**
+ * Whether a door is public by its nature, read from its address: signing in, up or out,
+ * a health check, or a link that carries its own one-time token. Each comes with the
+ * plain reason a reader is shown.
+ */
+export function conventionFor(meta: EndpointMeta): Convention | null {
+  const route = meta.route;
+  if (!route || !route.startsWith('/')) return null;
+  const segments = segmentsOf(route);
+  const last = segments[segments.length - 1] ?? '';
+  const read = !meta.method || ['GET', 'HEAD', 'ANY'].includes(meta.method);
+
+  if (SIGN_OUT_LAST.test(last)) {
+    return { kind: 'sign-in', reason: "signing out — it only ends the caller's own session" };
+  }
+  if (SIGN_IN_LAST.test(last) || (AUTH_STEP_LAST.test(last) && segments.slice(0, -1).some((s) => AUTH_SEGMENT.test(s)))) {
+    return { kind: 'sign-in', reason: 'part of signing in — it has to work for someone who is not signed in yet' };
+  }
+  if (read && HEALTH.test(route)) {
+    return { kind: 'health', reason: 'a health check — it only says whether the app is up' };
+  }
+  const param = paramName(last);
+  if (read && param && TOKEN_PARAM.test(param)) {
+    return {
+      kind: 'token-link',
+      reason: 'a link that carries its own one-time token, like an emailed sign-in link — the token is the key',
+    };
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// atlas.json
+// ---------------------------------------------------------------------------
+
+function sameName(call: string, name: string): boolean {
+  return call === name || call.endsWith(`.${name}`);
+}
+
+/** `/api/e/[token]`, `/api/e/{token}` and `/api/e/:token` are one address. */
+export function normalizeRoute(route: string): string {
+  return (
+    route
+      .split('/')
+      .map((segment) => (paramName(segment) !== null ? ':param' : segment))
+      .join('/')
+      .replace(/\/+$/, '') || '/'
+  );
+}
+
+/** Whether an `atlas.json` pattern names this door. `*` at the end covers everything below. */
+export function patternMatches(pattern: string, meta: EndpointMeta): boolean {
+  const trimmed = pattern.trim();
+  const space = trimmed.indexOf(' ');
+  const method = space > 0 ? trimmed.slice(0, space).toUpperCase() : null;
+  const path = space > 0 ? trimmed.slice(space + 1).trim() : trimmed;
+  if (method && method !== 'ANY' && meta.method && method !== meta.method.toUpperCase()) return false;
+  if (!meta.route) return false;
+  const route = normalizeRoute(meta.route);
+  if (path.endsWith('*')) {
+    const head = normalizeRoute(path.replace(/\/?\*+$/, ''));
+    return route === head || route.startsWith(head === '/' ? '/' : `${head}/`);
+  }
+  return normalizeRoute(path) === route;
+}
+
+function intendedFor(meta: EndpointMeta, intent: IntentFile): string | null {
+  for (const [pattern, reason] of Object.entries(intent.intended)) {
+    if (patternMatches(pattern, meta)) return `${reason} (${intent.path})`;
+  }
+  const pattern = intent.public.find((p) => patternMatches(p, meta));
+  return pattern ? `declared public in ${intent.path} (${pattern})` : null;
+}
+
+// ---------------------------------------------------------------------------
+// What a door does: the "real effect" half of the stranger sentence
+// ---------------------------------------------------------------------------
+
+interface Effect {
+  /** The store or service, as a reader would name it. */
+  target: string;
+  site: CodeSite;
+  reads: boolean;
+  paid: boolean;
+}
+
+/**
+ * For a door, the first thing its handler does that matters: write to a store, read
+ * one, or call a paid service — looked for in the handler and the functions it calls,
+ * two hops deep. Only from a handler pinned down to a function of its own.
+ */
+function effectFinder(nodes: AtlasNode[], edges: AtlasEdge[]): (node: AtlasNode) => Effect | null {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const handlers = new Map<string, string[]>();
+  const calls = new Map<string, string[]>();
+  const flows = new Map<string, AtlasEdge[]>();
+  for (const edge of edges) {
+    const bucket =
+      edge.kind === 'exposed-by' ? handlers : edge.kind === 'references' ? calls : null;
+    if (bucket) {
+      const list = bucket.get(edge.fromId);
+      if (list) list.push(edge.toId);
+      else bucket.set(edge.fromId, [edge.toId]);
+    } else if (edge.kind === 'reads-from' || edge.kind === 'writes-to') {
+      const list = flows.get(edge.fromId);
+      if (list) list.push(edge);
+      else flows.set(edge.fromId, [edge]);
+    }
+  }
+
+  const effectOf = (fnId: string): Effect | null => {
+    let best: Effect | null = null;
+    for (const edge of flows.get(fnId) ?? []) {
+      const target = byId.get(edge.toId);
+      if (!target) continue;
+      const fn = byId.get(fnId);
+      // The line that does it, when the store or service recorded one in this function;
+      // the function's own first line otherwise.
+      const sites = ((target.meta as { sites?: CodeSite[] }).sites ?? []).filter((s) => s.nodeId === fnId);
+      const at = sites[0] ?? site(fn?.path ?? null, fn?.startLine ?? null);
+      const name = /^(database|db|the database)$/i.test(target.name) ? 'the database' : target.name;
+      if (target.kind === 'store') {
+        const effect = { target: name, site: at, reads: edge.kind === 'reads-from', paid: false };
+        if (!effect.reads) return effect;
+        best ??= effect;
+      } else if (target.kind === 'service') {
+        const category = (target.meta as unknown as ServiceMeta).category;
+        if (PAID_CATEGORIES.has(category)) return { target: name, site: at, reads: false, paid: true };
+      }
+    }
+    return best;
+  };
+
+  return (door) => {
+    const start = (handlers.get(door.id) ?? []).filter((id) => {
+      const fn = byId.get(id);
+      return fn !== undefined && fn.kind !== 'file' && fn.kind !== 'module';
+    });
+    let frontier = start;
+    const seen = new Set<string>(start);
+    let readOnly: Effect | null = null;
+    for (let hop = 0; hop <= 2 && frontier.length > 0; hop++) {
+      const next: string[] = [];
+      for (const id of frontier) {
+        const effect = effectOf(id);
+        if (effect && !effect.reads) return effect;
+        readOnly ??= effect;
+        for (const callee of calls.get(id) ?? []) {
+          if (seen.has(callee)) continue;
+          const target = byId.get(callee);
+          if (!target || target.kind === 'file' || target.kind === 'module') continue;
+          seen.add(callee);
+          next.push(callee);
+        }
+      }
+      frontier = next;
+    }
+    return readOnly;
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The verdict gate: whether a safety headline can be given at all
+// ---------------------------------------------------------------------------
+
+/** Server frameworks whose routes are registered by calls App Atlas reads. */
+const CALL_ROUTED = ['Express', 'Fastify', 'Hono', 'Koa'];
+
+/** Facts about the project the gate needs beyond the doors themselves. */
+export interface GateFacts {
+  /** Frameworks the project declares, as named on the map. */
+  frameworks: string[];
+  /** Declared frameworks with no route reader at all. */
+  unreadFrameworks?: string[];
+  /** Route registrations whose address could not be read. */
+  unreadRoutes: number;
+  /** The first of those, for the sentence. */
+  firstUnreadRoute?: CodeSite | null;
+}
+
+/**
+ * Whether App Atlas read enough of how this app registers routes to give a safety
+ * headline. Closed when the routes it found are implausibly few for the code (a Fastify app
+ * before its constants were read: Fastify, dozens of files, 2 routes), or when as many
+ * registrations went unread as were read. Closed means: no headline, and no door is red.
+ */
+export function accessGateFor(nodes: AtlasNode[], facts: GateFacts): AccessGate {
+  const routes = new Map<string, number>();
+  let read = 0;
+  let codeFiles = 0;
+  for (const node of nodes) {
+    if (node.kind === 'file' && node.zone !== 'test' && node.zone !== 'config' && /^(typescript|javascript)$/.test(node.language ?? '')) {
+      codeFiles++;
+    }
+    if (node.kind !== 'endpoint') continue;
+    const meta = node.meta as unknown as EndpointMeta;
+    if (meta.endpointKind !== 'http-route' || meta.declaredInTest) continue;
+    read++;
+    routes.set(meta.framework, (routes.get(meta.framework) ?? 0) + 1);
+  }
+
+  if (facts.unreadRoutes > 0 && facts.unreadRoutes >= read) {
+    const at = facts.firstUnreadRoute ? ` (the first is at ${where(facts.firstUnreadRoute)})` : '';
+    return {
+      readable: false,
+      reason:
+        `I can't read how this app registers routes yet: ${facts.unreadRoutes} ` +
+        `${facts.unreadRoutes === 1 ? 'registration uses an address' : 'registrations use addresses'} App Atlas couldn't follow${at}`,
+    };
+  }
+  for (const framework of CALL_ROUTED) {
+    if (!facts.frameworks.includes(framework)) continue;
+    const count = routes.get(framework) ?? 0;
+    if (count <= 2 && codeFiles >= 25) {
+      return {
+        readable: false,
+        reason:
+          `I found ${framework} and only ${count} ${count === 1 ? 'route' : 'routes'} in ${codeFiles} files, ` +
+          "so I can't read how this app registers routes yet",
+      };
+    }
+  }
+  const unreadFrameworks = facts.unreadFrameworks ?? [];
+  if (unreadFrameworks.length > 0 && read === 0) {
+    return {
+      readable: false,
+      reason: `this project uses ${unreadFrameworks.join(', ')}, whose routes App Atlas doesn't read yet`,
+    };
+  }
+  return { readable: true, reason: null };
+}

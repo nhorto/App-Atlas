@@ -2401,7 +2401,15 @@ function endpointNode(endpoint: MergedEndpoint): AtlasNode {
     bodyHash: null,
     hash: hashParts('endpoint', endpoint.id, String(endpoint.meta.sites.length)),
     provenance: 'static',
-    meta: { ...endpoint.meta } as unknown as Record<string, unknown>,
+    meta: {
+      ...endpoint.meta,
+      // Whether the code that answers this door was pinned down to the function itself,
+      // or only to the scope that registered it. The access verdict only calls a door
+      // open when it could follow the handler, and a scope is not the handler (#255).
+      ...(endpoint.handlerIds.size === 0 || [...endpoint.handlerIds].every((id) => endpoint.scopeIds.has(id) || id.startsWith('file:'))
+        ? { handlerIsScope: true }
+        : {}),
+    } as unknown as Record<string, unknown>,
   };
 }
 
