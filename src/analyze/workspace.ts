@@ -14,10 +14,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import fg from 'fast-glob';
 import { toPosix } from '../util/paths.js';
-import { DEFAULT_IGNORES } from './ignores.js';
+import { buildIgnoreMatcher, DEFAULT_IGNORES } from './ignores.js';
+import { readComposePorts } from './boundaries/compose.js';
+import { readWorkers } from './wrangler.js';
 import { SOURCE_GLOB } from './project.js';
 import { classifyZone } from './zones.js';
 
+/** A named part of the repository that gets its own map. */
 export interface Scope {
   /** Stable id, derived from the directory: `apps-web`. Used in URLs and paths. */
   id: string;
@@ -73,7 +76,12 @@ export async function findScopes(root: string): Promise<Scope[]> {
  * what they asked for. A rule about what is *worth listing* has no business deciding
  * what somebody may look at.
  */
-export async function findWorkspace(root: string): Promise<{ scopes: Scope[]; hidden: Scope[] }> {
+export async function findWorkspace(root: string): Promise<{
+  scopes: Scope[];
+  hidden: Scope[];
+  /** Repository files outside the packages, when the root is not already a main scope. */
+  repository?: Scope;
+}> {
   const byDir = new Map<string, Scope>();
   const manifests = new Map<string, Record<string, unknown> | null>();
 
@@ -144,7 +152,13 @@ export async function findWorkspace(root: string): Promise<{ scopes: Scope[]; hi
   // the fix undoing itself one function later.
   const files = await measure(root, declared);
   const all = includeTheRootWhenItIsTheProject(root, scopes, files);
-  return { scopes: leadWithTheMainApp(all.sort(byKindThenName), files), hidden };
+  const outsidePackages = buildIgnoreMatcher(root, workspaceScopeIgnores(declared, ROOT));
+  const hasRepositoryFiles = (files.get(ROOT) ?? 0) > 0 ||
+    readComposePorts(root, root, outsidePackages).length > 0 ||
+    readWorkers(root, outsidePackages).length > 0 ||
+    fs.existsSync(path.join(root, 'vercel.json'));
+  const repository = hasRepositoryFiles && !all.some((scope) => scope.dir === ROOT) ? repositoryScope(root) : undefined;
+  return { scopes: leadWithTheMainApp(all.sort(byKindThenName), files), hidden, repository };
 }
 
 /**
@@ -246,19 +260,22 @@ function includeTheRootWhenItIsTheProject(root: string, scopes: Scope[], files: 
   const biggest = Math.max(0, ...scopes.map((scope) => files.get(scope.dir) ?? 0));
   if (outside <= biggest) return scopes;
 
+  return [repositoryScope(root), ...scopes];
+}
+
+function repositoryScope(root: string): Scope {
   const pkg = readJson(path.join(root, 'package.json'));
-  const declared = typeof pkg?.name === 'string' ? pkg.name : null;
-  return [
-    {
-      id: 'root',
-      name: (declared ?? path.basename(root)).replace(/^@[^/]+\//, ''),
-      dir: ROOT,
-      // Whatever the manifests say, a repo whose own code outweighs all its packages is
-      // the thing somebody means when they name the project.
-      kind: 'app',
-    },
-    ...scopes,
-  ];
+  const name = typeof pkg?.name === 'string' ? pkg.name : path.basename(root);
+  return { id: 'root', name: name.replace(/^@[^/]+\//, ''), dir: ROOT, kind: 'app' };
+}
+
+/** Keeps each package's files in its own map, including packages nested inside another. */
+export function workspaceScopeIgnores(scopes: Scope[], directory: string): string[] {
+  const prefix = directory === ROOT ? '' : `${directory}/`;
+  return scopes.flatMap(({ dir }) => {
+    if (dir === directory || dir === ROOT || !dir.startsWith(prefix)) return [];
+    return `${fg.escapePath(dir.slice(prefix.length))}/**`;
+  });
 }
 
 function byKindThenName(a: Scope, b: Scope): number {
