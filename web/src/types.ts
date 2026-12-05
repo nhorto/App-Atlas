@@ -76,6 +76,36 @@ export interface GuardInfo {
   path: string | null;
   line: number | null;
   confidence: Confidence;
+  /** How we know it turns a caller away — see `src/model/types.ts`. */
+  basis?: 'refusal' | 'library' | 'session-read' | 'name';
+  /** Where the refusal itself is, when it is not at `path:line`. */
+  refusal?: CodeSite;
+}
+
+/** A door's one answer to "can a stranger use this?" — mirrors `src/model/types.ts`. */
+export type AccessVerdict = 'checked' | 'intended-open' | 'unknown' | 'open';
+
+/** The access verdict, its plain-English reason and the evidence for it. */
+export interface DoorAccess {
+  verdict: AccessVerdict;
+  reason: string;
+  receipt: CodeSite[];
+  source: 'code' | 'convention' | 'intent-file';
+  check?: string;
+}
+
+/** How many doors got each access verdict. */
+export interface AccessCounts {
+  checked: number;
+  intendedOpen: number;
+  unknown: number;
+  open: number;
+}
+
+/** Whether a safety headline can be given at all, and why not when it cannot. */
+export interface AccessGate {
+  readable: boolean;
+  reason: string | null;
 }
 
 export interface EnvVarInfo {
@@ -101,6 +131,11 @@ export interface EndpointMeta {
    * existed, which the UI treats exactly like `worth-a-look`.
    */
   open?: OpenVerdict;
+  /**
+   * The one access verdict every screen shows. Absent on atlases written before it
+   * existed; the UI then falls back to the older reading of `guards` and `open`.
+   */
+  access?: DoorAccess;
   schedule?: string;
   vars?: EnvVarInfo[];
   envExample?: string | null;
@@ -262,6 +297,10 @@ export interface AtlasStats {
   unreadableRoutes: number;
   /** Files that could not be parsed at all. */
   unreadFiles: number;
+  /** How many URL doors got each access verdict. */
+  access?: AccessCounts;
+  /** Whether a safety headline can be given — see `AccessGate`. */
+  accessGate?: AccessGate;
   services: number;
   externalServices: number;
   stores: number;
