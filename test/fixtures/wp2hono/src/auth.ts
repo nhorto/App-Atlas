@@ -1,4 +1,4 @@
-// The shape of a Hono Worker's auth helpers: two that refuse, one that only reads.
+// The shape of a typical agent-built Worker's auth helpers: two that refuse, one that only reads.
 import { HttpError } from './errors.ts';
 
 type C = { req: { header(name: string): string | undefined }; env: Record<string, string> };

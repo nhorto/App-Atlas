@@ -1,4 +1,4 @@
-// Every path this server registers, named once — a Fastify app's shape.
+// Every path this server registers, named once, as some agent-built Fastify apps do.
 export const AUTH_ROUTES = {
   login: '/api/auth/login',
   logout: '/api/auth/logout',

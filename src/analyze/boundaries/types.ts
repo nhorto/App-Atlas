@@ -251,7 +251,7 @@ export interface GuardFinding {
    */
   parsesOnly?: boolean;
   /**
-   * An app-wide check that lets some paths through by name — a Fastify app's `onRequest` hook
+   * An app-wide check that lets some paths through by name — a Fastify `onRequest` hook
    * returns early for the paths in its `PUBLIC` set. The paths, read out of the code, so
    * the doors at them are told they are open on purpose rather than checked. A trailing
    * `*` means "and everything under it".

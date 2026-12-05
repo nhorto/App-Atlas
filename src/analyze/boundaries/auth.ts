@@ -524,7 +524,7 @@ const FASTIFY_GATE_HOOKS = new Set(['onRequest', 'preParsing', 'preValidation', 
 /**
  * `app.addHook('onRequest', async (req, reply) => { … })` — Fastify's app-wide gate.
  *
- * a Fastify app puts its whole auth story here: one hook refuses every request with a 401 unless
+ * A Fastify app can put its whole auth story here: one hook refuses every request with a 401 unless
  * its path is in a `PUBLIC` set or a live session cookie came with it. Read with the
  * stop-the-caller rule (`gateStop`), so it counts only when it really refuses a stranger,
  * and the paths it waves through by name are read out of the code and become "open on
@@ -606,7 +606,7 @@ function routerMiddleware(call: CallExpression, dotted: string, ctx: DetectorCon
     const matchers = [scopePath ? `${scopePath}/:path*` : '/:path*'];
     // The stop-the-caller rule, whatever the middleware is called — and the only reading
     // an inline `app.use('*', async (c, next) => { … })` can get at all. It counts only
-    // when it refuses a stranger: a Hono Worker's same-origin check answers 403 to a browser
+    // when it refuses a stranger: a Worker's same-origin check answers 403 to a browser
     // from another site and lets a caller with no origin header straight through, so it
     // is not a check on who is calling.
     const fn = middlewareFunction(arg);

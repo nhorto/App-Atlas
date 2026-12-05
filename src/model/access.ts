@@ -669,7 +669,7 @@ export interface GateFacts {
 /**
  * The verdict gate: whether App Atlas read enough of how this app registers routes to
  * give a safety headline. Closed when the routes it found are implausibly few for the
- * code (a Fastify app before its constants were read: Fastify, dozens of files, 2 routes), when
+ * code (a Fastify app whose route constants weren't read: dozens of files, 2 routes), when
  * as many registrations went unread as were read, or when the only frameworks are ones
  * whose routes it does not read. Closed means: no headline, and no door is red.
  *

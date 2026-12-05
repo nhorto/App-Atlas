@@ -2,10 +2,10 @@
  * @fileoverview The stop-the-caller rule, read off three small apps that mirror the ones
  * App Atlas got most wrong (Week 1, WP2).
  *
- * `wp2hono` is a Hono Worker's shape: a Hono app at `basePath('/api')` whose routes call
+ * `wp2hono` is the shape of a typical Hono Worker: a Hono app at `basePath('/api')` whose routes call
  * `requirePerson(c)` / `requireAgent(c)` / `requireOrch(c)` first, each of which throws
  * `new HttpError(401, …)`. App Atlas reported all of those doors as unprotected, and
- * without the `/api` in their addresses. `wp2fastify` is a Fastify app's: routes registered with
+ * without the `/api` in their addresses. `wp2fastify` is a typical Fastify app's: routes registered with
  * constants from an `as const` object in another file, and one app-wide `onRequest` hook
  * that refuses everything except the paths in a `PUBLIC` set. `wp2next` is a Next.js app
  * whose home page reads the session and renders for everyone — which must not count.

@@ -335,7 +335,7 @@ export const nodeRoutesDetector: BoundaryDetector = {
 /**
  * `const app = new Hono().basePath('/api')` — every route on `app` answers under `/api`.
  *
- * a Hono Worker is written exactly this way, and without this every one of its 25 routes
+ * Agent-built Workers are often written exactly this way, and without this every one of their routes
  * was reported without the `/api` in front: an address nobody can call, and one that no
  * answer sheet or `atlas.json` entry could ever match. Emitted as a router built with a
  * prefix, so the same composition that handles `express.Router()` mounts puts it in
@@ -1175,7 +1175,7 @@ function routeCall(call: CallExpression, ctx: DetectorContext): void {
   const pathArg = argAt(call, named ? 1 : 0);
   // A path written as a constant is as fixed as one written inline:
   // `app.post(AUTH_ROUTES.login, …)` with `AUTH_ROUTES` an `as const` object in another
-  // file is `/api/auth/login`, and a Fastify app registers every one of its routes that way.
+  // file is `/api/auth/login`, and some agent-built Fastify apps register every route that way.
   const route = literalString(pathArg) ?? exactConstantString(pathArg);
   if (!route) {
     // A registration whose address could not be read. Not a door we can name — but it

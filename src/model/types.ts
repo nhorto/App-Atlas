@@ -551,7 +551,7 @@ export interface EndpointMeta {
   access?: DoorAccess;
   /**
    * An app-wide check stands in front of every door, but lets this one through by name
-   * — a Fastify app's `onRequest` hook returns early for the paths in its `PUBLIC` set. Where
+   * — a Fastify `onRequest` hook returns early for the paths in its `PUBLIC` set. Where
    * that allow-list is, so the door can say it is open on purpose and point at the line.
    */
   allowListed?: CodeSite & { check: string };

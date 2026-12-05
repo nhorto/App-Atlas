@@ -75,7 +75,7 @@ test('the stats count each verdict once, and the counts add up to the doors', ()
   assert.equal(access.unknown, 1);
 });
 
-test('a Fastify app’s shape: the onRequest gate checks every door except the ones it lets through by name', () => {
+test('a Fastify gate’s shape: the onRequest gate checks every door except the ones it lets through by name', () => {
   for (const name of ['GET /api/catalog', 'GET /api/auth/me', 'POST /api/commands/:name', 'GET /api/attachments/:id']) {
     assert.equal(F.get(name)?.verdict, 'checked', name);
     assert.equal(F.get(name).receipt[0].path, 'src/app.ts', name);

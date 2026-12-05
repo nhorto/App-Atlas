@@ -1253,7 +1253,7 @@ function applyGuards(
         if (!endpoint.meta.declaredInTest) endpoint.meta.identityOnly ??= guard.guard.name;
         continue;
       }
-      // An app-wide check that waves this door through by name (a Fastify app's `PUBLIC` set).
+      // An app-wide check that waves this door through by name (a `PUBLIC` set in an `onRequest` hook).
       // The door is open on purpose, and the allow-list line is its receipt.
       if (guard.except && addressable && guard.except.some((entry) => allowCovers(entry, route as string))) {
         if (!endpoint.meta.declaredInTest) {
