@@ -6,6 +6,8 @@
  * nothing in the source calls it, because the platform does.
  */
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -185,14 +187,14 @@ test('the databases the platform injects are named, not left generic', () => {
     .map((n) => `${n.name} (${n.meta.client}/${n.meta.storeKind})`)
     .sort();
   assert.deepEqual(stores, [
+    'DB (Cloudflare D1/sql)',
     'OG_CACHE (Cloudflare KV/kv)',
-    'quiz-db (Cloudflare D1/sql)',
-    'quiz-uploads (Cloudflare R2/blob)',
+    'UPLOADS (Cloudflare R2/blob)',
   ]);
 });
 
 test('a declared binding claims no reads or writes it did not see', () => {
-  const d1 = edge.nodes.find((n) => n.kind === 'store' && n.name === 'quiz-db');
+  const d1 = edge.nodes.find((n) => n.kind === 'store' && n.name === 'DB');
   assert.equal(d1.meta.reads, 0);
   assert.equal(d1.meta.writes, 0);
   assert.equal(d1.meta.sites[0].path, 'wrangler.jsonc', 'the config is the evidence');
@@ -203,4 +205,97 @@ test('a queue you write into is not a place data is kept', () => {
     edge.nodes.some((n) => n.kind === 'store' && n.name === 'quiz-jobs'),
     false,
   );
+});
+
+const stackRoot = path.join(here, 'fixtures', 'workers-stack');
+const { atlas: stack, project: stackProject } = await analyzeProject(stackRoot, { cache: 'off' });
+
+test('JSONC keeps wildcard patterns, ignores real comments and accepts trailing commas', () => {
+  const [worker] = stackProject.signals.workers;
+  assert.equal(worker.name, 'worker-stack');
+  assert.deepEqual(worker.vars, ['APP_URL', 'UNUSED']);
+  assert.deepEqual(worker.secrets, ['MAILBOX', 'ACCESS_AUD', 'SIGNING_TOKEN']);
+  assert.deepEqual(worker.bindings.map(({ name, kind }) => [name, kind]).sort(), [
+    ['AI', 'ai'], ['ASSETS', 'assets'], ['CACHE', 'kv'], ['DB', 'd1'],
+    ['FILES', 'r2'], ['ROOM', 'durable-object'], ['TASKS', 'queue'],
+  ]);
+  const doors = stack.nodes.filter((node) => node.meta?.framework === 'Cloudflare Workers');
+  assert.deepEqual(doors.filter((node) => node.meta.endpointKind === 'http-route').map((node) => node.meta.route).sort(),
+    ['example.com/api/*', 'stack.example.com']);
+  assert.ok(doors.some((node) => node.meta.sites[0].snippet === 'custom domain = "stack.example.com"'));
+  assert.ok(stack.nodes.some((node) => node.meta?.endpointKind === 'queue' && node.name === 'Queue jobs (worker-stack)'));
+});
+
+test('plain JSON and TOML read the same Wrangler deployment facts', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-wrangler-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, 'toml'));
+  fs.writeFileSync(path.join(root, 'wrangler.json'), JSON.stringify({
+    name: 'worker', main: 'index.ts', workers_dev: true, vars: { APP_URL: 'https://example.com' },
+    ai: { binding: 'AI' }, triggers: { crons: ['0 12 * * *'] },
+    route: { pattern: 'example.com', custom_domain: true },
+    queues: { producers: [{ binding: 'JOBS', queue: 'jobs' }], consumers: [{ queue: 'jobs' }] },
+  }));
+  fs.writeFileSync(path.join(root, 'toml', 'wrangler.toml'), [
+    'name = "worker"', 'main = "index.ts"', 'workers_dev = true',
+    'routes = [', '  { pattern = "example.com", custom_domain = true }, # deployment', ']',
+    '[vars]', 'APP_URL = "https://example.com/#fragment"',
+    '[ai]', 'binding = "AI"', '[[queues.producers]]', 'binding = "JOBS"', 'queue = "jobs"',
+    '[[queues.consumers]]', 'queue = "jobs"', '[triggers]', 'crons = [', ' "0 12 * * *",', ']',
+    '# wrangler secret put PRIVATE_VALUE',
+  ].join('\n'));
+  const [toml, json] = readWorkers(root);
+  for (const key of ['name', 'declaredEntry', 'vars', 'crons', 'routes', 'workersDev', 'queueConsumers']) {
+    assert.deepEqual(toml[key], json[key], key);
+  }
+  const byName = (a, b) => a.name.localeCompare(b.name);
+  assert.deepEqual(toml.bindings.toSorted(byName), json.bindings.toSorted(byName));
+  assert.deepEqual(toml.secrets, ['PRIVATE_VALUE']);
+});
+
+test('D1, Drizzle, KV and R2 share their declared store and keep read/write counts', () => {
+  const stores = stack.nodes.filter((node) => node.kind === 'store');
+  assert.deepEqual(stores.map(({ name, meta }) => [name, meta.client, meta.reads, meta.writes]).sort(), [
+    ['CACHE', 'Cloudflare KV', 1, 1],
+    ['DB', 'Cloudflare D1', 2, 2],
+    ['FILES', 'Cloudflare R2', 1, 1],
+    ['Rooms', 'Durable Objects', 0, 0],
+  ]);
+  const db = stores.find((node) => node.name === 'DB');
+  assert.ok(db.meta.sites.some((site) => site.snippet.includes('drizzle(c.env.DB)')));
+  assert.ok(db.meta.sites.some((site) => site.snippet.includes("req.headers.get('query')")));
+  const scheduled = stack.nodes.find((node) => node.kind === 'function' && node.name === 'scheduled');
+  assert.ok(stack.edges.some((edge) => edge.fromId === scheduled.id && edge.toId === db.id && edge.kind === 'writes-to'));
+});
+
+test('the Worker environment lists reads and documentation while leaving bindings out', () => {
+  const env = stack.nodes.find((node) => node.meta?.endpointKind === 'env');
+  assert.deepEqual(env.meta.vars.map(({ name, documented }) => [name, documented]), [
+    ['ACCESS_AUD', true], ['ACCESS_TEAM_DOMAIN', false], ['APP_URL', true], ['DEV_MODE', false],
+    ['LOCAL_ONLY', false], ['MAILBOX', true], ['SAMPLE_SECRET', true], ['SIGNING_TOKEN', true],
+    ['WINDOWS_ENV', true],
+  ]);
+  assert.ok(env.meta.vars.find(({ name }) => name === 'MAILBOX').secret);
+  assert.ok(env.meta.vars.every(({ sites }) => sites.every(({ path, line }) => path === 'index.ts' && line > 1)));
+  assert.match(env.meta.envExample, /\.dev\.vars\.example/);
+  assert.match(env.meta.envExample, /\.env\.example/);
+  assert.match(env.meta.envExample, /wrangler\.jsonc/);
+});
+
+test('Workers AI, Queue sends, Resend, and Cloudflare Access are outside services', () => {
+  const services = stack.nodes.filter((node) => node.kind === 'service');
+  assert.deepEqual(services.map(({ name, meta }) => [name, meta.category]).sort(), [
+    ['Cloudflare Access', 'auth'], ['Cloudflare Queues (jobs)', 'queue'], ['Resend', 'email'], ['Workers AI', 'ai'],
+  ]);
+  const ai = services.find((node) => node.name === 'Workers AI');
+  assert.ok(ai.meta.sites.some((site) => site.snippet.includes('c.env.AI.run')));
+  assert.deepEqual(services.find((node) => node.name === 'Cloudflare Access').meta.hosts, []);
+});
+
+test('a Wrangler cron points to the exported scheduled function and its config', () => {
+  const cron = stack.nodes.find((node) => node.meta?.endpointKind === 'cron');
+  assert.equal(cron.meta.schedule, '*/5 * * * *');
+  assert.deepEqual(cron.meta.sites.map(({ path }) => path).sort(), ['index.ts', 'wrangler.jsonc']);
+  const handler = stack.nodes.find((node) => node.kind === 'function' && node.name === 'scheduled');
+  assert.ok(stack.edges.some((edge) => edge.fromId === cron.id && edge.toId === handler.id && edge.kind === 'exposed-by'));
 });

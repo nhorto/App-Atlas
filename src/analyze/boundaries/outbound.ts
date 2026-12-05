@@ -15,9 +15,11 @@ import type { ArrowFunction, CallExpression, FunctionExpression, NewExpression }
 import type { ServiceCategory } from '../../model/types.js';
 import { isInternalHost, serviceForHost, serviceForPackage } from './catalog.js';
 import { constantString, dottedName, literalString, objectProp } from './ast.js';
+import { workerEnvAccess, workerForFile } from './env.js';
+import { isWorker, type WorkerBinding, type WorkerSignal } from '../wrangler.js';
 
 type FunctionLikeDeclaration = ArrowFunction | FunctionExpression;
-import type { BoundaryDetector, DetectorContext } from './types.js';
+import type { BoundaryDetector, DetectorContext, ServiceFinding } from './types.js';
 
 /** Clients whose calls are HTTP requests with a URL in the first argument. */
 const HTTP_CLIENTS = new Set(['fetch', 'axios', 'got', 'ky', 'superagent', 'request', 'undici']);
@@ -55,12 +57,16 @@ const HANDLED_AS_STORES = new Set([
   'firebase-admin',
 ]);
 
+/** Finds outside services named by URLs, SDKs, or Worker bindings the code uses. */
 export const outboundDetector: BoundaryDetector = {
   id: 'outbound',
   enabled: () => true,
   visit(node, ctx) {
     if (Node.isNewExpression(node)) return sdkConstruction(node, ctx);
     if (Node.isFunctionDeclaration(node) || Node.isVariableDeclaration(node)) return urlSink(node, ctx);
+    if (Node.isPropertyAccessExpression(node) || Node.isElementAccessExpression(node)) {
+      workerService(node, ctx);
+    }
     if (!Node.isCallExpression(node)) return;
     const dotted = dottedName(node.getExpression());
     if (!dotted) return;
@@ -70,6 +76,43 @@ export const outboundDetector: BoundaryDetector = {
     sdkCall(node, dotted, ctx);
   },
 };
+
+function workerService(node: Node, ctx: DetectorContext): void {
+  const access = workerEnvAccess(node);
+  if (!access) return;
+  const worker = workerForFile(ctx.signals.workers, ctx.ref.relPath);
+  const binding = worker?.bindings.find((item) => item.name === access.name);
+  if (!binding) return;
+  const service = workerServiceIdentity(binding);
+  if (!service) return;
+
+  const member = node.getParent();
+  const method = Node.isPropertyAccessExpression(member) && member.getExpression() === node ? member.getName() : null;
+  const call = member?.getParent();
+  const invoked = Node.isCallExpression(call) && call.getExpression() === member;
+  const writes = invoked && (binding.kind === 'ai' ? method === 'run' : method === 'send' || method === 'sendBatch');
+  ctx.emit({ ...service, writes, site: ctx.site(invoked ? call : node) });
+}
+
+function workerServiceIdentity(binding: WorkerBinding): Omit<ServiceFinding, 'site' | 'writes'> | null {
+  const base = { type: 'service' as const, package: null, host: null, external: true };
+  if (binding.kind === 'ai') return { ...base, name: 'Workers AI', category: 'ai' };
+  if (binding.kind !== 'queue') return null;
+  const name = binding.target ? `Cloudflare Queues (${binding.target})` : 'Cloudflare Queues';
+  return { ...base, name, category: 'queue' };
+}
+
+/** Lists AI and queue destinations named in Worker config before any calls are observed. */
+export function declaredWorkerServices(workers: WorkerSignal[]): ServiceFinding[] {
+  return workers.filter(isWorker).flatMap((worker) => worker.bindings.flatMap((binding) => {
+    const service = workerServiceIdentity(binding);
+    return service ? [{
+      ...service,
+      writes: false,
+      site: { path: worker.configPath, line: 1, nodeId: null, snippet: `env.${binding.name}` },
+    }] : [];
+  }));
+}
 
 // ---------------------------------------------------------------------------
 // Literal URLs
@@ -91,11 +134,30 @@ function httpCall(call: CallExpression, dotted: string, ctx: DetectorContext): b
     return base ? report(base, call, ctx, false) : false;
   }
 
-  const url = constantString(call.getArguments()[0]);
+  const argument = call.getArguments()[0];
+  if (cloudflareAccessCerts(argument)) {
+    ctx.emit({
+      type: 'service', name: 'Cloudflare Access', category: 'auth', package: null,
+      host: hostOf(literalString(argument) ?? ''), external: true, writes: false, site: ctx.site(call),
+    });
+    return true;
+  }
+  const url = constantString(argument);
   if (!url) return false;
 
   const writes = WRITE_VERBS.has(last) || methodOfOptions(call) !== null;
   return report(url, call, ctx, writes || WRITE_VERBS.has(last));
+}
+
+/** Access uses a team-specific authority and a fixed path for its signing keys. */
+function cloudflareAccessCerts(url: Node | undefined): boolean {
+  const literal = literalString(url);
+  if (literal && /^https:\/\/[a-z0-9.-]+\.cloudflareaccess\.com\/cdn-cgi\/access\/certs\/?$/i.test(literal)) {
+    return true;
+  }
+  if (!Node.isTemplateExpression(url) || url.getHead().getLiteralText() !== 'https://') return false;
+  const spans = url.getTemplateSpans();
+  return spans.length === 1 && /^\/cdn-cgi\/access\/certs\/?$/.test(spans[0].getLiteral().getLiteralText());
 }
 
 /** `fetch(url, { method: 'POST' })` */
@@ -124,6 +186,7 @@ function report(url: string, call: CallExpression, ctx: DetectorContext, writes:
   return true;
 }
 
+/** Gets the hostname from a literal HTTP address for the outside-service inventory. */
 export function hostOf(url: string): string | null {
   const match = /^https?:\/\/([^/?#]+)/i.exec(url.trim());
   if (!match) return null;

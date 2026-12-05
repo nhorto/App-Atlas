@@ -1,0 +1,24 @@
+/** Deploys the example Worker with representative Cloudflare resources. */
+{
+  "name": "worker-stack",
+  "main": "index.ts",
+  "workers_dev": false,
+  "routes": [
+    {"pattern": "stack.example.com", "custom_domain": true},
+    "example.com/api/*", // A route pattern can contain a comment marker.
+  ],
+  "assets": {"directory": "./public/*/assets", "binding": "ASSETS"},
+  "vars": {
+    "APP_URL": "https://example.com/a//b",
+    "UNUSED": "a literal /* quote: \" */ and ,}",
+  },
+  "d1_databases": [{"binding": "DB", "database_name": "stack-db", "database_id": "d1-id"}],
+  "kv_namespaces": [{"binding": "CACHE", "id": "kv-id"}],
+  "r2_buckets": [{"binding": "FILES", "bucket_name": "stack-bucket"}],
+  "durable_objects": {"bindings": [{"name": "ROOM", "class_name": "Rooms"}]},
+  "queues": {"producers": [{"binding": "TASKS", "queue": "jobs"}], "consumers": [{"queue": "jobs"}]},
+  "ai": {"binding": "AI"},
+  "triggers": {"crons": ["*/5 * * * *",]},
+  /* Secrets (wrangler secret put): MAILBOX, ACCESS_AUD */
+  // Set this with `wrangler secret put SIGNING_TOKEN`.
+}

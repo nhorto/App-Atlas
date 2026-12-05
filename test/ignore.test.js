@@ -42,7 +42,7 @@ test('the fixture really does declare all of this', () => {
     ['examples/edge/wrangler.jsonc'],
   );
   assert.equal(shown.project.signals.publishedPorts.length, 1);
-  assert.deepEqual(storeNames(shown).sort(), ['SAMPLE_CACHE', 'sample-db', 'sample-uploads']);
+  assert.deepEqual(storeNames(shown).sort(), ['DB', 'SAMPLE_CACHE', 'UPLOADS']);
 });
 
 test('an ignored path names no frameworks', () => {
