@@ -19,6 +19,7 @@ import type {
 } from '../model/types.js';
 import { classifyOpenDoors, isAuthRelevant, tallyOpenDoors } from '../model/exposure.js';
 import { accessGateFor, computeAccess, tallyAccess } from '../model/access.js';
+import { loadIntent, verifyIntent } from './intent.js';
 import { authProviderForPackage } from './boundaries/catalog.js';
 import { countStaleDocs } from '../model/staleness.js';
 import { FORMAT_VERSION, makeAppId, makeEdgeId } from '../model/types.js';
@@ -575,10 +576,16 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
       ? { path: unreadRouteFindings[0].path, line: unreadRouteFindings[0].line, nodeId: null }
       : null,
   });
-  for (const [id, access] of computeAccess(nodes, liveEdges, { gate: accessGate })) {
+  // The project's own atlas.json: names of its checks and doors it means to leave open.
+  // Verified against this run's doors, and anything in it that matches nothing is said
+  // first among the warnings, where a reader will see it.
+  const { intent, warnings: intentWarnings } = loadIntent(project.root, options.repoRoot ?? null);
+  for (const [id, access] of computeAccess(nodes, liveEdges, { gate: accessGate, intent })) {
     const node = byId.get(id);
     if (node) node.meta.access = access;
   }
+  const intentProblems = [...intentWarnings, ...(intent ? verifyIntent(intent, nodes) : [])];
+  warnings.unshift(...intentProblems);
 
   options.onProgress?.('Building the map', 1, 1);
 
@@ -635,6 +642,7 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
       // this atlas sees whatever the tree has moved to since, which is the comparison
       // this is here to make possible rather than a substitute for it.
       ...(commit ? { vcs: { commit } } : {}),
+      ...(intent ? { intentFile: { ...intent, problems: intentProblems } } : {}),
       warnings,
     },
     nodes: nodes.sort((a, b) => a.id.localeCompare(b.id)),

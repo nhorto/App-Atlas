@@ -448,6 +448,8 @@ function doorsByVerdict(
   const stats = graph.meta.stats;
   const lines: string[] = [`${sentenceCase(headline.headline)}.`];
   for (const caveat of headline.caveats) lines.push(`- ${sentenceCase(caveat)}.`);
+  // Entries in the project's atlas.json that matched nothing, so an agent can fix them.
+  for (const problem of graph.meta.intentFile?.problems ?? []) lines.push(`- ${problem}.`);
   const by = (verdict: string) => insights.auth.routes.filter((route) => route.access?.verdict === verdict);
   const open = by('open');
   const unknown = by('unknown');

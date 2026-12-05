@@ -155,6 +155,9 @@ export function renderAtlasMarkdown(graph: AtlasGraph, options: MarkdownOptions 
             : `${sentenceCase(auth.headline)}.`,
       );
       for (const caveat of auth.caveats) out.push(`- ${sentenceCase(caveat)}.`);
+      // What in the project's atlas.json matched nothing this run — an agent reading this
+      // file is the one most likely to fix it.
+      for (const problem of graph.meta.intentFile?.problems ?? []) out.push(`- ${problem}.`);
       out.push('');
     }
     out.push('| Kind | Route | Auth | Writes | Where |');

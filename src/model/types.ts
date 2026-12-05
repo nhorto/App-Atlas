@@ -956,6 +956,11 @@ export interface AtlasMeta {
    * nothing has changed, and the surfaces that read it say so in those words.
    */
   vcs?: { commit: string };
+  /**
+   * The project's `atlas.json`, when it has one: where it is and what in it matched
+   * nothing this run (those lines are also first among `warnings`).
+   */
+  intentFile?: { path: string; guards: string[]; public: string[]; intended: Record<string, string>; problems: string[] };
   /** Non-fatal problems worth surfacing in the UI. */
   warnings: string[];
 }
