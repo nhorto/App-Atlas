@@ -587,8 +587,15 @@ function collectEndpoints(input: BuildInput): Map<string, MergedEndpoint> {
       add(finding);
       continue;
     }
-    // Apply the deployment setting during merge so it also overrides findings
-    // restored from a cached source slice.
+    // `verify_jwt = false` in `supabase/config.toml` turns off the platform's JWT check
+    // for this one function. The code cannot say so, so the door drops that check and
+    // gains the config line as a second place it is declared, which is where a reader
+    // should look to see why. (The platform check never stopped strangers anyway — the
+    // public anon key passes it; see `isPlatformJwt` in model/access.ts — but a door
+    // must not list a check its own deployment has switched off.) This is applied here,
+    // during the merge, rather than in the detector, so it also overrides findings
+    // restored from a cached source slice: changing only the config must still change
+    // the door.
     add({
       ...finding,
       guards: finding.guards.filter((guard) => guard.how !== 'config' || guard.provider !== 'Supabase'),
@@ -896,9 +903,31 @@ function isBuiltAdapter(main: string): boolean {
   return BUILT_ENTRY.test(main.replace(/\\/g, '/'));
 }
 
-/** Draws the routes, scheduled triggers, and queue consumers declared by Wrangler. */
+/**
+ * A Cloudflare Worker answers requests on the open internet, and nothing in the repo
+ * calls it — the platform does, which is why only the Wrangler config knows it exists.
+ * Without this the map would state, in writing, that an app deployed to the edge has
+ * no network surface (#29).
+ *
+ * Draws three kinds of door per Worker, all from the config:
+ *
+ *   - one door per address the config routes to the Worker (`routes`, custom domains);
+ *   - a catch-all `/*` door for its public `workers.dev` address, when the config
+ *     turns that on — or says nothing about it and gives no routes, since then that
+ *     address is the only way in. A Worker has no route table of its own: one script answers every path on
+ *     its address, so the door is the script rather than a URL pattern, and `/*` is
+ *     the honest way to draw it;
+ *   - one door per cron schedule and per queue it takes messages from, since the
+ *     platform knocks on those too, with no visitor involved.
+ *
+ * Pages deploys are deliberately not doors — they answer URLs too, but with static
+ * files, and no code in this repo runs on the request.
+ */
 function addWorkerDoors(input: BuildInput, add: (finding: EndpointFinding) => void): void {
   for (const worker of input.signals.workers) {
+    // `declaredEntry` is what the config says; `entry` is null until someone has run
+    // a build. The door is real either way — the handler is only hung off the file
+    // when there is a file to hang it off.
     const main = worker.declaredEntry;
     if (!isWorker(worker) || !main) continue;
     const label = worker.name ?? main;
@@ -922,6 +951,8 @@ function addWorkerDoors(input: BuildInput, add: (finding: EndpointFinding) => vo
         guards: [],
         generatedEntry: isBuiltAdapter(main),
         site: { path: worker.configPath, line: 1, nodeId: null, snippet: route.snippet },
+        // The entry file is the handler, so the door hangs off real code and the map can
+        // walk from it into whatever the Worker calls.
         handlerId: worker.entry && input.knownNodeIds.has(makeFileId(worker.entry)) ? makeFileId(worker.entry) : null,
       });
     }
@@ -2025,9 +2056,14 @@ function collectEnv(input: BuildInput): MergedEndpoint | null {
     .map(([name, { sites, config, workerDoc, workerSecret }]) => ({
       name,
       sites: sites.sort(compareSites),
-      // Configuration files document settings keys. Environment reads are checked
-      // against their own examples and, for Workers, the deployment config.
+      // A configuration key is documented by the settings files, an environment
+      // variable by `.env.example` — the same question, asked of the file that could
+      // actually answer it (#101). A Worker setting can also be documented where
+      // Workers keep theirs: the Wrangler file's `vars` and secret notes, or the
+      // example settings file beside it.
       documented: config ? input.signals.appsettingsKeys.has(name) : Boolean(workerDoc) || input.signals.envExample.has(name),
+      // A name the Wrangler file lists as a secret is one, whatever it is called, and
+      // it is the app's own setting rather than one the platform fills in.
       secret: workerSecret || isSecretName(name),
       platform: !workerSecret && isPlatformName(name),
       ...(config ? { config: true } : {}),

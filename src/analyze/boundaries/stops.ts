@@ -30,7 +30,13 @@ import { toPosix } from '../../util/paths.js';
 import { exactConstantString, functionBehind, objectBehind, objectProp } from './ast.js';
 import type { DetectorContext } from './types.js';
 
-/** A refusal: where it is, and what it does to the caller. */
+/**
+ * One place in the code that turns a caller away — a `throw` of a 401, a
+ * `res.status(403)`, a redirect to the sign-in page — with where it is and what it does.
+ *
+ * This is the evidence behind every "checked" verdict: the receipt a reader is shown
+ * points at this line, because it is the line that actually says no.
+ */
 export interface Stop {
   /** Absolute path of the file holding the refusal. */
   file: string;
@@ -46,7 +52,13 @@ export interface Stop {
   allow?: string[];
 }
 
-/** A check found at the top of a handler or in front of it. */
+/**
+ * A check found in front of a door: either a function the handler calls near its top
+ * (or that is handed to the route as middleware) which reaches a refusal, or a refusal
+ * the handler writes in its own body. Carries the name a reader would search for and
+ * the refusal that proves it is a check, so the screen can say "requirePerson — stops
+ * strangers at src/auth.ts:106".
+ */
 export interface StopCheck {
   /** What to call the check: the function called (`requirePerson`) or `the handler itself`. */
   name: string;
@@ -58,8 +70,17 @@ export interface StopCheck {
   direct: boolean;
 }
 
-/** What the top of a handler holds. */
+/**
+ * What the top of one route handler holds: the check it starts with, if any, and the
+ * functions it calls first.
+ *
+ * The first calls are kept even when none of them is a check, because they are what
+ * the verdict needs next: a function called `requireAdmin` that could not be shown to
+ * refuse makes a door "couldn't tell" rather than "open", and a name listed in
+ * `atlas.json` as the project's check is matched against them.
+ */
 export interface TopReading {
+  /** The check found, or null when nothing near the top refuses a stranger. */
   check: StopCheck | null;
   /** Names of the functions the handler calls before its first write or return. */
   firstCalls: string[];
@@ -154,7 +175,15 @@ function isFunctionLike(node: Node): boolean {
   );
 }
 
-/** The function a callee expression names, when it is one this project declares. */
+/**
+ * The function a call refers to, when that function is written in this project — so
+ * `requirePerson(c)` can be followed into `src/auth.ts` and read.
+ *
+ * Returns nothing for a function from a library or a type declaration: what a
+ * dependency does is the catalog's business, and reading its internals would make a
+ * verdict depend on code the project does not own. Also returns nothing when the name
+ * cannot be traced to one function at all, rather than guessing which one it is.
+ */
 export function projectFunction(callee: Node): Node | null {
   let target = callee;
   while (Node.isParenthesizedExpression(target) || Node.isAsExpression(target) || Node.isNonNullExpression(target)) {
@@ -895,7 +924,12 @@ function refusalInStatement(statement: Node, fn: Node): Stop | null {
   return found;
 }
 
-/** `requirePerson`, `auth.requireUser`, `this.guard` → the name a reader would search for. */
+/**
+ * The name to show for a called check — `requirePerson`, `auth.requireUser`,
+ * `this.guard` — written the way the code writes it, because that is what a reader
+ * will search for. A very long chain is shortened to its last part. Null for a call
+ * that has no name, such as one on the result of another call.
+ */
 export function calleeName(callee: Node): string | null {
   if (Node.isIdentifier(callee)) return callee.getText();
   if (Node.isPropertyAccessExpression(callee)) {
@@ -929,7 +963,15 @@ export function middlewareFunction(arg: Node): Node | null {
   return projectFunction(arg);
 }
 
-/** A middleware argument's refusal, one hop deep, with the name a reader would search for. */
+/**
+ * Whether a middleware handed to one route — `app.get('/x', requireAuth, handler)` —
+ * turns a stranger away, and what to call it if so.
+ *
+ * Reads the middleware's own code and the functions it calls directly (one hop), and
+ * returns the check with its refusal, or null when nothing there refuses. A middleware
+ * whose name sounds like a check but that only reads the session and carries on is
+ * deliberately not a check: the name is never the evidence.
+ */
 export function middlewareStop(arg: Node): StopCheck | null {
   const fn = middlewareFunction(arg);
   if (!fn) return null;
@@ -940,8 +982,16 @@ export function middlewareStop(arg: Node): StopCheck | null {
   return { name, callLine: arg.getStartLineNumber(), stop, direct: false };
 }
 
-/** What an app-wide check lets through without refusing. */
+/**
+ * What reading an app-wide check (`app.use('*', …)`, Fastify's `onRequest` hook) found:
+ * the refusal that turns strangers away, and the paths it waves through before that.
+ *
+ * The paths matter as much as the refusal. A gate that refuses everyone except
+ * `/api/health` and `/api/webhooks/*` checks every door but those, and the doors it
+ * waves through are judged on their own.
+ */
 export interface GateReading {
+  /** The refusal that turns a stranger away. */
   stop: Stop;
   /** Paths it lets through by name. A trailing `*` means "and everything under it". */
   allow: string[];
@@ -1117,7 +1167,14 @@ function stringsIn(node: Node, depth: number): string[] | null {
   return null;
 }
 
-/** Whether an allow-list entry covers a route: exact, `:param` aware, or a `/*` prefix. */
+/**
+ * Whether one entry in an app-wide check's list of public paths covers a route — that
+ * is, whether the check waves this route through instead of refusing strangers.
+ *
+ * Used when deciding which doors an app-wide check protects. An entry is either an
+ * exact path (a trailing slash makes no difference) or a prefix ending in `/*`, which
+ * covers that path and everything below it.
+ */
 export function allowCovers(entry: string, route: string): boolean {
   const norm = (p: string) => p.replace(/\/+$/, '') || '/';
   if (entry.endsWith('/*')) {
@@ -1208,7 +1265,12 @@ export function routeStops(call: CallExpression, pathIndex: number, ctx: Detecto
   return { guards, firstCalls: top.firstCalls };
 }
 
-/** The function a handler argument stands for: inline, or a name declared in this project. */
+/**
+ * The function that actually handles a route, from whatever was passed as the handler:
+ * a function written inline, a name declared in this project, or a wrapper call such
+ * as `asyncHandler(async (req, res) => …)`, whose inner function is the real handler.
+ * Null when the handler comes from a library or cannot be traced.
+ */
 export function handlerFunction(arg: Node | undefined): Node | null {
   if (!arg) return null;
   let target = arg;
@@ -1224,7 +1286,12 @@ export function handlerFunction(arg: Node | undefined): Node | null {
   return projectFunction(target);
 }
 
-/** The top of a handler that is a declaration (a Next.js route export, a page component). */
+/**
+ * The checks at the top of a handler that is declared rather than registered — a
+ * Next.js `export async function POST()`, an `export const GET = …`, a page component —
+ * read with the same stop-the-caller rule as a registered route. Returns the checks
+ * found and the names the handler calls first.
+ */
 export function declarationStops(decl: Node, ctx: DetectorContext): { guards: GuardInfo[]; firstCalls: string[] } {
   let fn: Node | null = decl;
   if (Node.isVariableDeclaration(decl)) fn = handlerFunction(decl.getInitializer());

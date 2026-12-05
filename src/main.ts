@@ -169,6 +169,10 @@ program
   .option('--scope <name>', 'in a monorepo, export this app')
   .action(async (dir: string, options: { md?: string | boolean; stdout?: boolean; scope?: string }) => {
     const root = path.resolve(dir);
+    // In a workspace, an agent asking "what is this repo" should be handed the whole
+    // repository, not whichever app happens to be listed first: one map with a short
+    // section per package, plus the deployment and source files at the root. `--scope`
+    // still narrows it to a single app's full map.
     const { scopes, hidden, repository } = await findWorkspace(root);
     const all = repository ? [...scopes, repository] : scopes;
     const picked = options.scope && [...all, ...hidden].find((scope) =>
@@ -183,6 +187,9 @@ program
     if (all.length > 0 && !picked) {
       const entries = all.map((scope) => {
         const atlas = loadAtlas(path.join(root, scope.dir));
+        // The root's saved atlas only counts when it was made as one section of this
+        // workspace. One made by analyzing the whole folder covers every package as
+        // well, and listing it here would count each package twice.
         return { scope, atlas: scope.dir === '.' && atlas?.meta.coverage?.wholeRepo !== false ? null : atlas };
       });
       if (!entries.some(({ atlas }) => atlas)) return missingAnalysis(root);
@@ -192,7 +199,10 @@ program
     } else {
       const atlas = loadAtlas(picked ? path.join(root, picked.dir) : root);
       if (!atlas) return missingAnalysis(root);
-      // A tracked file is read by people who did not run the analysis (issue #69).
+      // Where it is going has to be settled before it is written, because a map somebody
+      // commits says less than one they keep to themselves: a tracked file is read by
+      // people who did not run the analysis (issue #69). `--stdout` is never shared: it
+      // goes to whoever typed the command.
       const shared = !options.stdout && isTrackedByGit(target);
       markdown = renderAtlasMarkdown(new AtlasGraph(atlas), { toolVersion: TOOL_VERSION, shared });
     }
@@ -368,12 +378,19 @@ async function runAnalysis(dir: string, options: SharedOptions): Promise<Analysi
   const all = [...scopes, ...hidden];
   if (!options.scope && scopes.length > 1) return runWorkspaceAnalysis(root, scopes, options, hidden);
 
-  // Test fixtures remain selectable by name, even though the workspace map skips them.
+  // A named scope is searched among the hidden ones too: somebody who types
+  // `--scope fixture-basic` has out-argued the heuristic that left it off the list, and
+  // a rule about what is worth *listing* must not decide what they may look at (#185).
   const picked = options.scope && all.find((scope) => scope.id === options.scope || scope.name === options.scope);
   if (options.scope && !picked) {
     const names = scopes.map((scope) => scope.id).join(', ') || 'none';
     throw new Error(`No app called "${options.scope}" in this workspace. Found: ${names}`);
   }
+  // One picked app is analyzed where it lives, so its cache and its atlas end up beside
+  // it exactly as they would in a repo of its own, and packages nested inside it are
+  // left to their own maps. The directory the user named still goes with it, because
+  // the deployment file describing that app's stack is normally above it — narrowing
+  // the code must not narrow the repo.
   const target = picked ? path.join(root, picked.dir) : root;
   const scopedOptions = picked
     ? { ...options, ignore: [...(options.ignore ?? []), ...workspaceScopeIgnores(all, picked.dir)] }
@@ -588,6 +605,7 @@ async function runWorkspaceAnalysis(
   root: string,
   scopes: Scope[],
   options: SharedOptions,
+  /** Declared workspace members left out because they are test fixtures (#185). */
   hidden: Scope[],
 ): Promise<AnalysisOutcome> {
   const quiet = Boolean(options.quiet);

@@ -20,7 +20,12 @@ import { readWorkers } from './wrangler.js';
 import { SOURCE_GLOB } from './project.js';
 import { classifyZone } from './zones.js';
 
-/** A named part of the repository that gets its own map. */
+/**
+ * A named part of the repository that gets its own map: one app or package in a
+ * monorepo, or the repository root itself when it holds code or deployment files of
+ * its own. Each one is analyzed separately and appears as one entry in the switcher
+ * and one section of the workspace's `ATLAS.md`.
+ */
 export interface Scope {
   /** Stable id, derived from the directory: `apps-web`. Used in URLs and paths. */
   id: string;
@@ -75,11 +80,20 @@ export async function findScopes(root: string): Promise<Scope[]> {
  * one explicitly (`--scope fixture-basic`) has out-argued the heuristic and should get
  * what they asked for. A rule about what is *worth listing* has no business deciding
  * what somebody may look at.
+ *
+ * `repository` is the repo root as one more scope, offered when the root has files no
+ * package claims — source code, a `docker-compose` file, a Wrangler file for a Worker,
+ * a `vercel.json` — and the root is not already in the list as the main app. Without
+ * it, a Worker deployed from the root of a monorepo, or a compose file that publishes
+ * the ports, fell between the packages and was in nobody's map.
  */
 export async function findWorkspace(root: string): Promise<{
   scopes: Scope[];
   hidden: Scope[];
-  /** Repository files outside the packages, when the root is not already a main scope. */
+  /**
+   * The repository root as its own scope, for files outside every package. Absent
+   * when the root has none, or when it is already in `scopes` as the main app.
+   */
   repository?: Scope;
 }> {
   const byDir = new Map<string, Scope>();
@@ -263,13 +277,23 @@ function includeTheRootWhenItIsTheProject(root: string, scopes: Scope[], files: 
   return [repositoryScope(root), ...scopes];
 }
 
+/** The repo root as a scope, named after its `package.json` or else its folder. */
 function repositoryScope(root: string): Scope {
   const pkg = readJson(path.join(root, 'package.json'));
   const name = typeof pkg?.name === 'string' ? pkg.name : path.basename(root);
   return { id: 'root', name: name.replace(/^@[^/]+\//, ''), dir: ROOT, kind: 'app' };
 }
 
-/** Keeps each package's files in its own map, including packages nested inside another. */
+/**
+ * The ignore patterns that keep other packages' files out of one scope's map.
+ *
+ * Runs before each scope is analyzed. A scope's folder can contain other packages —
+ * the repo root contains all of them, and `apps/web` may contain `apps/web/e2e` — and
+ * without these patterns their files would be counted twice: once in their own map and
+ * again in the map of the folder around them. Returns one `dir/**` pattern, relative to
+ * `directory`, for every other scope that sits inside it; scopes elsewhere in the repo
+ * need nothing, because their files are not under this scope's folder to begin with.
+ */
 export function workspaceScopeIgnores(scopes: Scope[], directory: string): string[] {
   const prefix = directory === ROOT ? '' : `${directory}/`;
   return scopes.flatMap(({ dir }) => {

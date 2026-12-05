@@ -47,7 +47,13 @@ const FS_WRITES = new Set([
  */
 const FS_READS = new Set(['readFile', 'readFileSync', 'createReadStream', 'readdir', 'readdirSync', 'readJson', 'readJSON']);
 
-/** Discovers stores and the code that reads or changes them. */
+/**
+ * Finds every place the code reads or changes stored data — a database query, a
+ * bucket upload, a file write, a browser storage call — and which store it touches.
+ * Runs on every file. A call on a Cloudflare Worker's own database or storage
+ * (`env.DB.prepare(...)`) is checked first, because the Worker's config says exactly
+ * which store that is; everything else goes to the per-client readers below.
+ */
 export const storeDetector: BoundaryDetector = {
   id: 'stores',
   // Browser storage needs no dependency at all, so this one always runs; every
@@ -74,6 +80,13 @@ export const storeDetector: BoundaryDetector = {
   },
 };
 
+/**
+ * What a Cloudflare binding is, in the vocabulary the rest of the map already uses.
+ * Queue producers are left out on purpose: a queue you write into is somewhere data
+ * goes, not somewhere it is kept, and calling it a store would put it on the wrong
+ * half of the picture. They are outside services instead (see `outbound.ts`), as is
+ * Workers AI.
+ */
 const WORKER_STORES: Record<string, { client: string; storeKind: StoreKind }> = {
   d1: { client: 'Cloudflare D1', storeKind: 'sql' },
   kv: { client: 'Cloudflare KV', storeKind: 'kv' },
@@ -83,6 +96,16 @@ const WORKER_STORES: Record<string, { client: string; storeKind: StoreKind }> = 
   vectorize: { client: 'Cloudflare Vectorize', storeKind: 'nosql' },
 };
 
+/**
+ * The store one Worker binding stands for, or null when the binding is not storage.
+ *
+ * The key is the config file plus the binding name, so every read and write the code
+ * makes through `env.DB` lands in the same box as the config's declaration of `DB`,
+ * and two Workers that both call their database `DB` stay two boxes. D1, KV and R2 are
+ * labelled with the binding name, because that is what every line of code that uses
+ * them says; the other kinds use the class or index the config names, falling back to
+ * the binding name.
+ */
 function workerStoreShape(worker: WorkerSignal, binding: WorkerBinding): StoreInput | null {
   const shape = WORKER_STORES[binding.kind];
   if (!shape) return null;
@@ -95,7 +118,24 @@ function workerStoreShape(worker: WorkerSignal, binding: WorkerBinding): StoreIn
   };
 }
 
-/** Lists stores Wrangler declares, even before the code uses their bindings. */
+/**
+ * Databases and storage a Worker is bound to, read out of its config (#29) — listed
+ * even when no code that uses them has been found yet.
+ *
+ * Nothing in the code says which database `env.DB` is — the platform injects it, and
+ * the config is the only place its name and kind are written down. Without this the
+ * map offered a Workers app a nameless "Database", and the words layer, asked to
+ * describe a nameless database, confidently called it Postgres. It was D1.
+ *
+ * The declaration adds no reads or writes: it is a statement in a config file, not a
+ * call, and the evidence shown is the config line itself. The counts come only from
+ * calls the code makes through the binding, which merge into the same box. A Drizzle
+ * client joins this box only when the code hands it the binding — `drizzle(env.DB)` —
+ * because then the code itself says which database it is. Guessing that the app's one
+ * Drizzle client points at its one D1 database would be right most of the time, and
+ * the times it is wrong it would print a false sentence about where a customer's data
+ * lives.
+ */
 export function declaredWorkerStores(workers: WorkerSignal[]): StoreFinding[] {
   return workers.filter(isWorker).flatMap((worker) => worker.bindings.flatMap((binding) => {
     const shape = workerStoreShape(worker, binding);
@@ -111,6 +151,15 @@ export function declaredWorkerStores(workers: WorkerSignal[]): StoreFinding[] {
   }));
 }
 
+/**
+ * Reads one call on a Worker's database or storage binding, and says whether it was
+ * one (true means no other reader needs to look at this call).
+ *
+ * Understands D1 queries (`env.DB.prepare("SELECT …")`, with the table and direction
+ * read from the SQL), Drizzle built on a D1 binding, and KV and R2 gets, puts, lists
+ * and deletes. The binding may be reached directly or through a constant
+ * (`const db = env.DB`). Only runs on files that belong to a Worker.
+ */
 function workerStore(call: CallExpression, ctx: DetectorContext): boolean {
   const worker = workerForFile(ctx.signals.workers, ctx.ref.relPath);
   if (!worker) return false;
@@ -157,11 +206,17 @@ function workerStore(call: CallExpression, ctx: DetectorContext): boolean {
   return true;
 }
 
+/** The Worker binding this expression reads, if it is `env.NAME` for a declared binding. */
 function workerBinding(node: Node | undefined, worker: WorkerSignal): WorkerBinding | undefined {
   const access = workerEnvAccess(constInitializer(node));
   return access ? worker.bindings.find((binding) => binding.name === access.name) : undefined;
 }
 
+/**
+ * Looks through a constant to what it was set to, so `const db = env.DB; db.prepare()`
+ * is read the same as `env.DB.prepare()`. Only `const`: a variable that can be
+ * reassigned might hold something else by the time it is used.
+ */
 function constInitializer(node: Node | undefined): Node | undefined {
   if (!node || !Node.isIdentifier(node)) return node;
   for (const definition of node.getDefinitionNodes()) {
@@ -173,6 +228,10 @@ function constInitializer(node: Node | undefined): Node | undefined {
   return node;
 }
 
+/**
+ * Whether this call creates a Drizzle client: a call to `drizzle(...)`, or to the D1
+ * version from `drizzle-orm/d1` imported under another name.
+ */
 function isDrizzleFactory(call: CallExpression, ctx: DetectorContext): boolean {
   const name = dottedName(call.getExpression());
   if (!name) return false;

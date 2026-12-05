@@ -191,7 +191,12 @@ function constantValue(id: Node): Node | undefined {
   return undefined;
 }
 
-/** The object literal a name stands for, so `EXPECTED.feedLatest` can be read. */
+/**
+ * The object a name stands for, when it is a constant set to an object written in the
+ * code — so `ROUTES.feedLatest` or `PUBLIC_PATHS.health` can be read as the string it
+ * holds. Looks through `as` and `satisfies` and follows constants up to a few hops,
+ * then gives up rather than guess.
+ */
 export function objectBehind(node: Node, depth: number): ObjectLiteralExpression | null {
   if (Node.isObjectLiteralExpression(node)) return node;
   if (Node.isAsExpression(node) || Node.isParenthesizedExpression(node) || Node.isSatisfiesExpression(node)) {

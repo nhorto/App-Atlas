@@ -1,29 +1,64 @@
 /**
- * @fileoverview Gives a workspace one repository map with a short section for each
- * package and for the deployment or source files at the root.
+ * @fileoverview Writes one `ATLAS.md` for a whole monorepo: a short section for each
+ * package, and one for the deployment and source files at the root.
+ *
+ * Each package keeps its own full map (SPEC.md 5.6), but a coding agent pointed at the
+ * repository needs to know what the repository is, not just whichever app happened to
+ * be listed first — which is what `export` used to hand it. This is the index that
+ * answers "what is in here", and each section says how to get that package's full map.
  */
 import type { Scope } from '../analyze/workspace.js';
 import type { Atlas, AtlasNode } from '../model/types.js';
 
-/** A package's complete map, or its place in the index if it could not be read. */
+/**
+ * One package in the workspace export: its complete map, or — when it could not be
+ * analyzed or has not been yet — its place in the list with the reason why. A failed
+ * package stays listed so the reader can see it is missing rather than assume the
+ * workspace has one fewer app.
+ */
 export interface WorkspaceAtlasEntry {
+  /** Which package this is and where it lives. */
   scope: Scope;
+  /** The package's full map, or null when there is none to show. */
   atlas: Atlas | null;
+  /** Why there is no map, when the analysis of this package failed. */
   reason?: string;
 }
 
-/** The JSON export of a workspace, with each package's atlas in its own scope. */
+/**
+ * A whole monorepo's map: every package's atlas side by side. It is what
+ * `app-atlas analyze --json` writes at a workspace root, and what the workspace
+ * `ATLAS.md` is drawn from. `kind: 'workspace'` tells it apart from a single app's
+ * atlas, so a program reading the JSON knows which shape it has.
+ */
 export interface WorkspaceAtlas {
   kind: 'workspace';
+  /** The repository's folder name. */
   name: string;
+  /** Where the repository was on the machine that analyzed it. */
   rootDir: string;
+  /** One entry per package, plus the repository root when it has files of its own. */
   scopes: WorkspaceAtlasEntry[];
+  /**
+   * Packages the workspace declares but that only exist to be tested against, left
+   * out so they do not crowd the real apps (#185). Listed so the reader is told.
+   */
   omittedTestScopes: Scope[];
 }
 
 const MAX_EXAMPLES = 6;
 
-/** Writes a repository overview while keeping each package's paths and counts identifiable. */
+/**
+ * Writes the workspace `ATLAS.md`: a list of the packages, then one section each with
+ * its counts, a few example ways in, schedules and queues, data stores and outside
+ * services, and the command that prints that package's full map.
+ *
+ * Runs on `app-atlas export` at a workspace root when no `--scope` is named. Each
+ * section stays short on purpose — six examples of each kind, then "N more" — because
+ * a monorepo of many packages would otherwise produce a file nobody reads to the end.
+ * Paths inside a section are relative to that package's folder, as they are in its
+ * own map, so a path can be found the same way in either.
+ */
 export function renderWorkspaceMarkdown(workspace: WorkspaceAtlas, toolVersion: string): string {
   const lines = [
     `# ${heading(workspace.name)} — workspace map`,

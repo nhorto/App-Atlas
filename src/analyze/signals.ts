@@ -224,7 +224,11 @@ export interface ProjectSignals {
   crons: CronSignal[];
   /** Cloudflare Workers and Pages deploys, read out of their wrangler configs. */
   workers: WorkerSignal[];
-  /** Edge Functions whose project config explicitly turns off Supabase's JWT check. */
+  /**
+   * Supabase Edge Functions whose `supabase/config.toml` sets `verify_jwt = false`,
+   * with the line that says so. Those functions run without even the platform's
+   * project-key check, so their doors must not claim it.
+   */
   supabaseJwtDisabled: { name: string; line: number }[];
   /**
    * Ports the repo's deployment files say they publish on the host — the only doors on
@@ -863,7 +867,15 @@ function readVercelCrons(root: string, ignores: IgnoreMatcher): CronSignal[] {
   return out;
 }
 
-/** Reads the exact settings that turn off the platform check for individual Edge Functions. */
+/**
+ * Finds the Edge Functions whose `[functions.<name>]` table in `supabase/config.toml`
+ * sets `verify_jwt = false`, with the line number for the receipt.
+ *
+ * Runs once per analysis. Only an exact `verify_jwt = false` under a function's own
+ * table counts; a later `verify_jwt = true` for the same function cancels it, as it
+ * would for the platform. Anything the reader does not recognise is left alone, so a
+ * config it cannot read leaves every function with the platform default.
+ */
 function readSupabaseJwtDisabled(root: string, ignores: IgnoreMatcher): ProjectSignals['supabaseJwtDisabled'] {
   const config = path.join(root, 'supabase/config.toml');
   if (ignores.ignores(config)) return [];

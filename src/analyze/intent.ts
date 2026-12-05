@@ -23,11 +23,20 @@ import { patternMatches } from '../model/access.js';
 import type { AtlasNode, EndpointMeta } from '../model/types.js';
 import { toPosix } from '../util/paths.js';
 
-/** The file name App Atlas looks for. */
+/**
+ * The name of the project's own file about its doors. Looked for in the analyzed app's
+ * folder, then at the repo root. Not to be confused with `.app-atlas/atlas.json`, the
+ * export App Atlas writes for itself.
+ */
 export const INTENT_FILE = 'atlas.json';
 
-/** What was found: the parsed file (or none) and anything wrong with it. */
+/**
+ * The result of looking for `atlas.json`: the usable part of the file, or nothing, and
+ * the problems with it in plain words. A broken file never stops an analysis; it shows
+ * up as a warning, and whatever could be read is still used.
+ */
 export interface LoadedIntent {
+  /** The file's usable contents, or null when there is no file or none of it was usable. */
   intent: IntentFile | null;
   /** Problems reading it, in plain words. Shown with the analyzer's other warnings. */
   warnings: string[];
@@ -36,6 +45,9 @@ export interface LoadedIntent {
 /**
  * Reads `atlas.json` from the analyzed app's folder, falling back to the repo root.
  * Never throws: a missing file is no intent file, and a broken one is a warning.
+ *
+ * Runs once at the start of every analysis, so an edit to the file takes effect on the
+ * next run. The repo root is a fallback so one file can serve a monorepo's apps.
  */
 export function loadIntent(scopeRoot: string, repoRoot?: string | null): LoadedIntent {
   const candidates = [scopeRoot, ...(repoRoot && path.resolve(repoRoot) !== path.resolve(scopeRoot) ? [repoRoot] : [])];
@@ -54,7 +66,14 @@ export function loadIntent(scopeRoot: string, repoRoot?: string | null): LoadedI
   return { intent: null, warnings: [] };
 }
 
-/** Checks the shape of a parsed `atlas.json`, keeping what is usable and saying what is not. */
+/**
+ * Checks the shape of a parsed `atlas.json`, keeping what is usable and saying what is
+ * not — a list that is not a list of names is dropped with a warning, and an unknown
+ * key is pointed out, so a typo does not silently do nothing.
+ *
+ * A file with none of App Atlas's keys is taken to be somebody else's `atlas.json` (a
+ * MongoDB Atlas config, say) and is ignored without complaint.
+ */
 export function parseIntent(raw: unknown, shown: string): LoadedIntent {
   const warnings: string[] = [];
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {

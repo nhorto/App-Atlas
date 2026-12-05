@@ -1,6 +1,37 @@
 /**
- * @fileoverview Reads Cloudflare deployment settings so the map can show what reaches
- * a Worker, what the platform supplies, and what starts it on a schedule.
+ * @fileoverview Cloudflare Workers, read out of `wrangler.toml`, `wrangler.json` and
+ * `wrangler.jsonc`: what reaches a Worker from the internet, what the platform hands
+ * it (databases, storage, AI, queues, settings), and what starts it on a schedule.
+ *
+ * A Worker is a door that no amount of reading the code would find, because nothing in
+ * the repo calls it: the platform does. The config file is the only place that says
+ * "this script answers requests on the internet", and until we read it App Atlas would
+ * state, in writing, that an app deployed to the edge had no network surface at all.
+ * The same goes for what it uses: a Worker reaches its database through `env.DB`, and
+ * only the config says that `DB` is a D1 database called `app-db`.
+ *
+ * Two deploy shapes share the one file name and are not the same thing:
+ *
+ *   main = "index.ts"              a Worker — a fetch handler, and code that runs
+ *   pages_build_output_dir = "…"   Pages — a static site, no handler of its own
+ *
+ * Both answer URLs, so both matter, but only the first is code in this repo that runs
+ * on a request. Conflating them would put a door on a folder of HTML.
+ *
+ * The TOML reader is deliberately small and hand-rolled rather than a dependency: we
+ * need a handful of keys and tables out of a config file, the grammar those use is
+ * flat, and a parser we control fails softly on the parts it does not understand.
+ * Anything it cannot make sense of is skipped, never guessed at. JSON with comments is
+ * read with TypeScript's own config-file parser instead, because the earlier approach —
+ * strip anything that looks like a comment, then parse — also stripped the `//` out of
+ * every `https://` route and the `/*` out of every `example.com/*` pattern, and the
+ * whole file then failed to parse and the Worker vanished from the map.
+ *
+ * Secret values never appear in a Wrangler file, and App Atlas never reads them. What
+ * it records is their *names*, from the comments people leave beside the config
+ * ("Secrets: RESEND_API_KEY" or "wrangler secret put RESEND_API_KEY") and from the
+ * example settings files next to it, so the map can say a setting exists and where it
+ * is documented.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,7 +40,13 @@ import type { BoundaryDetector, EndpointFinding } from './boundaries/types.js';
 import { toPosix } from '../util/paths.js';
 import { buildIgnoreMatcher, type IgnoreMatcher } from './ignores.js';
 
-/** A named Cloudflare resource the platform makes available to the Worker. */
+/**
+ * A named Cloudflare resource the config hands to the Worker: a D1 database, a KV
+ * namespace, an R2 bucket, Workers AI, a queue to send to, another Worker. The code
+ * reaches it as `env.NAME` without ever saying what it is, so this is how App Atlas
+ * knows that `env.DB.prepare(...)` is a database query and `env.AI.run(...)` is a call
+ * to an outside AI service.
+ */
 export interface WorkerBinding {
   /** The name the code sees on `env` — `LIVE`, `MY_KV`. */
   name: string;
@@ -28,13 +65,24 @@ export interface WorkerBinding {
   id: string | null;
 }
 
-/** A URL pattern or custom hostname Cloudflare sends to the Worker. */
+/**
+ * A web address Cloudflare sends to the Worker, from the config's `route` or `routes`.
+ * Without one, a Worker is reached only at its `workers.dev` address, if that is on.
+ */
 export interface WorkerRoute {
+  /** The address pattern, such as `example.com/api/*`, or a whole hostname. */
   pattern: string;
+  /** True when the Worker owns the whole hostname, rather than paths under it. */
   customDomain: boolean;
 }
 
-/** The deployment and settings read from one Wrangler file, with names only for secrets. */
+/**
+ * Everything one Wrangler file says about one deploy: whether it is a Worker or a
+ * Pages site, its entry script, the addresses that reach it, its schedules and queues,
+ * the resources it is given and the names of its settings. Read once per config file
+ * at the start of an analysis; the rest of the analysis asks this rather than the file.
+ * Secrets are names only — their values are never in the file and never read.
+ */
 export interface WorkerSignal {
   /** The Worker's name in the config — what it is called in the dashboard. */
   name: string | null;
@@ -54,16 +102,36 @@ export interface WorkerSignal {
    * does not exist yet must not put a phantom file on the map.
    */
   entry: string | null;
-  /** Cron expressions from `[triggers] crons`. */
+  /**
+   * Cron expressions from `[triggers] crons`. Each one is a way in that no visitor
+   * uses: Cloudflare runs the Worker's `scheduled()` handler on that timetable.
+   */
   crons: string[];
+  /** The resources the config hands to the Worker, in the order it declares them. */
   bindings: WorkerBinding[];
+  /** Addresses that send requests to this Worker. Empty when it has none of its own. */
   routes: WorkerRoute[];
+  /**
+   * The `workers_dev` setting: whether the Worker also answers at its public
+   * `*.workers.dev` address. Null when the config does not say, which leaves it to
+   * Cloudflare's default.
+   */
   workersDev: boolean | null;
   /** Queue names that deliver messages to this Worker. */
   queueConsumers: string[];
+  /** Names of the plain settings the config sets in `vars`. Values are not kept. */
   vars: string[];
+  /**
+   * Names of the secrets the config's comments say the Worker needs. A secret is set
+   * with `wrangler secret put` and never written in the file, so a comment is the only
+   * place the config can mention one.
+   */
   secrets: string[];
-  /** Example files near the config and the setting names they document. */
+  /**
+   * The example settings files beside the config (`.dev.vars.example`, `.env.example`)
+   * and the setting names each one documents. Used to say where a setting the code
+   * reads is explained, never to read a value.
+   */
   examples: { path: string; names: string[] }[];
   /** Pages, not a Worker: a static site with no fetch handler of its own. */
   isPages: boolean;
@@ -83,7 +151,16 @@ export function isWorker(signal: WorkerSignal): boolean {
   return !signal.isPages && signal.declaredEntry !== null;
 }
 
-/** Finds the object a module Worker exports for Cloudflare to call. */
+/**
+ * Finds the object a Worker exports for Cloudflare to call — the
+ * `export default { fetch, scheduled, queue }` at the bottom of its entry script.
+ *
+ * Its methods are the Worker's real ways in: `fetch` answers web requests,
+ * `scheduled` runs on the cron timetable, `queue` takes queue messages. Follows the
+ * common spellings — the object written inline, a named constant exported later, and
+ * the object wrapped in `as` or `satisfies ExportedHandler<Env>` for the type checker.
+ * Returns nothing for any other shape, rather than guessing.
+ */
 export function workerExportObject(source: SourceFile) {
   const assignment = source.getExportAssignments().find((item) => !item.isExportEquals());
   let expression: Node | undefined = assignment?.getExpression();
@@ -98,7 +175,16 @@ export function workerExportObject(source: SourceFile) {
   return expression && Node.isObjectLiteralExpression(expression) ? expression : undefined;
 }
 
-/** Creates the same schedule door from the config and from the handler when both are readable. */
+/**
+ * The door for one cron schedule on one Worker: "Cloudflare starts this Worker at
+ * 06:00 every day".
+ *
+ * Built in two places — from the config alone, pointing at the `crons` line, and from
+ * the `scheduled()` handler when the entry script can be read — with the same key, so
+ * the two merge into one door instead of showing the schedule twice. The handler is
+ * found first, so its location is the one listed first, ahead of the config line —
+ * that is the code that actually runs.
+ */
 export function workerCronFinding(worker: WorkerSignal, schedule: string): EndpointFinding {
   return {
     type: 'endpoint',
@@ -121,7 +207,17 @@ export function workerCronFinding(worker: WorkerSignal, schedule: string): Endpo
   };
 }
 
-/** Connects configured cron triggers to the exported scheduled handler in the entry script. */
+/**
+ * Connects each cron schedule in a Worker's config to the `scheduled()` handler in its
+ * entry script, so the schedule's door points at the code that runs instead of at a
+ * line of config.
+ *
+ * Runs on the entry script of every Worker that has at least one schedule. It accepts
+ * a `scheduled` method written on the exported object, a property pointing at a
+ * function, or a function named `scheduled` exported on its own; a `scheduled` that is
+ * anything else is not taken as the handler. When nothing matches, the schedule still
+ * appears, from the config, so a schedule is never lost for want of a readable handler.
+ */
 export const workerCronDetector: BoundaryDetector = {
   id: 'worker-cron',
   enabled: (ctx) => ctx.signals.workers.some((worker) => isWorker(worker) &&
@@ -293,7 +389,10 @@ function emptyConfig(): ParsedConfig {
   };
 }
 
-/** Which Wrangler table or array declares each named binding. */
+/**
+ * Which section of a Wrangler config declares which kind of resource. The same list
+ * serves both formats: `[[d1_databases]]` in TOML and `"d1_databases": [...]` in JSON.
+ */
 const BINDING_TABLES: [string, string][] = [
   ['durable_objects.bindings', 'durable-object'],
   ['kv_namespaces', 'kv'],
@@ -315,7 +414,15 @@ const BINDING_TABLES: [string, string][] = [
   ['pipelines', 'pipeline'],
 ];
 
-/** Reads Wrangler's TOML sections and arrays while keeping comment markers inside strings. */
+/**
+ * Enough TOML for a Wrangler config: top-level `key = "value"`, `[section]` headers,
+ * `[[section]]` table arrays, inline tables and string arrays, including arrays that
+ * run over several lines. Anything else is skipped rather than half-read.
+ *
+ * A `#` starts a comment only outside quotes, so a route like `"example.com/#/app"`
+ * survives intact; the comments themselves are kept long enough to read secret names
+ * out of.
+ */
 function readToml(text: string): ParsedConfig {
   const out = emptyConfig();
   let section = '';
@@ -411,7 +518,12 @@ function tomlEntries(value: string): unknown[] {
   });
 }
 
-/** Reads JSONC without treating comment markers or dangling commas inside strings as syntax. */
+/**
+ * `wrangler.json` / `.jsonc` — the same keys as the TOML, read with TypeScript's own
+ * parser for JSON with comments and trailing commas. A `//` or `/*` inside a string —
+ * every `https://` and every `example.com/*` route — stays part of the string, which is
+ * what the earlier strip-the-comments-then-parse approach got wrong.
+ */
 function readJsonish(text: string): ParsedConfig | null {
   const parsed = ts.parseConfigFileTextToJson('wrangler.jsonc', text);
   const json = parsed.error ? null : record(parsed.config);
@@ -456,6 +568,11 @@ function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
+/**
+ * Records one resource from the config. `durable_objects.bindings` spells the name the
+ * code uses `name`, everything else spells it `binding` — same idea, two conventions,
+ * both in the same file.
+ */
 function collectBinding(value: unknown, kind: string, out: ParsedConfig): void {
   const entry = record(value);
   if (!entry) return;
@@ -474,6 +591,11 @@ function collectRoute(value: unknown, out: ParsedConfig): void {
   out.routes.push({ pattern, customDomain: route?.custom_domain === true });
 }
 
+/**
+ * Secret names mentioned in one config comment: a list after "Secrets:" or "Required
+ * secrets:", or the name in a `wrangler secret put NAME` line. Only names written in
+ * capitals count, so prose that happens to follow a colon is not taken for a list.
+ */
 function secretNames(comment: string): string[] {
   return comment.split(/\r?\n/).flatMap((line) => {
     const list = /^\s*\*?\s*(?:required\s+)?secrets?(?:\s*\(wrangler secret put\))?\s*:\s*(.*)/i.exec(line)?.[1];
@@ -484,6 +606,11 @@ function secretNames(comment: string): string[] {
   });
 }
 
+/**
+ * The setting names each example settings file beside a Worker's config documents.
+ * Only the names to the left of `=` are kept; whatever example value follows is never
+ * stored, because people do paste real keys into example files.
+ */
 function readWorkerExamples(root: string, directory: string, ignores: IgnoreMatcher): WorkerSignal['examples'] {
   return ['.dev.vars.example', '.env.example'].flatMap((example) => {
     const file = path.join(directory, example);

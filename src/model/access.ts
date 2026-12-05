@@ -37,7 +37,14 @@ import type {
   ServiceMeta,
 } from './types.js';
 
-/** What a project's `atlas.json` says about its doors — see `analyze/intent.ts`. */
+/**
+ * What a project's `atlas.json` says about its doors: the names of its own checks, the
+ * addresses that are public on purpose, and a reason for each door that is open on
+ * purpose. Read at the start of every analysis (see `analyze/intent.ts`).
+ *
+ * It teaches App Atlas the project's words; it never overrides the code. A check
+ * listed here counts only at a door whose handler really calls it first.
+ */
 export interface IntentFile {
   /** Where the file is, relative to the repo, for receipts and warnings. */
   path: string;
@@ -64,7 +71,11 @@ const CHECK_LIKE = /auth|session|user|guard|protect|verify|require|assert|check|
 /** Names the stop-the-caller reader gives a refusal written in the handler itself. */
 const HANDLER_REFUSAL = /^a (401|403|sign-in redirect|not-found answer|refusal) in the handler$/;
 
-/** The four verdicts as a reader sees them, in the order they are always listed. */
+/**
+ * The four verdicts in the words a reader sees — Checked, Open on purpose, Couldn't
+ * tell, Open — in the order every screen lists them. One table, so the CLI, ATLAS.md,
+ * the browser and MCP never drift into four different vocabularies.
+ */
 export const ACCESS_WORDS: Record<DoorAccess['verdict'], string> = {
   checked: 'Checked',
   'intended-open': 'Open on purpose',
@@ -99,12 +110,31 @@ function isPlatformJwt(guard: GuardInfo): boolean {
   return guard.provider === 'Supabase' && guard.how === 'config' && /^JWT verified by the platform/.test(guard.name);
 }
 
-/** Whether a door is one this verdict is about: a door a stranger can knock on. */
+/**
+ * Whether a door gets an access verdict at all: a door a stranger can knock on.
+ *
+ * Web routes, server actions, live connections and webhooks do. Schedules, queues,
+ * the settings bundle and command-line entry points do not, because nobody outside can
+ * call them. A webhook whose sender's signature is checked is left out of the
+ * unprotected count elsewhere, but still gets a verdict here, so it can be shown as
+ * open on purpose.
+ */
 export function hasAccessQuestion(meta: EndpointMeta): boolean {
   return isAuthRelevant(meta) || (meta.endpointKind === 'webhook' && meta.verified === true);
 }
 
-/** Whether a guard is evidence that somebody is turned away, rather than a name or a read. */
+/**
+ * Whether a guard on a door is real evidence that a stranger is turned away — the
+ * stop-the-caller rule — rather than a name that sounds like a check or a call that
+ * only reads who is signed in.
+ *
+ * Used for every door's verdict. A refusal found in the code, or a known library's
+ * check, counts. A session read (`getSession()` and carrying on), a name match,
+ * Supabase row-level security whose policies have not been read (`USING (true)` is a
+ * policy too), and Supabase's platform key check (which the public key passes) never
+ * count. Older detectors that report checks in their framework's own vocabulary still
+ * count, except the ones that only read the session.
+ */
 export function guardRefuses(guard: GuardInfo): boolean {
   if (guard.basis === 'refusal' || guard.basis === 'library') return true;
   // Supabase row level security with policies: what the policies allow is not read yet,
@@ -120,6 +150,11 @@ export function guardRefuses(guard: GuardInfo): boolean {
 /**
  * The verdict for every door in the atlas, keyed by node id. Doors that are not about
  * access (crons, queues, the env bundle) are absent.
+ *
+ * Runs once per analysis, after every door, check and effect is known. When the gate
+ * says App Atlas could not read how the app registers routes, no door may be red:
+ * a would-be "open" becomes "couldn't tell", with the gate's reason, because a door we
+ * cannot place in an app we cannot read is not one we can follow to the end.
  */
 export function computeAccess(
   nodes: AtlasNode[],
@@ -148,7 +183,12 @@ export function computeAccess(
   return out;
 }
 
-/** How many doors got each verdict, leaving out the ones the test suite declared. */
+/**
+ * Counts how many doors got each verdict, for the summary line and the headline.
+ * Leaves out doors only the test suite declares, and also counts the two caveats the
+ * headline mentions: checks recognised by pattern rather than read, and doors where a
+ * middleware reads who is calling but refuses nobody.
+ */
 export function tallyAccess(nodes: AtlasNode[]): AccessCounts {
   const counts: AccessCounts = { checked: 0, intendedOpen: 0, unknown: 0, open: 0 };
   for (const node of nodes) {
@@ -471,7 +511,12 @@ function sameName(call: string, name: string): boolean {
   return call === name || call.endsWith(`.${name}`);
 }
 
-/** `/api/e/[token]`, `/api/e/{token}` and `/api/e/:token` are one address. */
+/**
+ * Writes an address in one standard form, so the spellings different frameworks use
+ * for the same thing compare equal: `/api/e/[token]`, `/api/e/{token}` and
+ * `/api/e/:token` are one address. Every placeholder becomes `:param`, and a trailing
+ * slash is dropped.
+ */
 export function normalizeRoute(route: string): string {
   return (
     route
@@ -482,7 +527,12 @@ export function normalizeRoute(route: string): string {
   );
 }
 
-/** Whether an `atlas.json` pattern names this door. `*` at the end covers everything below. */
+/**
+ * Whether an `atlas.json` entry names this door. An entry is an address, optionally
+ * with a method in front (`POST /api/feedback`); without a method it covers every
+ * method. A `*` at the end covers that address and everything below it, and
+ * placeholders match whatever the framework calls them.
+ */
 export function patternMatches(pattern: string, meta: EndpointMeta): boolean {
   const trimmed = pattern.trim();
   const space = trimmed.indexOf(' ');
@@ -600,7 +650,11 @@ function effectFinder(nodes: AtlasNode[], edges: AtlasEdge[]): (node: AtlasNode)
 /** Server frameworks whose routes are registered by calls App Atlas reads. */
 const CALL_ROUTED = ['Express', 'Fastify', 'Hono', 'Koa'];
 
-/** Facts about the project the gate needs beyond the doors themselves. */
+/**
+ * What the verdict gate needs to know about the project beyond the doors it found:
+ * which frameworks it declares, which of those App Atlas has no route reader for, and
+ * how many route registrations it saw but could not read the address of.
+ */
 export interface GateFacts {
   /** Frameworks the project declares, as named on the map. */
   frameworks: string[];
@@ -613,10 +667,15 @@ export interface GateFacts {
 }
 
 /**
- * Whether App Atlas read enough of how this app registers routes to give a safety
- * headline. Closed when the routes it found are implausibly few for the code (a Fastify app
- * before its constants were read: Fastify, dozens of files, 2 routes), or when as many
- * registrations went unread as were read. Closed means: no headline, and no door is red.
+ * The verdict gate: whether App Atlas read enough of how this app registers routes to
+ * give a safety headline. Closed when the routes it found are implausibly few for the
+ * code (a Fastify app before its constants were read: Fastify, dozens of files, 2 routes), when
+ * as many registrations went unread as were read, or when the only frameworks are ones
+ * whose routes it does not read. Closed means: no headline, and no door is red.
+ *
+ * Runs once per analysis, before the verdicts. It exists because a count of "0 open"
+ * from an app whose routes were mostly missed would describe only what was missed — a
+ * false green at the scale of the whole app, which is the worst thing this tool can say.
  */
 export function accessGateFor(nodes: AtlasNode[], facts: GateFacts): AccessGate {
   const routes = new Map<string, number>();

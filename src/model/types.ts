@@ -301,7 +301,15 @@ export interface GuardInfo {
  */
 export type AccessVerdict = 'checked' | 'intended-open' | 'unknown' | 'open';
 
-/** A door's access verdict with its reason and the evidence for it. */
+/**
+ * One door's access verdict, with the plain sentence that explains it and the lines
+ * of code that prove it. Worked out once per run by the analyzer and stored on the
+ * door, so every screen shows the same answer.
+ *
+ * The receipt is what makes a verdict checkable: for "checked" it is the line that
+ * turns a stranger away, and for "open" it is the path App Atlas followed from the
+ * door to what it does. A reader who doubts the verdict can open those lines.
+ */
 export interface DoorAccess {
   verdict: AccessVerdict;
   /** One plain sentence a non-programmer can read. */
@@ -321,7 +329,12 @@ export interface DoorAccess {
   matched?: boolean;
 }
 
-/** How many doors got each access verdict. Doors the test suite declared are left out. */
+/**
+ * How many doors got each access verdict — the numbers behind the one-line summary
+ * ("25 doors: 20 checked · 4 open on purpose · 1 couldn't tell · 0 open"). Doors that
+ * only the test suite declares are left out, because they are not ways into the app
+ * anyone deploys.
+ */
 export interface AccessCounts {
   checked: number;
   /** Of the checked doors, how many rest only on a matched pattern (see `DoorAccess.matched`). */

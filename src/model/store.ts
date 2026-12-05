@@ -111,7 +111,16 @@ export function atlasDir(root: string): string {
   return path.join(root, '.app-atlas');
 }
 
-/** Creates the atlas directory with local ignore rules for the generated files. */
+/**
+ * Creates the atlas directory, and keeps it out of the project's version control.
+ *
+ * The atlas is a derived artifact — a few megabytes rebuilt from source on demand — so
+ * it has no business showing up in someone's `git status` the first time they try the
+ * tool (#113). When the folder is the usual `.app-atlas/`, this drops a `*` ignore
+ * file inside it (see `ignoreAtlasDirectory`), so the project's own `.gitignore` is
+ * never edited. A folder with any other name — a test's scratch directory, say — is
+ * created and left alone.
+ */
 export function ensureAtlasDir(dir: string): void {
   fs.mkdirSync(dir, { recursive: true });
   if (path.basename(dir) === '.app-atlas') ignoreAtlasDirectory(path.dirname(dir));

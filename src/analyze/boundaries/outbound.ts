@@ -1,9 +1,11 @@
 /**
  * @fileoverview Outbound calls — the companies your app sends data to.
  *
- * Two independent routes to the same answer, because real code uses both:
+ * Three independent routes to the same answer, because real code uses all of them:
  *   - a literal URL in a `fetch`/`axios` call, resolved to a hostname
  *   - an official SDK, resolved through the package it was imported from
+ *   - a Cloudflare Worker binding (`env.AI`, `env.EMAIL_QUEUE`), resolved through the
+ *     Worker's config, because the code never names the service it is calling
  *
  * SPEC.md 6.6 turns this into "your app sends data to these N companies", which for
  * the primary audience is often the single most surprising thing the tool says. That
@@ -57,7 +59,11 @@ const HANDLED_AS_STORES = new Set([
   'firebase-admin',
 ]);
 
-/** Finds outside services named by URLs, SDKs, or Worker bindings the code uses. */
+/**
+ * Finds every outside service the app calls, at the line that calls it. Runs on every
+ * file: SDK clients being created, HTTP calls to a literal or constant address, and
+ * reads of a Worker's AI or queue bindings.
+ */
 export const outboundDetector: BoundaryDetector = {
   id: 'outbound',
   enabled: () => true,
@@ -77,6 +83,14 @@ export const outboundDetector: BoundaryDetector = {
   },
 };
 
+/**
+ * Records a use of a Worker's AI or queue binding as a call to that service.
+ *
+ * `env.AI.run(...)` sends the prompt to Workers AI, and `env.QUEUE.send(...)` hands a
+ * message to Cloudflare Queues — both are data leaving the Worker, so both count as
+ * sending. Merely passing the binding along (`doWork(env.AI)`) is recorded as a use
+ * that sends nothing, so the service still shows up beside the code that touches it.
+ */
 function workerService(node: Node, ctx: DetectorContext): void {
   const access = workerEnvAccess(node);
   if (!access) return;
@@ -94,6 +108,11 @@ function workerService(node: Node, ctx: DetectorContext): void {
   ctx.emit({ ...service, writes, site: ctx.site(invoked ? call : node) });
 }
 
+/**
+ * Which outside service a binding stands for: Workers AI, or Cloudflare Queues named
+ * after the queue. Null for every other kind of binding — databases and storage are
+ * data stores, not services (see `data.ts`).
+ */
 function workerServiceIdentity(binding: WorkerBinding): Omit<ServiceFinding, 'site' | 'writes'> | null {
   const base = { type: 'service' as const, package: null, host: null, external: true };
   if (binding.kind === 'ai') return { ...base, name: 'Workers AI', category: 'ai' };
@@ -102,7 +121,16 @@ function workerServiceIdentity(binding: WorkerBinding): Omit<ServiceFinding, 'si
   return { ...base, name, category: 'queue' };
 }
 
-/** Lists AI and queue destinations named in Worker config before any calls are observed. */
+/**
+ * The outside services a Worker's config hands it — Workers AI, and each queue it
+ * sends to — listed even before any code that calls them has been found.
+ *
+ * Runs once per analysis, beside the services found in the code. A Worker bound to
+ * Workers AI can send data to it whether or not this run found the call, and "your app
+ * sends data to these companies" must not leave out one the config plainly declares.
+ * The declaration itself counts as sending nothing; the evidence shown is the config
+ * file.
+ */
 export function declaredWorkerServices(workers: WorkerSignal[]): ServiceFinding[] {
   return workers.filter(isWorker).flatMap((worker) => worker.bindings.flatMap((binding) => {
     const service = workerServiceIdentity(binding);
@@ -149,7 +177,15 @@ function httpCall(call: CallExpression, dotted: string, ctx: DetectorContext): b
   return report(url, call, ctx, writes || WRITE_VERBS.has(last));
 }
 
-/** Access uses a team-specific authority and a fixed path for its signing keys. */
+/**
+ * Whether this address is where Cloudflare Access publishes its signing keys:
+ * `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`.
+ *
+ * A Worker behind Access fetches these keys to check the sign-in token on every
+ * request, so this one call is how the map learns that the app's sign-in is handled
+ * by Cloudflare Access. The team name is usually a setting (`https://${TEAM}/cdn-cgi/…`),
+ * so a template address with one variable for the host and that fixed path counts too.
+ */
 function cloudflareAccessCerts(url: Node | undefined): boolean {
   const literal = literalString(url);
   if (literal && /^https:\/\/[a-z0-9.-]+\.cloudflareaccess\.com\/cdn-cgi\/access\/certs\/?$/i.test(literal)) {
@@ -186,7 +222,10 @@ function report(url: string, call: CallExpression, ctx: DetectorContext, writes:
   return true;
 }
 
-/** Gets the hostname from a literal HTTP address for the outside-service inventory. */
+/**
+ * The hostname of an `http://` or `https://` address, used to put a call under the
+ * company it goes to. Null for anything that is not a full web address.
+ */
 export function hostOf(url: string): string | null {
   const match = /^https?:\/\/([^/?#]+)/i.exec(url.trim());
   if (!match) return null;
