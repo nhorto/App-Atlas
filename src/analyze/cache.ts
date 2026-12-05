@@ -42,6 +42,13 @@ export interface CachePlan {
  * Deliberately blunt: the dependency list is in here because detectors are gated on it,
  * and the config signals are in here because a new cron in `vercel.json` becomes a door.
  */
+/**
+ * Bumped when a detector starts writing findings an older run could not have, inside the
+ * same tool version — so a cache from before the change is read again rather than
+ * restored without them. `stops-1` is the stop-the-caller rule (Week 1).
+ */
+const DETECTION_REVISION = 'stops-1';
+
 export function fingerprintProject(project: ProjectInfo, toolVersion: string, options: PluginOptions): string {
   const deps = project.packageJson
     ? {
@@ -51,6 +58,7 @@ export function fingerprintProject(project: ProjectInfo, toolVersion: string, op
     : {};
   return hashParts(
     toolVersion,
+    DETECTION_REVISION,
     String(options.followReferences),
     String(options.detectBoundaries),
     // Excluding a file this run does not just remove it — it can silently remove an

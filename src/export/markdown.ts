@@ -685,7 +685,10 @@ function mark(source: SummarySource): string {
  * learned to skim past.
  */
 function authCell(route: RouteInsight): string {
-  const provider = route.guards[0]?.provider ?? route.guards[0]?.name;
+  // A library's name says more than `custom` when a door carries both — the Clerk call
+  // and the 401 written after it are one check seen twice.
+  const named = route.guards.find((g) => g.provider !== 'custom') ?? route.guards[0];
+  const provider = named?.provider ?? named?.name;
   switch (route.open?.kind) {
     case 'worth-a-look':
       return '**none found**';

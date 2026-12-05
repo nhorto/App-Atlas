@@ -35,6 +35,8 @@ import {
   stringArray,
 } from './ast.js';
 import type { BoundaryDetector, DetectorContext } from './types.js';
+import { gateStop, middlewareFunction, projectFunction, refusalIn } from './stops.js';
+import type { Stop } from './stops.js';
 
 /** Function names that exist to answer "is this person allowed in?". */
 const GUARD_NAMES = new Set([
@@ -153,6 +155,60 @@ export function guardFromName(dotted: string, ctx: DetectorContext, node?: Node)
     path: ctx.ref.relPath,
     line: null,
     confidence: exact ? 'certain' : 'likely',
+    ...guardBasis(dotted, ctx, node),
+  };
+}
+
+/**
+ * Names that only *read* who is signed in. `getServerSession()` hands back a session or
+ * `null` and lets the page render either way, so finding it proves nothing about a
+ * stranger being turned away — that takes a refusal after it (see `stops.ts`).
+ */
+const SESSION_READERS = new Set([
+  'getServerSession',
+  'getServerAuthSession',
+  'auth',
+  'getAuth',
+  'getSession',
+  'getUser',
+  'currentUser',
+  'getCurrentUser',
+  'validateRequest',
+  'ClerkExpressWithAuth',
+  'clerkMiddleware',
+]);
+
+/**
+ * How a guard found by its name is known to be one (WP2's `GuardInfo.basis`).
+ *
+ * The name found the candidate; the basis says whether anything beyond the name backs
+ * it. A function this project declares is opened and read with the stop-the-caller rule,
+ * and its refusal becomes the receipt. A library's export is taken at its contract —
+ * except the ones whose contract is only to read the session. Anything else is a name.
+ */
+function guardBasis(dotted: string, ctx: DetectorContext, node?: Node): Pick<GuardInfo, 'basis' | 'refusal'> {
+  const last = dotted.split('.').pop() ?? dotted;
+  const reader = SESSION_READERS.has(last) || GUARD_DOTTED.slice(0, 2).some((pattern) => pattern.test(dotted));
+  if (node) {
+    const fn = projectFunction(node);
+    if (fn) {
+      const stop = refusalIn(fn, 1);
+      if (stop) return { basis: 'refusal', refusal: refusalSite(stop, ctx) };
+      return { basis: reader ? 'session-read' : 'name' };
+    }
+  }
+  if (reader) return { basis: 'session-read' };
+  if (ctx.imports.get(dotted.split('.')[0])?.external) return { basis: 'library' };
+  return { basis: 'name' };
+}
+
+/** A refusal found by `stops.ts`, as the receipt a door carries. */
+function refusalSite(stop: Stop, ctx: DetectorContext): GuardInfo['refusal'] {
+  return {
+    path: toPosix(path.relative(ctx.project.root, stop.file)),
+    line: stop.line,
+    nodeId: null,
+    snippet: stop.snippet,
   };
 }
 
@@ -267,6 +323,7 @@ function refusalBehindTheName(dotted: string, ctx: DetectorContext, node: Node):
     path: toPosix(path.relative(ctx.project.root, refusal.file)),
     line: refusal.line,
     confidence: 'likely',
+    basis: 'refusal',
   };
 }
 
@@ -544,8 +601,66 @@ export const authDetector: BoundaryDetector = {
     // `app.use(requireAuth)` and `app.use('/admin', requireAuth)` protect everything
     // mounted after them, which no per-route inspection would ever notice.
     routerMiddleware(node, dotted, ctx);
+    fastifyHook(node, dotted, ctx);
   },
 };
+
+/** Fastify hooks that run before a route's handler, in the order Fastify runs them. */
+const FASTIFY_GATE_HOOKS = new Set(['onRequest', 'preParsing', 'preValidation', 'preHandler']);
+
+/**
+ * `app.addHook('onRequest', async (req, reply) => { … })` — Fastify's app-wide gate.
+ *
+ * a Fastify app puts its whole auth story here: one hook refuses every request with a 401 unless
+ * its path is in a `PUBLIC` set or a live session cookie came with it. Read with the
+ * stop-the-caller rule (`gateStop`), so it counts only when it really refuses a stranger,
+ * and the paths it waves through by name are read out of the code and become "open on
+ * purpose" rather than "checked".
+ *
+ * A hook added inside `app.register(async (child) => …)` is encapsulated to that plugin
+ * and nothing here can say which routes are in it, so it is left alone rather than
+ * stretched over the whole app.
+ */
+function fastifyHook(call: CallExpression, dotted: string, ctx: DetectorContext): void {
+  if (!dotted.endsWith('.addHook')) return;
+  const parts = dotted.split('.');
+  const hostVar = parts[parts.length - 2];
+  if (!hostVar || !looksLikeRouter(hostVar, ctx.locals)) return;
+  const hook = literalString(argAt(call, 0));
+  if (!hook || !FASTIFY_GATE_HOOKS.has(hook)) return;
+  const handler = argAt(call, 1);
+  if (!handler) return;
+  const inPlugin = call.getFirstAncestor(
+    (a) => Node.isCallExpression(a) && /(^|\.)register$/.test(dottedName(a.getExpression()) ?? ''),
+  );
+  if (inPlugin) return;
+  const fn = middlewareFunction(handler);
+  const gate = fn ? gateStop(fn) : null;
+  if (!gate) return;
+  const named = Node.isArrowFunction(handler) || Node.isFunctionExpression(handler) ? null : dottedName(handler);
+  ctx.emit({
+    type: 'guard',
+    guard: {
+      name: named ?? `${hook} hook`,
+      how: 'middleware',
+      provider: 'custom',
+      path: ctx.ref.relPath,
+      line: call.getStartLineNumber(),
+      confidence: 'likely',
+      basis: 'refusal',
+      refusal: refusalSite(gate.stop, ctx),
+    },
+    scope: 'matcher',
+    nodeId: null,
+    matchers: ['/:path*'],
+    // Fastify runs a hook for every route in its context whatever order they were
+    // written in, so there is no "registered above the gate" to ask about.
+    routerVar: null,
+    ...(gate.allow.length > 0 ? { except: gate.allow, exceptAt: { path: ctx.ref.relPath, line: gate.allowLine ?? call.getStartLineNumber() } } : {}),
+    ...(gate.unclear ? { exceptUnread: true } : {}),
+    sourceId: ctx.fileId,
+  });
+}
 
 /**
  * A check handed to a router rather than to a route: `app.use(requireAuth)`.
@@ -570,12 +685,47 @@ function routerMiddleware(call: CallExpression, dotted: string, ctx: DetectorCon
   const prefix = literalString(args[0]);
   const candidates = prefix ? args.slice(1) : args;
 
+  // Hono writes "everything" as `'*'` and "everything under /api" as `'/api/*'`.
+  const scopePath = prefix === null ? null : prefix.replace(/\/?\*$/, '').replace(/\/$/, '');
   for (const arg of candidates) {
     const name = dottedName(Node.isCallExpression(arg) ? arg.getExpression() : arg);
-    if (!name) continue;
     const target = Node.isCallExpression(arg) ? arg.getExpression() : arg;
+    const matchers = [scopePath ? `${scopePath}/:path*` : '/:path*'];
+    // The stop-the-caller rule, whatever the middleware is called — and the only reading
+    // an inline `app.use('*', async (c, next) => { … })` can get at all. It counts only
+    // when it refuses a stranger: a Hono Worker's same-origin check answers 403 to a browser
+    // from another site and lets a caller with no origin header straight through, so it
+    // is not a check on who is calling.
+    const fn = middlewareFunction(arg);
+    const gate = fn ? gateStop(fn) : null;
+    if (gate) {
+      ctx.emit({
+        type: 'guard',
+        guard: {
+          // `require('…/session').createSessionFromToken()` reads as `require.…`, which is
+          // not a name anybody would search for.
+          name: name ? name.replace(/^require\./, '') : 'an app-wide check',
+          how: 'middleware',
+          provider: 'custom',
+          path: ctx.ref.relPath,
+          line: call.getStartLineNumber(),
+          confidence: 'likely',
+          basis: 'refusal',
+          refusal: refusalSite(gate.stop, ctx),
+        },
+        scope: 'matcher',
+        nodeId: null,
+        matchers,
+        routerVar: hostVar,
+        coversFrom: { path: ctx.ref.relPath, line: call.getStartLineNumber() },
+        ...(gate.allow.length > 0 ? { except: gate.allow, exceptAt: { path: ctx.ref.relPath, line: gate.allowLine ?? call.getStartLineNumber() } } : {}),
+        ...(gate.unclear ? { exceptUnread: true } : {}),
+        sourceId: ctx.fileId,
+      });
+      continue;
+    }
+    if (!name) continue;
     const guard = guardFromName(name, ctx, target);
-    const matchers = [prefix ? `${prefix.replace(/\/$/, '')}/:path*` : '/:path*'];
     if (!guard) {
       // Named like a check and demonstrably not one. It reached every door this
       // registration covers, so those doors are told what stood in front of them rather
@@ -822,6 +972,7 @@ function checkerClass(cls: ClassDeclaration, ctx: DetectorContext): void {
         // The refusal itself, so the evidence link lands on the line that proves it.
         line,
         confidence: 'likely',
+        basis: 'refusal',
       },
     });
     return;
@@ -887,6 +1038,7 @@ export const functionRefusalDetector: BoundaryDetector = {
           // The refusal itself, so the evidence link lands on the line that proves it.
           line,
           confidence: 'likely',
+          basis: 'refusal',
         },
         // Reach is the function itself; build.ts and the reference walk decide which
         // doors that means.
@@ -1060,6 +1212,14 @@ export const middlewareDetector: BoundaryDetector = {
  * `middleware.ts` purely for locale redirects, and calling that "auth" would be a lie.
  */
 function middlewareGuard(ctx: DetectorContext): GuardInfo | null {
+  // Whether this middleware refuses anybody is read from its code, not from which
+  // library it imports: `clerkMiddleware()` on its own makes every route public, and a
+  // Supabase `updateSession` refreshes the cookie and only sometimes redirects.
+  const entry = middlewareEntry(ctx.sf);
+  const stop = entry ? refusalIn(entry, 2) : null;
+  const evidence: Pick<GuardInfo, 'basis' | 'refusal'> = stop
+    ? { basis: 'refusal', refusal: refusalSite(stop, ctx) }
+    : { basis: 'session-read' };
   for (const binding of ctx.imports.values()) {
     if (!binding.external) continue;
     const provider = authProviderForPackage(binding.module);
@@ -1071,6 +1231,8 @@ function middlewareGuard(ctx: DetectorContext): GuardInfo | null {
         path: ctx.ref.relPath,
         line: 1,
         confidence: 'likely',
+        // next-auth's `withAuth` and Clerk's older `authMiddleware` refuse by default.
+        ...(stop === null && LIBRARY_GATES.has(binding.local) ? { basis: 'library' as const } : evidence),
       };
     }
   }
@@ -1081,9 +1243,37 @@ function middlewareGuard(ctx: DetectorContext): GuardInfo | null {
     const dotted = dottedName(node.getExpression());
     if (!dotted) return;
     const guard = guardFromName(dotted, ctx);
-    if (guard) found = { ...guard, how: 'middleware', line: node.getStartLineNumber(), confidence: 'likely' };
+    if (guard) found = { ...guard, how: 'middleware', line: node.getStartLineNumber(), confidence: 'likely', ...evidence };
   });
   return found;
+}
+
+/** Library middleware whose default is to refuse a signed-out visitor. */
+const LIBRARY_GATES = new Set(['withAuth', 'authMiddleware']);
+
+/** The function Next.js runs as middleware: `export function middleware`, or the default export. */
+function middlewareEntry(sf: SourceFile): Node | null {
+  const named = sf.getFunction('middleware');
+  if (named?.isExported()) return named;
+  for (const decl of sf.getVariableDeclarations()) {
+    if (decl.getName() !== 'middleware' || !decl.isExported()) continue;
+    const init = decl.getInitializer();
+    if (init) return middlewareFunction(init) ?? innerFunction(init);
+  }
+  const def = sf.getDefaultExportSymbol()?.getDeclarations()[0];
+  if (!def) return null;
+  if (Node.isFunctionDeclaration(def)) return def;
+  if (Node.isExportAssignment(def)) {
+    const expr = def.getExpression();
+    return middlewareFunction(expr) ?? innerFunction(expr);
+  }
+  return null;
+}
+
+/** `clerkMiddleware(async (auth, req) => …)` — the function handed to a wrapper. */
+function innerFunction(node: Node): Node | null {
+  if (!Node.isCallExpression(node)) return null;
+  return node.getArguments().find((a) => Node.isArrowFunction(a) || Node.isFunctionExpression(a)) ?? null;
 }
 
 function readMatchers(sf: SourceFile): string[] {

@@ -41,6 +41,7 @@ import { hashParts } from '../../util/hash.js';
 import { isWorker } from '../wrangler.js';
 import { classifyZone } from '../zones.js';
 import { isCatchAllMatcher, matcherMatches } from './auth.js';
+import { allowCovers } from './stops.js';
 import { answersTo, composeRoutePrefixes, moduleOf, mountGraph, routerKey as moduleRouterKey } from './mounts.js';
 import {
   guardThroughHops,
@@ -540,6 +541,9 @@ function collectEndpoints(input: BuildInput): Map<string, MergedEndpoint> {
       for (const name of finding.paramTypes ?? []) existing.paramTypes.add(name);
       if (finding.routerVar) existing.routers.add(routerKey(finding.site.path, finding.routerVar));
       if (finding.handlerOwner) existing.owners.add(finding.handlerOwner);
+      if (finding.firstCalls?.length) {
+        existing.meta.firstCalls = [...new Set([...(existing.meta.firstCalls ?? []), ...finding.firstCalls])];
+      }
       return;
     }
     merged.set(id, {
@@ -558,6 +562,7 @@ function collectEndpoints(input: BuildInput): Map<string, MergedEndpoint> {
         ...(finding.handlerUnlinked ? { handlerUnlinked: true } : {}),
         ...(finding.declaredPublic ? { declaredPublic: true } : {}),
         ...(declaredInTest(finding) ? { declaredInTest: true } : {}),
+        ...(finding.firstCalls?.length ? { firstCalls: [...finding.firstCalls] } : {}),
         sites: [finding.site],
       },
       handlerIds: new Set(finding.handlerId ? [finding.handlerId] : []),
@@ -1199,6 +1204,28 @@ function applyGuards(
       // lock (#237).
       if (guard.parsesOnly) {
         if (!endpoint.meta.declaredInTest) endpoint.meta.identityOnly ??= guard.guard.name;
+        continue;
+      }
+      // An app-wide check that waves this door through by name (a Fastify app's `PUBLIC` set).
+      // The door is open on purpose, and the allow-list line is its receipt.
+      if (guard.except && addressable && guard.except.some((entry) => allowCovers(entry, route as string))) {
+        if (!endpoint.meta.declaredInTest) {
+          const at = guard.exceptAt ?? { path: guard.guard.path ?? '', line: guard.guard.line ?? 1 };
+          endpoint.meta.allowListed ??= { path: at.path, line: at.line, nodeId: null, check: guard.guard.name };
+        }
+        continue;
+      }
+      // An app-wide check that lets some requests through on a condition App Atlas could
+      // not read. Whether this door is one of them is not known, so it is not checked.
+      if (guard.exceptUnread) {
+        if (!endpoint.meta.declaredInTest) {
+          endpoint.meta.gateUnclear ??= {
+            path: guard.guard.path ?? '',
+            line: guard.guard.line ?? 1,
+            nodeId: null,
+            check: guard.guard.name,
+          };
+        }
         continue;
       }
       pushGuard(endpoint, { ...guard.guard, confidence: 'likely' });
