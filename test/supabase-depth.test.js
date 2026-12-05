@@ -125,3 +125,85 @@ ALTER POLICY auth_delete ON drafts USING (auth.uid() = owner_id);
   assert.deepEqual(table('profiles').writableEntitlements[0].receipt.map((site) => site.line), [6, 9]);
   assert.equal(table('guarded_profiles').writableEntitlements, undefined);
 });
+
+test('reads caller verification and reachable effects in deployed Edge Functions', async (t) => {
+  const db = `import { createClient } from 'npm:@supabase/supabase-js';
+const supabase = createClient(Deno.env.get('SUPABASE_URL'), Deno.env.get('SUPABASE_SERVICE_ROLE_KEY'));
+`;
+  const paid = "await fetch('https://api.openai.com/v1/messages');";
+  const write = "await supabase.from('articles').update({ featured: true });";
+  const refuse = "return new Response('Unauthorized', { status: 401 });";
+  const cases = {
+    user: [`const { data: { user }, error } = await supabase.auth.getUser(req.headers.get('authorization'));
+      if (error || !user) ${refuse}
+      ${write}`, 'checked'],
+    claims: [`const { data, error } = await supabase.auth.getClaims(jwt);
+      if (!data?.claims || error) ${refuse}
+      ${paid}`, 'checked'],
+    optional: [`if (req.headers.get('authorization')) {
+      const { data } = await supabase.auth.getUser();
+      if (!data?.user) ${refuse}
+    }
+    ${paid}`, 'open'],
+    'body-user': [`const { userId } = await req.json();
+      if (!userId) ${refuse}
+      const { data: member } = await supabase.from('members').select('role').eq('id', userId).single();
+      if (member?.role !== 'editor') return new Response('Denied', { status: 403 });
+      ${write}`, 'open'],
+    'query-email': [`const email = new URL(req.url).searchParams.get('email');
+      if (!email) ${refuse}
+      ${write}`, 'open'],
+    'identity-only': [`await supabase.auth.getUser();
+      ${paid}`, 'open'],
+    'truthy-result': [`const verified = await supabase.auth.getUser(jwt);
+      if (!verified) ${refuse}
+      ${paid}`, 'unknown'],
+    'late-check': [`${paid}
+      const { data } = await supabase.auth.getUser();
+      if (!data?.user) ${refuse}`, 'open'],
+    'unreachable': [`if (false) { ${paid} }
+      return Response.json({ ok: true });`, 'unknown'],
+    'unread-check': [`await verifyCaller(req);
+      ${paid}`, 'unknown'],
+    'verified-branch': [`const { data } = await supabase.auth.getUser();
+      if (data?.user) { ${paid} }
+      return Response.json({ done: true });`, 'unknown'],
+    'user-scoped-write': [`const scoped = createClient(url, Deno.env.get('SB_PUBLIC_KEY'));
+      await scoped.from('articles').update({ featured: true });`, 'unknown'],
+    'sdk-call': [`const ai = new OpenAI();
+      await ai.responses.create({ input: 'hello' });`, 'open'],
+    'signed-webhook': [`try {
+      await stripe.webhooks.constructEventAsync(body, signature, Deno.env.get('STRIPE_WEBHOOK_SECRET'));
+      ${write}
+    } catch {
+      return Response.json({ error: 'Invalid signature' }, { status: 400 });
+    }`, 'intended-open'],
+    'unverified-webhook': [`const signature = req.headers.get('stripe-signature');
+      if (!signature) return Response.json({ error: 'Missing header' }, { status: 400 });
+      const body = await req.json();
+      ${write}`, 'open'],
+    'plain-fetch': [`await fetch('https://api.example.com/public');
+      return Response.json({ ok: true });`, 'unknown'],
+    'default-key': [paid, 'unknown'],
+  };
+  const config = Object.keys(cases).filter((name) => name !== 'default-key')
+    .map((name) => `[functions."${name}"]\nverify_jwt = false\n`).join('\n');
+  const root = fixture(t, {
+    'supabase/config.toml': config,
+    ...Object.fromEntries(Object.entries(cases).map(([name, [body]]) => [
+      `supabase/functions/${name}/index.ts`, `/** @fileoverview Runs an example request handler. */
+${db}import OpenAI from 'npm:openai@4';
+Deno.serve(async (req) => { ${body} });`,
+    ])),
+  });
+  const { atlas } = await analyzeProject(root, { cache: 'off' });
+  for (const [name, [, verdict]] of Object.entries(cases)) {
+    const access = atlas.nodes.find((node) => node.meta.route === `/functions/v1/${name}`).meta.access;
+    assert.equal(access.verdict, verdict, `${name}: ${access.reason}`);
+    if (verdict === 'open') {
+      assert.match(access.reason, /^anyone can send a request/);
+      assert.ok(access.receipt.some(({ path }) => path === 'supabase/config.toml'));
+    }
+    if (verdict === 'checked') assert.ok(access.receipt.every((site) => site.line > 3));
+  }
+});

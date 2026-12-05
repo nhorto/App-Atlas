@@ -24,6 +24,7 @@
  * direction is the worst thing this tool can do, so every rule below leans the other
  * way: when in doubt, "couldn't tell".
  */
+import { supabaseFunctionAccess } from './supabase-functions.js';
 import { postgrestAccess, type TableRules } from './tables.js';
 import { isAuthRelevant } from './exposure.js';
 import type {
@@ -246,6 +247,13 @@ function decide(
     };
   }
 
+  if (meta.framework === 'Supabase Edge Function') {
+    const declared = intent ? intendedFor(meta, intent) : null;
+    return declared
+      ? { verdict: 'intended-open', reason: declared, receipt: doorSite ? [doorSite] : [], source: 'intent-file' }
+      : supabaseFunctionAccess(meta);
+  }
+
   if (meta.framework === 'Supabase PostgREST') {
     const table = meta.route?.slice('/rest/v1/'.length) ?? '';
     return postgrestAccess(table, meta.method, tableRules.get(table));
@@ -330,17 +338,6 @@ function decide(
       verdict: 'unknown',
       reason: `an app-wide check (${meta.gateUnclear.check}, ${where(meta.gateUnclear)}) lets some requests through on a condition App Atlas couldn't read`,
       receipt: [site(meta.gateUnclear.path, meta.gateUnclear.line)],
-      source: 'code',
-    };
-  }
-
-  const platformJwt = meta.guards.find(isPlatformJwt);
-  if (platformJwt) {
-    return {
-      verdict: 'unknown',
-      reason:
-        "Supabase only asks for the project's key before this function runs, and the public key in your app's browser code is enough — so that doesn't stop strangers, and App Atlas found nothing in the function itself that checks who is calling",
-      receipt: [site(platformJwt.path, platformJwt.line)],
       source: 'code',
     };
   }

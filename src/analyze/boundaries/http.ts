@@ -10,6 +10,7 @@
  * All three converge on the same finding, so a project mixing them still gets one
  * honest list of every way in.
  */
+import { readSupabaseFunction } from './supabase-function.js';
 import { Node, SyntaxKind } from 'ts-morph';
 import type {
   ArrowFunction,
@@ -1832,7 +1833,8 @@ function strapiInPlay(ctx: DetectorContext): boolean {
 /**
  * A file under `supabase/functions/<name>/` that calls `Deno.serve(handler)` — or the
  * older `serve(handler)` from the Deno std library — answers HTTP at
- * `/functions/v1/<name>` once deployed. No package.json dependency announces this,
+ * `/functions/v1/<name>` once deployed. Some projects declare the handler as the
+ * default export of the function's entry file. No package.json dependency announces this,
  * so it is gated on the path convention instead: that directory layout *is* the
  * deployment contract.
  */
@@ -1840,11 +1842,14 @@ export const edgeFunctionDetector: BoundaryDetector = {
   id: 'supabase-edge-functions',
   enabled: () => true,
   visit(node, ctx) {
-    if (!Node.isCallExpression(node)) return;
     const name = edgeFunctionName(ctx.ref.relPath);
     if (!name) return;
-    const dotted = dottedName(node.getExpression());
-    if (dotted !== 'Deno.serve' && dotted !== 'serve') return;
+    const call = Node.isCallExpression(node) ? node : null;
+    const dotted = call && dottedName(call.getExpression());
+    const defaultHandler = Node.isExportAssignment(node) && !node.isExportEquals() &&
+      ctx.ref.relPath.endsWith(`/functions/${name}/index.ts`);
+    if (dotted !== 'Deno.serve' && dotted !== 'serve' && !defaultHandler) return;
+    const handler = call?.getArguments().at(-1) ?? (Node.isExportAssignment(node) ? node.getExpression() : undefined);
 
     const route = `/functions/v1/${name}`;
     ctx.emit({
@@ -1855,6 +1860,7 @@ export const edgeFunctionDetector: BoundaryDetector = {
       method: 'ANY',
       route,
       framework: 'Supabase Edge Function',
+      supabaseFunction: readSupabaseFunction(handler, ctx),
       // The handler takes every method, and what it does inside is its own business.
       writes: false,
       // Supabase verifies the caller's JWT before the function runs unless the
@@ -1870,7 +1876,7 @@ export const edgeFunctionDetector: BoundaryDetector = {
           confidence: 'likely',
         },
       ],
-      site: ctx.site(node, `${dotted}(handler)`),
+      site: ctx.site(node, dotted ? `${dotted}(handler)` : 'default edge handler export'),
       handlerId: ctx.enclosing(node),
     });
   },
@@ -1878,7 +1884,7 @@ export const edgeFunctionDetector: BoundaryDetector = {
 
 function edgeFunctionName(relPath: string): string | null {
   const match = /(?:^|\/)supabase\/functions\/([^/]+)\//.exec(relPath);
-  return match ? match[1] : null;
+  return match && !match[1].startsWith('_') ? match[1] : null;
 }
 
 function decoratorGuards(decorator: ReturnType<ClassDeclaration['getDecorator']>, ctx: DetectorContext): GuardInfo[] {

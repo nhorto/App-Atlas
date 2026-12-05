@@ -47,7 +47,7 @@ export interface CachePlan {
  * same tool version — so a cache from before the change is read again rather than
  * restored without them. `stops-1` is the stop-the-caller rule (Week 1).
  */
-const DETECTION_REVISION = 'stops-1';
+const DETECTION_REVISION = 'supabase-functions-1';
 
 export function fingerprintProject(project: ProjectInfo, toolVersion: string, options: PluginOptions): string {
   const deps = project.packageJson

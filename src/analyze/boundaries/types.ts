@@ -7,6 +7,7 @@
  * detectors independently notice the same Stripe usage without producing three Stripe
  * boxes on the map.
  */
+import type { SupabaseFunctionEvidence } from '../../model/supabase-functions.js';
 import type { Node, SourceFile } from 'ts-morph';
 import type {
   CodeSite,
@@ -114,6 +115,8 @@ export interface EndpointFinding {
    * an `atlas.json` `guards` list is checked against. Names as written.
    */
   firstCalls?: string[];
+  /** Caller checks and effects proved inside a Supabase handler. */
+  supabaseFunction?: SupabaseFunctionEvidence;
 }
 
 /** A third party the app talks to. */

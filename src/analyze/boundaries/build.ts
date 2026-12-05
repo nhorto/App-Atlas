@@ -565,6 +565,7 @@ function collectEndpoints(input: BuildInput): Map<string, MergedEndpoint> {
         ...(finding.handlerUnlinked ? { handlerUnlinked: true } : {}),
         ...(finding.declaredPublic ? { declaredPublic: true } : {}),
         ...(declaredInTest(finding) ? { declaredInTest: true } : {}),
+        ...(finding.supabaseFunction ? { supabaseFunction: finding.supabaseFunction } : {}),
         ...(finding.firstCalls?.length ? { firstCalls: [...finding.firstCalls] } : {}),
         sites: [finding.site],
       },

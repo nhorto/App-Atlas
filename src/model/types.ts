@@ -8,6 +8,7 @@
  * See SPEC.md section 5.4.
  */
 
+import type { SupabaseFunctionEvidence } from './supabase-functions.js';
 import type { TableRules, WritableEntitlement } from './tables.js';
 
 /** Every kind of thing an atlas can contain. */
@@ -448,6 +449,10 @@ export interface SignInCall {
 }
 
 export interface EndpointMeta {
+  /** Caller checks and reachable effects inside a Supabase handler. */
+  supabaseFunction?: SupabaseFunctionEvidence;
+  /** The repo uses the legacy public JWT that the platform's gateway accepts. */
+  supabaseLegacyPublicJwt?: boolean;
   endpointKind: EndpointKind;
   /** GET/POST/… where the boundary has a verb. */
   method: string | null;
