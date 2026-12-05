@@ -140,11 +140,35 @@ function inventoryOf(nodes, type) {
 
 function problemEvidence(problem, matches, atlas) {
   const { question, kind, where, door, table, service } = problem;
+  const at = (site) => where && `${site.path}:${site.line}` === where;
   const atDoor = matches.filter((match) => match.verdict === 'open' && match.label.truth === 'open-problem'
     && (door ? match.key === doorKey(door) : match.label.where === where));
-  if (question === 1) return atDoor.length > 0;
+  if (kind === 'table-rule') {
+    return atlas.nodes.some((node) => {
+      if (node.kind !== 'type' || node.meta?.typeKind !== 'table' || table && node.name !== table) return false;
+      const rules = Object.entries(node.meta.tableRules ?? {});
+      const broadWrite = rules.some(([op, rule]) => op !== 'select' &&
+        ['public-write', 'signed-in-all-rows'].includes(rule.kind) && (table || rule.receipt.some(at)));
+      // A sheet can point to the first unconditional SELECT in a set of policies
+      // that also contains an unconditional UPDATE or DELETE on the same table.
+      const selectEvidence = node.meta.tableRules?.select;
+      const broadChangeWithRead = selectEvidence?.kind === 'signed-in-all-rows' && selectEvidence.receipt.some(at)
+        && rules.some(([op, rule]) => ['update', 'delete'].includes(op) && rule.kind === 'signed-in-all-rows');
+      const oldEvidence = node.meta.rls?.enabled === false && (table || at({ path: node.path, line: node.startLine }));
+      const publicRead = selectEvidence?.kind === 'public-read' && selectEvidence.receipt.some(at);
+      return broadWrite || broadChangeWithRead || publicRead || oldEvidence;
+    });
+  }
+  if (kind === 'privilege-escalation') {
+    return atlas.nodes.some((node) => (!table || table === node.name) &&
+      node.meta?.writableEntitlements?.some((finding) => finding.receipt.some(at)));
+  }
+  if (question === 3) return (atlas.meta?.secretFindings ?? []).some(at);
+  if (question === 1 || kind === 'idor') return atDoor.length > 0;
   if (question === 5) return atDoor.some(({ found }) => found.nodes.some(({ meta }) => meta.endpointKind === 'webhook'));
   if (question === 4 && service) {
+    if (atDoor.some(({ found }) => found.nodes.some(({ meta }) => meta.supabaseFunction?.effects.some((effect) =>
+      effect.kind === 'paid' && nameKey(effect.target) === nameKey(service))))) return true;
     const ids = new Set(atlas.nodes.filter((node) => node.kind === 'service' && nameKey(node.name) === nameKey(service))
       .map(({ id }) => id));
     const callers = new Set(atlas.edges.filter((edge) =>
@@ -153,10 +177,6 @@ function problemEvidence(problem, matches, atlas) {
       if (edge.kind === 'exposed-by' && callers.has(edge.toId)) callers.add(edge.fromId);
     }
     return atDoor.some(({ found }) => found.nodes.some(({ id }) => callers.has(id)));
-  }
-  if (question === 2 && kind === 'table-rule') {
-    return atlas.nodes.some((node) => node.kind === 'type' && node.meta?.typeKind === 'table'
-      && (table ? node.name === table : `${node.path}:${node.startLine}` === where) && node.meta.rls?.enabled === false);
   }
   return false;
 }
@@ -346,10 +366,16 @@ function readWorkspaceAtlas(dir, scopes) {
     const atlas = readJson(path.join(scopeDir, '.app-atlas', 'atlas.json'));
     const id = (nodeId) => `${scope.dir}:${nodeId}`;
     const rebase = (file) => file ? path.posix.join(scope.dir, file) : file;
-    combined.meta ??= atlas.meta;
+    const rebaseSite = (site) => ({ ...site, path: rebase(site.path) });
+    combined.meta ??= { ...atlas.meta, secretFindings: [] };
+    combined.meta.secretFindings.push(...(atlas.meta.secretFindings ?? []).map(rebaseSite));
     for (const node of atlas.nodes) {
       const meta = { ...node.meta };
-      if (meta.sites) meta.sites = meta.sites.map((site) => ({ ...site, path: rebase(site.path) }));
+      if (meta.sites) meta.sites = meta.sites.map(rebaseSite);
+      if (meta.tableRules) meta.tableRules = Object.fromEntries(Object.entries(meta.tableRules)
+        .map(([operation, rule]) => [operation, { ...rule, receipt: rule.receipt.map(rebaseSite) }]));
+      if (meta.writableEntitlements) meta.writableEntitlements = meta.writableEntitlements
+        .map((finding) => ({ ...finding, receipt: finding.receipt.map(rebaseSite) }));
       combined.nodes.push({ ...node, id: id(node.id), path: rebase(node.path), meta });
     }
     for (const edge of atlas.edges) {
