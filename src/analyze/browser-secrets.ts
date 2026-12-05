@@ -9,7 +9,7 @@ import type { ProjectInfo } from './project.js';
 const JS = /\.[cm]?[jt]sx?$/i;
 const SOURCE = /\.(?:[cm]?[jt]sx?|pyi?|go|cs|rs|sql|vue|svelte|astro|html?|rb|php|java|kts?|swift|sh|bash|exs?|lua|dart|cpp|cc|c|h|hpp|scala|toml|json|ya?ml)$/i;
 const SERVER = /(?:^|\/)(?:api|server|supabase\/functions|node_modules|\.next|vendor)(?:\/|$)|(?:^|\/)(?:next|vite|vitest)\.config\.|\.server\./i;
-const PAID = /(?:^|_)(?:OPEN_?AI|ANTHROPIC|CLAUDE|STRIPE|ELEVEN_?LABS|PERPLEXITY|LOVABLE|REPLICATE|MIDJOURNEY|STABILITY|DEEPGRAM|ASSEMBLYAI|COHERE|RESEND|SENDGRID|TWILIO|GEMINI|MISTRAL|GROQ|FAL|RUNWAY)(?:_|$)/i;
+const PAID = /(?:^|_)(?:OPEN_?AI|ANTHROPIC|CLAUDE|STRIPE|ELEVEN_?LABS|PERPLEXITY|LOVABLE|REPLICATE|MIDJOURNEY|STABILITY|DEEPGRAM|ASSEMBLYAI|COHERE|RESEND|SENDGRID|TWILIO|GEMINI|MISTRAL|GROQ|FAL|RUNWAY|HUGGINGFACE|DEEPSEEK|XAI|OPENROUTER)(?:_|$)/i;
 const CREDENTIAL = /(?:eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{10,}|sk_live_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{16,})/g;
 const NAME = /^[A-Za-z_$][\w$.-]*$/;
 
@@ -116,7 +116,8 @@ function jwtRole(value: string): string | undefined {
     const [header, payload] = value.split('.');
     const decode = (part: string) => JSON.parse(Buffer.from(part, 'base64url').toString('utf8'));
     if (typeof decode(header).alg !== 'string') return undefined;
-    return decode(payload)?.role;
+    const claims = decode(payload);
+    return claims?.iss === 'supabase' ? claims.role : undefined;
   } catch {
     return undefined;
   }

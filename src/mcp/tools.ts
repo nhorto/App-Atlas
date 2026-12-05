@@ -237,7 +237,7 @@ export const MCP_TOOLS: ToolDefinition[] = [
     name: 'data_stores',
     description:
       'Where this app keeps data: every database, cache, bucket and browser store, the client library it goes ' +
-      'through, the tables named in queries, and how much is read versus written. Also reports row-level security ' +
+      'through, the tables named in queries, and how much is read versus written. Includes Supabase table rules per operation, their migration receipts, and owner-editable entitlements used in access checks. Also reports row-level security ' +
       'per table as the SQL migrations state it — and reports "not stated" as unknown rather than as off, because a ' +
       'table created in a dashboard may be fully protected by policies no migration ever recorded. Flags tables ' +
       'whose column names suggest personal data, matched on the name alone with no value ever read: treat it as a ' +
@@ -247,6 +247,7 @@ export const MCP_TOOLS: ToolDefinition[] = [
   {
     name: 'env_vars',
     description:
+      'Browser secret references and committed credential literals are reported by name and source location. ' +
       'Every environment variable this code reads, where it is read, whether the name looks like a credential, and ' +
       'whether it is written down in the project\'s `.env.example`. Variables the hosting platform sets are marked ' +
       'as such rather than counted as forgotten.',

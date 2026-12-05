@@ -128,7 +128,8 @@ ALTER POLICY auth_delete ON drafts USING (auth.uid() = owner_id);
 
 test('reads caller verification and reachable effects in deployed Edge Functions', async (t) => {
   const db = `import { createClient } from 'npm:@supabase/supabase-js';
-const supabase = createClient(Deno.env.get('SUPABASE_URL'), Deno.env.get('SUPABASE_SERVICE_ROLE_KEY'));
+const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+const supabase = createClient(Deno.env.get('SUPABASE_URL'), serviceKey);
 `;
   const paid = "await fetch('https://api.openai.com/v1/messages');";
   const write = "await supabase.from('articles').update({ featured: true });";
@@ -163,6 +164,11 @@ const supabase = createClient(Deno.env.get('SUPABASE_URL'), Deno.env.get('SUPABA
       if (!data?.user) ${refuse}`, 'open'],
     'unreachable': [`if (false) { ${paid} }
       return Response.json({ ok: true });`, 'unknown'],
+    'provider-config': [`const { mode } = await req.json();
+      if (mode === 'chat' && Deno.env.get('OPENAI_API_KEY')) { ${paid} }`, 'open'],
+    'wrong-secret': [`const key = req.headers.get('authorization');
+      if (key !== Deno.env.get('JOB_SECRET')) return new Response(null, { status: 404 });
+      ${paid}`, 'unknown'],
     'unread-check': [`await verifyCaller(req);
       ${paid}`, 'unknown'],
     'verified-branch': [`const { data } = await supabase.auth.getUser();
@@ -212,7 +218,7 @@ test('reports client secret references and committed literals without copying th
   const key = ['sk', 'live', 'Az1qW2sXe3dVc4tR5fGb6hY'].join('_');
   const jwt = [{ alg: 'HS256' }, { role: 'service_role', iss: 'synthetic' }]
     .map((part) => Buffer.from(JSON.stringify(part)).toString('base64url')).concat('syntheticSignature123456').join('.');
-  const anon = [{ alg: 'HS256' }, { role: 'anon', iss: 'synthetic' }]
+  const anon = [{ alg: 'HS256' }, { role: 'anon', iss: 'supabase' }]
     .map((part) => Buffer.from(JSON.stringify(part)).toString('base64url')).concat('syntheticSignature123457').join('.');
   const signing = Buffer.from('Branch test data for a named signing secret').toString('base64');
   const root = fixture(t, {
@@ -229,6 +235,7 @@ const siteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY;
     'app/component.tsx': `'use client';
 export const { NEXT_PUBLIC_STRIPE_SECRET_KEY: payment } = process.env;
 export const ref = createClient(url, 'service_role');
+export const helpText = 'service_role';
 export const example = 'sk-your-api-key-goes-here';`,
     'app/api/server/route.ts': `export const read = () => process.env.STRIPE_SECRET_KEY;`,
     'supabase/functions/internal/index.ts': `const signingSecret = Deno.env.get('SIGNING_SECRET') || "${signing}";

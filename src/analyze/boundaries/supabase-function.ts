@@ -208,7 +208,7 @@ function verifiedFailure(condition: Node): string | undefined {
 
 function suppliedText(node: Node, depth = 0): string {
   if (depth > 2) return '';
-  const ids = node.getDescendantsOfKind(SyntaxKind.Identifier);
+  const ids = Node.isIdentifier(node) ? [node] : node.getDescendantsOfKind(SyntaxKind.Identifier);
   const input = ids.slice(0, 35).flatMap((id) => {
     const init = initializer(localDefinition(id));
     return init ? [suppliedText(init, depth + 1)] : [];
@@ -310,9 +310,35 @@ function signatureCheck(call: CallExpression): string | undefined {
   return undefined;
 }
 
+function comparesCallerSecret(condition: Node): boolean {
+  const expr = unwrap(condition);
+  if (!Node.isBinaryExpression(expr)) return false;
+  const op = expr.getOperatorToken().getText();
+  if (op === '&&' || op === '||') {
+    return comparesCallerSecret(expr.getLeft()) || comparesCallerSecret(expr.getRight());
+  }
+  if (!/^(?:===|!==|==|!=)$/.test(op)) return false;
+  const left = suppliedText(expr.getLeft());
+  const right = suppliedText(expr.getRight());
+  return SERVER_SECRET.test(left) && REQUEST_VALUE.test(right) ||
+    SERVER_SECRET.test(right) && REQUEST_VALUE.test(left);
+}
+
 function harmlessReply(node: Node): boolean {
-  const text = node.getText();
-  return /\bstatus\s*:\s*(?:204|[45]\d\d)\b|(?:^|\W)json\([^;]*,\s*[45]\d\d\s*\)|Response\(null\s*,|\bpreflight\b/i.test(text);
+  if (!Node.isReturnStatement(node)) return false;
+  const response = unwrap(node.getExpression());
+  if (/^(?:204|[45]\d\d)$/.test(responseStatus(response) ?? '')) return true;
+  if (!response) return true;
+  if (Node.isNewExpression(response) && response.getExpression().getText() === 'Response' &&
+      response.getArguments()[0]?.getKind() === SyntaxKind.NullKeyword) return true;
+  if (/\bpreflight\s*\(/.test(initializer(localDefinition(response))?.getText() ?? response.getText())) return true;
+  if (node.getFirstAncestorByKind(SyntaxKind.CatchClause) && Node.isCallExpression(response) &&
+      /(?:^|\.)json$/.test(response.getExpression().getText()) && response.getArguments().length >= 2) {
+    const payload = response.getArguments()[0];
+    // An error-only response in a catch can use a status selected by its error helper.
+    return Node.isObjectLiteralExpression(payload) && payload.getProperties().length === 1 && !!payload.getProperty('error');
+  }
+  return false;
 }
 
 /** Traces the deployed handler, including called helpers, and records refusals and effects without source text. */
@@ -389,8 +415,7 @@ export function readSupabaseFunction(handler: Node | undefined, ctx: DetectorCon
       const term = rootIdentifier(condition);
       const reliesOnUser = term && lookup(initializer(localDefinition(term)));
       const guardedFallback = verifiedFailure(condition);
-      const testsCredential = SERVER_SECRET.test(suppliedText(condition)) &&
-        /(?:===|!==|==|!=)/.test(conditionText);
+      const testsCredential = comparesCallerSecret(condition);
       const thenGate = gate ?? (reliesOnUser || testsCredential ? 'unclear' : null);
       const otherGate = gate ?? (guardedFallback || testsCredential ? 'unclear' : null);
       const then = scan(node.getThenStatement(), thenGate, caught);
