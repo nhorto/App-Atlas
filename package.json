@@ -55,7 +55,8 @@
     "atlas": "node dist/node/cli.js",
     "grammars": "node scripts/fetch-grammars.mjs",
     "prepack": "npm run build",
-    "prepublishOnly": "npm test"
+    "prepublishOnly": "npm test",
+    "corpus": "node scripts/corpus.mjs"
   },
   "dependencies": {
     "commander": "^15.0.0",
