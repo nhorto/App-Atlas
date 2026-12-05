@@ -43,7 +43,7 @@ import { AtlasGraph } from './model/graph.js';
 import type { Atlas, DoorChange } from './model/types.js';
 import { markStaleDocs } from './model/staleness.js';
 import { startMcpServer } from './mcp/index.js';
-import { ignoreAtlasDirectory, isTrackedByGit } from './util/git.js';
+import { isTrackedByGit } from './util/git.js';
 import { displayPath } from './util/paths.js';
 import { grammarTier } from './model/tiers.js';
 import { atlasDbPath, atlasJsonPath, loadAtlas, persistAtlas, readScopes, scopesPath, writeScopes } from './model/store.js';
@@ -84,6 +84,7 @@ function withAiOptions(command: Command): Command {
 }
 
 const program = new Command();
+const CACHE_IGNORE_NOTE = '  cache    .app-atlas/ has its own .gitignore for generated files';
 
 // The default command and the subcommands deliberately share flag names (`--port`,
 // `--json`, `-q`). Without this, commander treats the shared ones as global and
@@ -276,7 +277,7 @@ async function produceAtlas(
     workspaceScope?: boolean;
     onProgress?: (stage: string, done: number, total: number) => void;
   },
-): Promise<{ atlas: Atlas; words: EnrichReport | null; dbPath: string; jsonPath: string; ignoredNow: boolean }> {
+): Promise<{ atlas: Atlas; words: EnrichReport | null; dbPath: string; jsonPath: string }> {
   const { atlas } = await analyzeProject(root, {
     maxFiles: Number(options.maxFiles ?? 5000) || 5000,
     ignore: options.ignore,
@@ -337,10 +338,7 @@ async function produceAtlas(
   atlas.meta.changes = diffAtlas(previous, atlas);
 
   const { dbPath, jsonPath } = persistAtlas(root, atlas, typeof options.json === 'string' ? options.json : undefined);
-  // After the write, not before: a run that failed to produce a map has no business
-  // editing anybody's `.gitignore`.
-  const ignoredNow = ignoreAtlasDirectory(root);
-  return { atlas, words, dbPath, jsonPath, ignoredNow };
+  return { atlas, words, dbPath, jsonPath };
 }
 
 interface AnalysisOutcome {
@@ -389,7 +387,7 @@ async function runSingleAnalysis(
   const interactive = Boolean(process.stdout.isTTY);
   let lastStage = '';
   let hintShown = false;
-  const { atlas, words, dbPath, jsonPath, ignoredNow } = await produceAtlas(root, options, {
+  const { atlas, words, dbPath, jsonPath } = await produceAtlas(root, options, {
     quiet,
     repoRoot,
     workspaceScope,
@@ -521,7 +519,7 @@ async function runSingleAnalysis(
     console.log(pc.dim(`  export   ${displayPath(jsonPath)}`));
     // Writing into somebody's repo without saying so is the thing to avoid here, and
     // that applies to `.gitignore` as much as to `.app-atlas/` (#113).
-    if (ignoredNow) console.log(pc.dim(`  added .app-atlas/ to .gitignore — the map is local to this machine`));
+    if (fs.existsSync(path.join(root, '.app-atlas', '.gitignore'))) console.log(pc.dim(CACHE_IGNORE_NOTE));
     const pace = atlas.meta.incremental;
     const skipped = pace && pace.reused > 0 ? `, ${pace.reused} unchanged since the last run` : '';
     console.log(pc.dim(`  analyzed in ${((Date.now() - started) / 1000).toFixed(1)}s${skipped}`));
@@ -711,6 +709,7 @@ async function runWorkspaceAnalysis(
 
     console.log('');
     console.log(pc.dim(`  atlas    ${displayPath(scopesPath(root))}`));
+    if (fs.existsSync(path.join(root, '.app-atlas', '.gitignore'))) console.log(pc.dim(CACHE_IGNORE_NOTE));
     console.log(pc.dim(`  analyzed in ${((Date.now() - started) / 1000).toFixed(1)}s`));
     for (const [id, failure] of failures) console.log(pc.yellow(`  ! ${id}: ${failure}`));
     console.log('');
