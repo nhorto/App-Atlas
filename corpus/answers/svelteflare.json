@@ -1,0 +1,87 @@
+{
+  "id": "svelteflare",
+  "stack": "workers-hono",
+  "scope": "api",
+  "labelledBy": "Codex GPT-6.2 Sol",
+  "labelledOn": "2026-12-05",
+  "complete": true,
+  "doors": [
+    {
+      "method": "GET",
+      "route": "/v1/health",
+      "truth": "public-ok",
+      "where": "apps/api/src/routes/health.ts:4",
+      "why": "Returns a fixed health response. Preview stages can additionally require a Cloudflare Access assertion."
+    },
+    {
+      "method": "GET",
+      "route": "/v1/access",
+      "truth": "public-ok",
+      "where": "apps/api/src/routes/access.ts:13",
+      "why": "Returns the current session and subscription context, or null session fields for signed-out callers. Preview stages can additionally require a Cloudflare Access assertion."
+    },
+    {
+      "method": "GET",
+      "route": "/v1/auth/*",
+      "truth": "public-ok",
+      "where": "apps/api/src/routes/auth.ts:4",
+      "why": "Better Auth owns this protocol mount. Preview stages can additionally require Cloudflare Access, with a Stripe webhook exception."
+    },
+    {
+      "method": "POST",
+      "route": "/v1/auth/*",
+      "truth": "public-ok",
+      "where": "apps/api/src/routes/auth.ts:4",
+      "why": "Better Auth owns this protocol mount. Preview stages can additionally require Cloudflare Access, with a Stripe webhook exception."
+    }
+  ],
+  "otherDoors": [],
+  "stores": [
+    {
+      "kind": "d1",
+      "name": "DB",
+      "where": "alchemy/Api.ts:71",
+      "aliases": [
+        "db"
+      ]
+    },
+    {
+      "kind": "r2",
+      "name": "STORAGE",
+      "where": "alchemy/Api.ts:72",
+      "aliases": [
+        "storage"
+      ]
+    }
+  ],
+  "services": [
+    {
+      "name": "Stripe",
+      "evidence": "apps/api/src/auth.ts:31 constructs the Stripe client and configures the Better Auth Stripe plugin."
+    },
+    {
+      "name": "Cloudflare Email Service",
+      "evidence": "apps/api/src/helpers/email.ts:35 sends account emails through the EMAIL binding."
+    },
+    {
+      "name": "Cloudflare Access",
+      "evidence": "apps/api/src/middleware/access-jwt.ts:33 loads the configured team’s public signing keys."
+    }
+  ],
+  "env": [
+    "BETTER_AUTH_SECRET",
+    "STRIPE_SECRET_KEY",
+    "STRIPE_WEBHOOK_SECRET",
+    "CF_ACCESS_TEAM_DOMAIN",
+    "CF_ACCESS_AUD",
+    "PUBLIC_API_URL",
+    "PUBLIC_BETTER_AUTH_URL",
+    "EMAIL_FROM_ADDRESS"
+  ],
+  "inventoryComplete": {
+    "env": false
+  },
+  "tables": [],
+  "realProblems": [],
+  "notes": "Grades describe a normal stage without preview access policy. The Stripe webhook at /v1/auth/stripe/webhook is inside the Better Auth mount and only enabled with Stripe configuration. Its signature check is delegated to the Better Auth Stripe plugin. The app builds an authenticated router but registers no individual routes on it."
+}

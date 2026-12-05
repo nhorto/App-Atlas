@@ -1,0 +1,315 @@
+{
+  "id": "flare-idp",
+  "stack": "workers-hono",
+  "scope": "packages-api",
+  "labelledBy": "Codex GPT-6.2 Sol",
+  "labelledOn": "2026-12-05",
+  "complete": false,
+  "doors": [
+    {
+      "method": "GET",
+      "route": "/api/health/live",
+      "truth": "public-ok",
+      "where": "packages/api/src/routes/health.ts:10",
+      "why": "Public liveness probe."
+    },
+    {
+      "method": "GET",
+      "route": "/api/health/ready",
+      "truth": "public-ok",
+      "where": "packages/api/src/routes/health.ts:21",
+      "why": "Public readiness probe reports status of the Worker’s dependencies."
+    },
+    {
+      "method": "GET",
+      "route": "/api/setup/status",
+      "truth": "public-ok",
+      "where": "packages/api/src/routes/setup.ts:54",
+      "why": "Returns only installation status, permitting the first-run flow."
+    },
+    {
+      "method": "GET",
+      "route": "/api/session",
+      "truth": "public-ok",
+      "where": "packages/api/src/routes/session.ts:76",
+      "why": "Returns the caller’s own session state, including a signed-out response."
+    },
+    {
+      "method": "POST",
+      "route": "/api/session/sign-in/password",
+      "truth": "public-ok",
+      "where": "packages/api/src/routes/session.ts:89",
+      "why": "Public sign-in checks account credentials."
+    },
+    {
+      "method": "POST",
+      "route": "/api/auth/password/forgot",
+      "truth": "public-ok",
+      "where": "packages/api/src/routes/password.ts:39",
+      "why": "Public recovery flow queues a password-reset link when applicable."
+    },
+    {
+      "method": "POST",
+      "route": "/api/auth/password/reset",
+      "truth": "public-ok",
+      "where": "packages/api/src/routes/password.ts:59",
+      "why": "Public reset flow delegates verification of the emailed reset token to Better Auth."
+    },
+    {
+      "method": "POST",
+      "route": "/api/auth/email/verify",
+      "truth": "public-ok",
+      "where": "packages/api/src/routes/email-verification.ts:48",
+      "why": "Public email verification flow passes the verification token to Better Auth."
+    },
+    {
+      "method": "GET",
+      "route": "/api/account/profile",
+      "truth": "checked",
+      "check": "requireAuth",
+      "where": "packages/api/src/routes/account.ts:62",
+      "why": "requireAuth returns 401 before reading the current profile."
+    },
+    {
+      "method": "PATCH",
+      "route": "/api/account/profile",
+      "truth": "checked",
+      "check": "requireAuth",
+      "where": "packages/api/src/routes/account.ts:74",
+      "why": "requireAuth returns 401 before editing the current profile."
+    },
+    {
+      "method": "GET",
+      "route": "/api/account/sessions",
+      "truth": "checked",
+      "check": "requireAuth",
+      "where": "packages/api/src/routes/account.ts:96",
+      "why": "requireAuth returns 401 before listing the current account’s sessions."
+    },
+    {
+      "method": "DELETE",
+      "route": "/api/account/sessions/:id",
+      "truth": "checked",
+      "check": "requireAuth",
+      "where": "packages/api/src/routes/account.ts:108",
+      "why": "requireAuth returns 401 before revoking a session."
+    },
+    {
+      "method": "GET",
+      "route": "/api/admin/oauth-clients",
+      "truth": "checked",
+      "check": "requireAuth and requireAdmin",
+      "where": "packages/api/src/routes/admin-oauth-clients.ts:255",
+      "why": "requireAuth and requireAdmin return 401 or 403 before listing OAuth clients."
+    },
+    {
+      "method": "POST",
+      "route": "/api/admin/oauth-clients",
+      "truth": "checked",
+      "check": "requireAuth and requireAdmin",
+      "where": "packages/api/src/routes/admin-oauth-clients.ts:268",
+      "why": "requireAuth and requireAdmin return 401 or 403 before creating an OAuth client."
+    },
+    {
+      "method": "GET",
+      "route": "/api/admin/oauth-clients/:clientId",
+      "truth": "checked",
+      "check": "requireAuth and requireAdmin",
+      "where": "packages/api/src/routes/admin-oauth-clients.ts:290",
+      "why": "requireAuth and requireAdmin return 401 or 403 before reading the OAuth client."
+    },
+    {
+      "method": "PATCH",
+      "route": "/api/admin/oauth-clients/:clientId",
+      "truth": "checked",
+      "check": "requireAuth and requireAdmin",
+      "where": "packages/api/src/routes/admin-oauth-clients.ts:305",
+      "why": "requireAuth and requireAdmin return 401 or 403 before editing an OAuth client."
+    },
+    {
+      "method": "POST",
+      "route": "/api/admin/oauth-clients/:clientId/rotate-secret",
+      "truth": "checked",
+      "check": "requireAuth and requireAdmin",
+      "where": "packages/api/src/routes/admin-oauth-clients.ts:328",
+      "why": "requireAuth and requireAdmin return 401 or 403 before rotating a client secret."
+    },
+    {
+      "method": "DELETE",
+      "route": "/api/admin/oauth-clients/:clientId",
+      "truth": "checked",
+      "check": "requireAuth and requireAdmin",
+      "where": "packages/api/src/routes/admin-oauth-clients.ts:343",
+      "why": "requireAuth and requireAdmin return 401 or 403 before deleting an OAuth client."
+    },
+    {
+      "method": "GET",
+      "route": "/api/oauth/consent",
+      "truth": "checked",
+      "check": "requireAuth",
+      "where": "packages/api/src/routes/oauth-consent.ts:38",
+      "why": "requireAuth returns 401 before reading the consent prompt."
+    },
+    {
+      "method": "POST",
+      "route": "/api/oauth/consent",
+      "truth": "checked",
+      "check": "requireAuth",
+      "where": "packages/api/src/routes/oauth-consent.ts:54",
+      "why": "requireAuth returns 401 before forwarding the consent decision."
+    },
+    {
+      "method": "POST",
+      "route": "/api/session/sign-out",
+      "truth": "checked",
+      "check": "requireAuth",
+      "where": "packages/api/src/routes/session.ts:107",
+      "why": "requireAuth returns 401 before the current session is revoked."
+    },
+    {
+      "method": "POST",
+      "route": "/api/session/sign-out-all",
+      "truth": "checked",
+      "check": "requireAuth",
+      "where": "packages/api/src/routes/session.ts:116",
+      "why": "requireAuth returns 401 before the account’s sessions are revoked."
+    },
+    {
+      "method": "POST",
+      "route": "/api/auth/email/resend",
+      "truth": "checked",
+      "check": "requireAuth",
+      "where": "packages/api/src/routes/email-verification.ts:69",
+      "why": "requireAuth returns 401 before a verification email is queued."
+    },
+    {
+      "method": "POST",
+      "route": "/api/auth/password/change",
+      "truth": "checked",
+      "check": "requireAuth",
+      "where": "packages/api/src/routes/password.ts:80",
+      "why": "requireAuth returns 401 before a password change is attempted."
+    },
+    {
+      "method": "POST",
+      "route": "/api/setup/complete",
+      "truth": "checked",
+      "check": "secretsEqual",
+      "where": "packages/api/src/routes/setup.ts:64",
+      "why": "The handler returns 403 unless the submitted setup secret matches, before claiming the installation and creating an administrator."
+    },
+    {
+      "method": "GET",
+      "route": "/.well-known/jwks.json",
+      "truth": "public-ok",
+      "where": "packages/api/src/http/app.ts:218",
+      "why": "Publishes public signing keys for clients."
+    },
+    {
+      "method": "GET",
+      "route": "/.well-known/openid-configuration",
+      "truth": "public-ok",
+      "where": "packages/api/src/http/app.ts:228",
+      "why": "Publishes OIDC discovery metadata."
+    },
+    {
+      "method": "GET",
+      "route": "/.well-known/oauth-authorization-server",
+      "truth": "public-ok",
+      "where": "packages/api/src/http/app.ts:232",
+      "why": "Publishes OAuth discovery metadata."
+    },
+    {
+      "method": "GET",
+      "route": "/api/openapi.json",
+      "truth": "public-ok",
+      "where": "packages/api/src/http/app.ts:243",
+      "why": "Publishes the API schema."
+    },
+    {
+      "method": "GET",
+      "route": "/api/docs",
+      "truth": "public-ok",
+      "where": "packages/api/src/http/app.ts:258",
+      "why": "Serves public API documentation."
+    },
+    {
+      "method": "ANY",
+      "route": "/api/*",
+      "truth": "public-ok",
+      "where": "packages/api/src/http/app.ts:264",
+      "why": "Returns a generic 404 for unmatched API requests."
+    },
+    {
+      "method": "GET",
+      "route": "/*",
+      "truth": "public-ok",
+      "where": "packages/api/src/http/app.ts:266",
+      "why": "Serves static frontend assets."
+    },
+    {
+      "method": "GET",
+      "route": "/api/auth/jwks",
+      "truth": "public-ok",
+      "where": "packages/api/src/http/app.ts:167",
+      "why": "Publishes public signing keys on the Better Auth mount."
+    },
+    {
+      "method": "GET",
+      "route": "/api/auth/.well-known/openid-configuration",
+      "truth": "public-ok",
+      "where": "packages/api/src/http/app.ts:173",
+      "why": "Publishes OIDC discovery metadata on the Better Auth mount."
+    },
+    {
+      "method": "GET",
+      "route": "/api/auth/.well-known/oauth-authorization-server",
+      "truth": "public-ok",
+      "where": "packages/api/src/http/app.ts:175",
+      "why": "Publishes OAuth discovery metadata on the Better Auth mount."
+    }
+  ],
+  "otherDoors": [
+    {
+      "kind": "schedule",
+      "what": "Nightly Worker cron at 03:00 UTC."
+    },
+    {
+      "kind": "queue",
+      "what": "Consumes verification and reset email jobs from flare-idp-email."
+    }
+  ],
+  "stores": [
+    {
+      "kind": "d1",
+      "name": "DB",
+      "where": "apps/idp/wrangler.jsonc:17",
+      "aliases": [
+        "flare-idp"
+      ]
+    },
+    {
+      "kind": "kv",
+      "name": "KV",
+      "where": "apps/idp/wrangler.jsonc:25"
+    }
+  ],
+  "services": [
+    {
+      "name": "Cloudflare Email Service",
+      "evidence": "packages/email/src/senders.ts:20 sends queued email through the Worker service binding."
+    }
+  ],
+  "env": [
+    "AUTH_SECRET",
+    "SETUP_SECRET",
+    "APP_NAME",
+    "APP_URL",
+    "ENVIRONMENT",
+    "NODE_ENV",
+    "OUTBOUND_EMAIL_FROM"
+  ],
+  "tables": [],
+  "realProblems": [],
+  "notes": "The API lives in packages/api and the Worker wraps it in apps/idp. This sheet covers custom endpoints and public discovery. Better Auth’s remaining OAuth protocol routes are allowlisted individually, and their grant and token rules depend on the plugin. Those routes are outside the scored sample."
+}
