@@ -6,6 +6,7 @@
  * functions/types), and produces a complete Atlas. This is the only place that knows
  * the whole pipeline.
  */
+import { markLegacySupabaseJwt, readSecretFindings } from './browser-secrets.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
@@ -572,6 +573,8 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
   const unreadRouteFindings = findings.filter(
     (f): f is RouteUnreadFinding => f.type === 'route-unread' && !testFiles.has(f.path),
   );
+  const secrets = readSecretFindings(project);
+  markLegacySupabaseJwt(nodes, secrets.legacyPublicJwt);
   const accessGate = accessGateFor(nodes, {
     frameworks: project.frameworks,
     unreadFrameworks: frameworksWithoutRouteReader(project.frameworks),
@@ -647,12 +650,14 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
       // this is here to make possible rather than a substitute for it.
       ...(commit ? { vcs: { commit } } : {}),
       ...(intent ? { intentFile: { ...intent, problems: intentProblems } } : {}),
+      ...(secrets.findings.length ? { secretFindings: secrets.findings } : {}),
       warnings,
     },
     nodes: nodes.sort((a, b) => a.id.localeCompare(b.id)),
     edges: liveEdges.sort((a, b) => a.id.localeCompare(b.id)),
   };
 
+  secrets.redact(atlas);
   return { atlas, project };
 }
 

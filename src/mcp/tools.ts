@@ -1085,9 +1085,13 @@ function envVars(graph: AtlasGraph, app: AtlasApp, apps: AtlasApp[], undocumente
   const shown = undocumentedOnly ? env.undocumented : env.vars;
   const lines: string[] = [];
 
+  const secretFindings = graph.meta.secretFindings ?? [];
+  for (const { name, kind, path, line } of secretFindings) {
+    lines.push(`  ${name}  ·  ${kind === 'source-literal' ? 'credential literal in committed source' : 'server-only setting referenced in browser code'}  ·  ${path}:${line}`);
+  }
   if (env.total === 0) {
     lines.push(`${app.name} reads no environment variables.`);
-    return answer(lines, provenance(app, apps, graph), { ...envelope(app, graph), total: 0, vars: [] });
+    return answer(lines, provenance(app, apps, graph), { ...envelope(app, graph), total: 0, vars: [], secretFindings });
   }
 
   lines.push(
@@ -1109,6 +1113,7 @@ function envVars(graph: AtlasGraph, app: AtlasApp, apps: AtlasApp[], undocumente
     exampleFile: env.exampleFile,
     total: env.total,
     undocumentedCount: env.undocumented.length,
+    secretFindings,
     vars: shown.map((variable) => ({
       name: variable.name,
       documented: variable.documented,

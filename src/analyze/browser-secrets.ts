@@ -1,0 +1,265 @@
+/** @fileoverview Finds secret references in browser code and credential literals checked into source, without storing their values in the atlas. */
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { ts } from 'ts-morph';
+import type { Atlas, AtlasNode, SecretFinding } from '../model/types.js';
+import type { ProjectInfo } from './project.js';
+
+const JS = /\.[cm]?[jt]sx?$/i;
+const SOURCE = /\.(?:[cm]?[jt]sx?|pyi?|go|cs|rs|sql|vue|svelte|astro|html?|rb|php|java|kts?|swift|sh|bash|exs?|lua|dart|cpp|cc|c|h|hpp|scala|toml|json|ya?ml)$/i;
+const SERVER = /(?:^|\/)(?:api|server|supabase\/functions|node_modules|\.next|vendor)(?:\/|$)|(?:^|\/)(?:next|vite|vitest)\.config\.|\.server\./i;
+const PAID = /(?:^|_)(?:OPEN_?AI|ANTHROPIC|CLAUDE|STRIPE|ELEVEN_?LABS|PERPLEXITY|LOVABLE|REPLICATE|MIDJOURNEY|STABILITY|DEEPGRAM|ASSEMBLYAI|COHERE|RESEND|SENDGRID|TWILIO|GEMINI|MISTRAL|GROQ|FAL|RUNWAY)(?:_|$)/i;
+const CREDENTIAL = /(?:eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{10,}|sk_live_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{16,})/g;
+const NAME = /^[A-Za-z_$][\w$.-]*$/;
+
+interface ParsedSource {
+  path: string;
+  source: ts.SourceFile;
+  imports: string[];
+  client: boolean;
+  server: boolean;
+}
+
+function read(root: string, file: string): string | undefined {
+  try {
+    const stat = fs.lstatSync(path.join(root, file));
+    if (!stat.isFile() || stat.size > 2_000_000) return undefined;
+    return fs.readFileSync(path.join(root, file), 'utf8');
+  } catch {
+    return undefined;
+  }
+}
+
+function committedFiles(root: string): Set<string> {
+  try {
+    return new Set(execFileSync('git', ['ls-tree', '-rz', '--name-only', 'HEAD', '--', '.'],
+      { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean));
+  } catch {
+    return new Set();
+  }
+}
+
+function parse(file: string, body: string): ParsedSource {
+  const source = ts.createSourceFile(file, body, ts.ScriptTarget.Latest, true);
+  const imports: string[] = [];
+  const directives = new Set<string>();
+  let prologue = true;
+  for (const statement of source.statements) {
+    if (prologue && ts.isExpressionStatement(statement) && ts.isStringLiteral(statement.expression)) {
+      directives.add(statement.expression.text);
+    } else prologue = false;
+    if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier) && !statement.importClause?.isTypeOnly ||
+        ts.isExportDeclaration(statement) && !statement.isTypeOnly && statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier)) {
+      imports.push((statement.moduleSpecifier as ts.StringLiteral).text);
+    }
+  }
+  return { path: file, source, imports, client: directives.has('use client'),
+    server: directives.has('use server') || imports.includes('server-only') || SERVER.test(file) };
+}
+
+function browserModules(files: Map<string, ParsedSource>, project: ProjectInfo): Set<string> {
+  const queue = [...files.values()].filter(({ client }) => client).map(({ path }) => path);
+  const html = read(project.root, 'index.html') ?? '';
+  for (const tag of html.matchAll(/<script\b[^>]*>/gi)) {
+    if (!/\btype\s*=\s*["']module["']/i.test(tag[0])) continue;
+    const entry = /\bsrc\s*=\s*["']((?:\/|\.\/)[^"']+)["']/i.exec(tag[0])?.[1];
+    if (entry) queue.push(path.posix.normalize(entry.replace(/^\//, '')));
+  }
+  const visible = new Set<string>();
+  for (const file of queue) {
+    const parsed = files.get(file);
+    if (!parsed || parsed.server || visible.has(file)) continue;
+    visible.add(file);
+    for (const spec of parsed.imports) {
+      const base = spec.startsWith('@/') ? `src/${spec.slice(2)}` : spec.startsWith('.')
+        ? path.posix.join(path.posix.dirname(file), spec) : null;
+      if (!base) continue;
+      const ext = ['.ts', '.tsx', '.js', '.jsx', '.mts', '.mjs'];
+      const hit = [base, ...ext.map((suffix) => base + suffix), ...ext.map((suffix) => `${base}/index${suffix}`)]
+        .find((candidate) => files.has(candidate));
+      if (hit) queue.push(hit);
+    }
+  }
+  return visible;
+}
+
+function secretEnv(name: string): boolean {
+  const bare = name.replace(/^(?:NEXT_PUBLIC_|VITE_)/i, '');
+  if (/^(?:SUPABASE_SERVICE_ROLE(?:_KEY)?|SERVICE_ROLE)$/i.test(bare)) return true;
+  if (/(?:^|_)(?:ANON|PUBLISHABLE|PUBLIC)(?:_|$)/i.test(bare)) return false;
+  return /(?:^|_)(?:SECRET|SERVICE|PRIVATE)(?:_|$)/i.test(bare) ||
+    (/(?:^|_)(?:API_?)?KEY(?:_|$)/i.test(bare) && PAID.test(bare));
+}
+
+function envReference(node: ts.Node, source: ts.SourceFile): { name: string; vite: boolean } | undefined {
+  if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+    const receiver = node.expression.getText(source);
+    if (receiver === 'process.env' || receiver === 'import.meta.env') {
+      const name = ts.isPropertyAccessExpression(node) ? node.name.text
+        : ts.isStringLiteralLike(node.argumentExpression) ? node.argumentExpression.text : undefined;
+      if (name) return { name, vite: receiver === 'import.meta.env' };
+    }
+  }
+  if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) && ts.isVariableDeclaration(node.parent.parent)) {
+    const receiver = node.parent.parent.initializer?.getText(source);
+    const key = node.propertyName ?? node.name;
+    if ((receiver === 'process.env' || receiver === 'import.meta.env') &&
+        (ts.isIdentifier(key) || ts.isStringLiteralLike(key))) return { name: key.text, vite: receiver === 'import.meta.env' };
+  }
+  return undefined;
+}
+
+function jwtRole(value: string): string | undefined {
+  if (!value.startsWith('eyJ')) return undefined;
+  try {
+    const [header, payload] = value.split('.');
+    const decode = (part: string) => JSON.parse(Buffer.from(part, 'base64url').toString('utf8'));
+    if (typeof decode(header).alg !== 'string') return undefined;
+    return decode(payload)?.role;
+  } catch {
+    return undefined;
+  }
+}
+
+function credentialValues(text: string): string[] {
+  return [...text.matchAll(CREDENTIAL)].map(([value]) => value).filter((value) =>
+    !/^(?:sk-|sk_live_)(?:your[-_]|example|placeholder|replace|dummy|x{8})/i.test(value));
+}
+
+function stringLabel(node: ts.Node, value: string): string {
+  const owner = node.parent;
+  let declaration = owner;
+  while (declaration && (ts.isBinaryExpression(declaration) || ts.isParenthesizedExpression(declaration))) {
+    declaration = declaration.parent;
+  }
+  const key = declaration && ((ts.isVariableDeclaration(declaration) || ts.isPropertyAssignment(declaration) ||
+    ts.isPropertyDeclaration(declaration)) ? declaration.name : undefined);
+  if (key && (ts.isIdentifier(key) || ts.isStringLiteralLike(key)) && NAME.test(key.text) && credentialValues(key.text).length === 0) {
+    return key.text;
+  }
+  return value.startsWith('eyJ') ? 'JWT literal' : value.startsWith('sk') ? 'API key literal' : 'Signing secret literal';
+}
+
+/** Collects locations only. The literal values stay in memory for removing them from other atlas text. */
+export function readSecretFindings(project: ProjectInfo): {
+  findings: SecretFinding[];
+  redact: (atlas: Atlas) => void;
+  legacyPublicJwt: boolean;
+} {
+  const committed = committedFiles(project.root);
+  const paths = new Set([...project.files.map((file) => file.relPath), ...committed]);
+  const files = new Map<string, ParsedSource>();
+  const findings: SecretFinding[] = [];
+  const secrets = new Set<string>();
+  let legacyPublicJwt = false;
+  const record = (name: string, kind: SecretFinding['kind'], path: string, line: number): void => {
+    findings.push({ name, kind, path, line });
+  };
+  const recordLiteral = (text: string, file: string, line: number, node?: ts.Node): void => {
+    const values = credentialValues(text);
+    // A high-entropy signing key may be a fallback for a named server env var
+    // without having a JWT header. Require both the fallback and a secret name.
+    if (node && /^[A-Za-z0-9+/_-]{32,}={0,2}$/.test(text) && /[A-Z]/.test(text) &&
+        /[a-z]/.test(text) && /[0-9]/.test(text) && ts.isBinaryExpression(node.parent) &&
+        node.parent.right === node && /^(?:\|\||\?\?)$/.test(node.parent.operatorToken.getText()) &&
+        /\b(?:process\.env|(?:Deno|Bun)\.env\.get)\b[^\n]*(?:SECRET|SIGNING_KEY)\b/i.test(node.parent.left.getText())) {
+      values.push(text);
+    }
+    for (const value of values) {
+      if (jwtRole(value) === 'anon') {
+        legacyPublicJwt = true;
+        continue;
+      }
+      secrets.add(value);
+      if (!committed.has(file)) continue;
+      record(node ? stringLabel(node, value) : value.startsWith('eyJ') ? 'JWT literal' : 'API key literal',
+        'source-literal', file, line);
+    }
+  };
+  for (const file of paths) {
+    if (/^\.env(?:\.[^/]+)?$/.test(path.posix.basename(file)) && committed.has(file)) {
+      const body = read(project.root, file);
+      if (body && credentialValues(body).some((value) => jwtRole(value) === 'anon')) legacyPublicJwt = true;
+    } else if (JS.test(file)) {
+      const body = read(project.root, file);
+      if (body !== undefined) files.set(file, parse(file, body));
+    } else if (SOURCE.test(file) && committed.has(file)) {
+      const body = read(project.root, file);
+      if (!body) continue;
+      // Other source languages use quoted strings as well. Comments that open
+      // the line are ignored, and the finding contains only the literal's kind.
+      const lines = body.split('\n');
+      for (const [i, line] of lines.entries()) {
+        if (/^\s*(?:#|\/\/|\/\*|\*|--|<!--)/.test(line)) continue;
+        for (const match of line.matchAll(/(['"`])((?:\\.|(?!\1).)*)\1/g)) recordLiteral(match[2], file, i + 1);
+      }
+    }
+  }
+
+  const browser = browserModules(files, project);
+  const vite = project.signals.packages.has('vite') || !!read(project.root, 'index.html');
+  for (const parsed of files.values()) {
+    const { source, path: file, server } = parsed;
+    const visit = (node: ts.Node): void => {
+      const line = () => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
+      const env = envReference(node, source);
+      if (env && /(?:^|_)SUPABASE_ANON_KEY$/.test(env.name)) legacyPublicJwt = true;
+      if (ts.isCallExpression(node) && node.expression.getText(source) === 'Deno.env.get' &&
+          node.arguments.some((arg) => ts.isStringLiteralLike(arg) && arg.text === 'SUPABASE_ANON_KEY')) legacyPublicJwt = true;
+      if (env && !server && secretEnv(env.name) &&
+          (browser.has(file) || (env.vite && /^VITE_/.test(env.name) && vite))) {
+        record(env.name, 'browser-secret-reference', file, line());
+      }
+      if (ts.isStringLiteralLike(node)) {
+        recordLiteral(node.text, file, line(), node);
+        if (browser.has(file) && /^service_role$/i.test(node.text) && ts.isCallExpression(node.parent) &&
+            /(?:^|\.)create(?:Browser)?Client$/.test(node.parent.expression.getText(source)) &&
+            node.parent.arguments[1] === node) record('service_role', 'browser-secret-reference', file, line());
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+  }
+
+  return {
+    findings: [...new Map(findings.map((item) => [`${item.path}:${item.line}:${item.name}`, item])).values()]
+      .sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line || a.name.localeCompare(b.name)),
+    redact(atlas) {
+      if (!secrets.size) return;
+      function visit(value: unknown): unknown {
+        if (typeof value === 'string') {
+          let safe = value;
+          for (const secret of secrets) {
+            safe = safe.replaceAll(secret, '[redacted credential]');
+            // Some pre-existing receipts clip source to fit in the atlas.
+            for (const end of ['…', '']) {
+              const start = safe.indexOf(secret.slice(0, 12));
+              if (start < 0) break;
+              const stop = end ? safe.indexOf(end, start) : safe.length;
+              if (stop > start && secret.startsWith(safe.slice(start, stop))) {
+                safe = safe.slice(0, start) + '[redacted credential]' + safe.slice(stop);
+              }
+            }
+          }
+          return safe;
+        }
+        if (Array.isArray(value)) return value.map(visit);
+        if (value && typeof value === 'object') {
+          for (const [key, item] of Object.entries(value)) (value as Record<string, unknown>)[key] = visit(item);
+        }
+        return value;
+      }
+      visit(atlas);
+    },
+    legacyPublicJwt,
+  };
+}
+
+/** Stamps the public legacy JWT evidence onto Supabase doors that still use the platform gateway. */
+export function markLegacySupabaseJwt(nodes: AtlasNode[], seen: boolean): void {
+  if (!seen) return;
+  for (const node of nodes) {
+    if (node.kind === 'endpoint' && node.meta.framework === 'Supabase Edge Function') node.meta.supabaseLegacyPublicJwt = true;
+  }
+}

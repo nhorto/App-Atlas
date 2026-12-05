@@ -922,8 +922,18 @@ export interface AtlasCoverage {
   unreadFormats: { ext: string; count: number }[];
 }
 
+/** The name and location of a credential reference that needs review. */
+export interface SecretFinding {
+  name: string;
+  kind: 'browser-secret-reference' | 'source-literal';
+  path: string;
+  line: number;
+}
+
 /** A portable record of which code this atlas covers and what it found. */
 export interface AtlasMeta {
+  /** A credential name or literal kind and its location. Values are never stored. */
+  secretFindings?: SecretFinding[];
   /** Bumped when the on-disk shape changes incompatibly. */
   formatVersion: number;
   toolVersion: string;

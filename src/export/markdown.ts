@@ -237,6 +237,15 @@ export function renderAtlasMarkdown(graph: AtlasGraph, options: MarkdownOptions 
     out.push('');
   }
 
+  if (graph.meta.secretFindings?.length) {
+    out.push('## Secret references', '');
+    for (const { name, kind, path, line } of graph.meta.secretFindings) {
+      const label = kind === 'source-literal' ? 'Credential literal in committed source' : 'Server-only setting referenced in browser code';
+      out.push(`- ${label} · \`${name}\` · \`${path}:${line}\``);
+    }
+    out.push('');
+  }
+
   // --- the parts ---
   const parts = overview.topLevel.filter((node) => node.kind === 'module').slice(0, MAX_PARTS);
   if (parts.length > 0) {

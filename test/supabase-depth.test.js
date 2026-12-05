@@ -207,3 +207,50 @@ Deno.serve(async (req) => { ${body} });`,
     if (verdict === 'checked') assert.ok(access.receipt.every((site) => site.line > 3));
   }
 });
+
+test('reports client secret references and committed literals without copying their values', async (t) => {
+  const key = ['sk', 'live', 'Az1qW2sXe3dVc4tR5fGb6hY'].join('_');
+  const jwt = [{ alg: 'HS256' }, { role: 'service_role', iss: 'synthetic' }]
+    .map((part) => Buffer.from(JSON.stringify(part)).toString('base64url')).concat('syntheticSignature123456').join('.');
+  const anon = [{ alg: 'HS256' }, { role: 'anon', iss: 'synthetic' }]
+    .map((part) => Buffer.from(JSON.stringify(part)).toString('base64url')).concat('syntheticSignature123457').join('.');
+  const signing = Buffer.from('Branch test data for a named signing secret').toString('base64');
+  const root = fixture(t, {
+    'package.json': '{"name":"browser-fixture","dependencies":{"next":"1","vite":"1"}}',
+    'index.html': '<script type="module" src="/src/main.ts"></script>',
+    'src/main.ts': `import './settings';
+const openaiKey = import.meta.env.VITE_OPENAI_API_KEY;
+const secret = import.meta.env['VITE_SERVICE_TOKEN'];
+const publicKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+const anonKey = "${anon}";
+const siteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY;
+`,
+    'src/settings.ts': `export const source = process.env.SUPABASE_SERVICE_ROLE_KEY;`,
+    'app/component.tsx': `'use client';
+export const { NEXT_PUBLIC_STRIPE_SECRET_KEY: payment } = process.env;
+export const ref = createClient(url, 'service_role');
+export const example = 'sk-your-api-key-goes-here';`,
+    'app/api/server/route.ts': `export const read = () => process.env.STRIPE_SECRET_KEY;`,
+    'supabase/functions/internal/index.ts': `const signingSecret = Deno.env.get('SIGNING_SECRET') || "${signing}";
+export const token = "${jwt}";`,
+    'lib/config.py': `provider_key = "${key}"`,
+  });
+  execFileSync('git', ['init', '-q', root]);
+  execFileSync('git', ['-C', root, 'add', '.']);
+  execFileSync('git', ['-C', root, '-c', 'user.name=Atlas test', '-c', 'user.email=test@example.invalid',
+    '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Add synthetic source']);
+  fs.writeFileSync(path.join(root, 'untracked.ts'), `export const demo = "${key}A";`);
+  const { atlas } = await analyzeProject(root, { cache: 'off' });
+  assert.deepEqual(atlas.meta.secretFindings.map((item) => item.name).sort(), [
+    'API key literal', 'NEXT_PUBLIC_STRIPE_SECRET_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'VITE_OPENAI_API_KEY',
+    'VITE_SERVICE_TOKEN', 'service_role', 'signingSecret', 'token',
+  ].sort());
+  assert.deepEqual(atlas.meta.secretFindings.find(({ name }) => name === 'token'), {
+    name: 'token', kind: 'source-literal', path: 'supabase/functions/internal/index.ts', line: 2,
+  });
+  persistAtlas(root, atlas);
+  for (const output of [JSON.stringify(atlas), renderAtlasMarkdown(new AtlasGraph(atlas)), tool(root, 'env_vars')]) {
+    assert.ok(output.includes('SUPABASE_SERVICE_ROLE_KEY'));
+    for (const secret of [key, jwt, signing]) assert.ok(!output.includes(secret), 'secret value leaked');
+  }
+});
