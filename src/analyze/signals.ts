@@ -224,6 +224,8 @@ export interface ProjectSignals {
   crons: CronSignal[];
   /** Cloudflare Workers and Pages deploys, read out of their wrangler configs. */
   workers: WorkerSignal[];
+  /** Edge Functions whose project config explicitly turns off Supabase's JWT check. */
+  supabaseJwtDisabled: { name: string; line: number }[];
   /**
    * Ports the repo's deployment files say they publish on the host — the only doors on
    * the map that no line of application code opens.
@@ -276,6 +278,7 @@ export function readSignals(
     remixRoutesDir: hasRemix(packages) ? firstExistingDir(root, ['app/routes'], ignores) : null,
     crons: readVercelCrons(root, ignores),
     workers: readWorkers(root, ignores),
+    supabaseJwtDisabled: readSupabaseJwtDisabled(root, ignores),
     publishedPorts: readComposePorts(repoRoot, root, ignores),
     prisma,
     // When Prisma is present its migrations are generated from schema.prisma, so
@@ -858,6 +861,36 @@ function readVercelCrons(root: string, ignores: IgnoreMatcher): CronSignal[] {
     }
   }
   return out;
+}
+
+/** Reads the exact settings that turn off the platform check for individual Edge Functions. */
+function readSupabaseJwtDisabled(root: string, ignores: IgnoreMatcher): ProjectSignals['supabaseJwtDisabled'] {
+  const config = path.join(root, 'supabase/config.toml');
+  if (ignores.ignores(config)) return [];
+
+  let text: string;
+  try {
+    text = fs.readFileSync(config, 'utf8');
+  } catch {
+    return [];
+  }
+
+  const disabled = new Map<string, number>();
+  let name: string | undefined;
+  for (const [index, line] of text.split(/\r?\n/).entries()) {
+    if (/^\s*\[/.test(line)) {
+      const table = /^\s*\[\s*functions\s*\.\s*(?:([\w-]+)|"([^"]+)"|'([^']+)')\s*\]\s*(?:#.*)?$/.exec(line);
+      name = table?.[1] ?? table?.[2] ?? table?.[3];
+      continue;
+    }
+    const setting = name && /^\s*verify_jwt\s*=\s*(true|false)\s*(?:#.*)?$/.exec(line);
+    if (name && setting) {
+      if (setting[1] === 'false') disabled.set(name, index + 1);
+      else disabled.delete(name);
+    }
+  }
+
+  return [...disabled].map(([name, line]) => ({ name, line }));
 }
 
 /**

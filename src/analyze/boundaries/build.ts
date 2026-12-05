@@ -571,8 +571,29 @@ function collectEndpoints(input: BuildInput): Map<string, MergedEndpoint> {
     });
   };
 
+  const jwtDisabled = new Map(input.signals.supabaseJwtDisabled?.map(({ name, line }) => [name, line]));
   for (const finding of input.findings) {
-    if (finding.type === 'endpoint') add(finding);
+    if (finding.type !== 'endpoint') continue;
+    const edgeFunction = finding.framework === 'Supabase Edge Function'
+      ? /^supabase\/functions\/([^/]+)\//.exec(finding.site.path)?.[1]
+      : undefined;
+    const verifyJwtLine = edgeFunction && jwtDisabled.get(edgeFunction);
+    if (!verifyJwtLine) {
+      add(finding);
+      continue;
+    }
+    // Apply the deployment setting during merge so it also overrides findings
+    // restored from a cached source slice.
+    add({
+      ...finding,
+      guards: finding.guards.filter((guard) => guard.how !== 'config' || guard.provider !== 'Supabase'),
+    });
+    add({
+      ...finding,
+      guards: [],
+      handlerId: null,
+      site: { path: 'supabase/config.toml', line: verifyJwtLine, nodeId: null, snippet: 'verify_jwt = false' },
+    });
   }
 
   // Crons declared in `vercel.json` never appear in the source at all. When one points
