@@ -24,6 +24,7 @@ const inventories = ['stores', 'services', 'env'];
 
 /** Converts equivalent parameter spellings to a shared route key without changing literal segments. */
 export function normalizeRoute(route) {
+  if (route === '*') return '/*';
   return route.replace(/\/+$/, '')
     .split('/')
     .map((segment) => {
@@ -107,13 +108,13 @@ const storeKinds = new Map([
 const nameKey = (name) => name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 const kindKey = (kind) => storeKinds.get(nameKey(kind)) ?? nameKey(kind);
 
-function inventory(labels, observed, complete) {
+function inventory(labels, observed, complete, normalizeName = nameKey) {
   const remaining = new Set(observed.map(({ key }) => key));
   const missed = [];
   for (const label of labels) {
-    const names = [label.name, ...(label.aliases ?? [])].map(nameKey);
+    const names = [label.name, ...(label.aliases ?? [])].map(normalizeName);
     const hit = observed.find(({ key, name, kinds }) => remaining.has(key)
-      && names.includes(nameKey(name)) && (!label.kind || kinds.includes(kindKey(label.kind))));
+      && names.includes(normalizeName(name)) && (!label.kind || kinds.includes(kindKey(label.kind))));
     if (hit) remaining.delete(hit.key);
     else missed.push(label.name);
   }
@@ -181,7 +182,8 @@ export function scoreAtlas(sheet, atlas) {
   }
   const details = Object.fromEntries(inventories.map((type) => {
     const labels = (sheet[type] ?? []).map((label) => typeof label === 'string' ? { name: label } : label);
-    return [type, inventory(labels, inventoryOf(atlas.nodes, type), Array.isArray(sheet[type]) && sheet.inventoryComplete?.[type] !== false)];
+    const complete = Array.isArray(sheet[type]) && sheet.inventoryComplete?.[type] !== false;
+    return [type, inventory(labels, inventoryOf(atlas.nodes, type), complete, type === 'env' ? (name) => name : nameKey)];
   }));
   const problems = (sheet.realProblems ?? []).map((problem) => ({
     ...problem, found: problemEvidence(problem, matches, atlas),

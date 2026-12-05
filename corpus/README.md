@@ -10,7 +10,7 @@ npm ci
 npm run build
 npm run corpus
 npm run corpus -- --only kitchen-order-tracker
-npm run corpus -- --json
+npm run --silent corpus -- --json
 npm run corpus -- --gate
 ```
 

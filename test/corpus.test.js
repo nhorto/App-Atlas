@@ -13,6 +13,7 @@ const score = (sheet, nodes, edges = []) => scoreAtlas({ id: 'fixture', complete
 test('normalizes parameter spellings and trailing slashes while retaining literal case', () => {
   assert.equal(normalizeRoute('/Org/[user]/{item}/:file/'), '/Org/:/:/:');
   assert.equal(normalizeRoute('/docs/[[...slug]]/'), '/docs/*');
+  assert.equal(normalizeRoute('*'), '/*');
   assert.notEqual(normalizeRoute('/docs/*'), normalizeRoute('/docs/:slug'));
 });
 
@@ -69,7 +70,7 @@ test('scores named infrastructure and requires evidence for a table or service p
   const labels = [door('POST', '/send', 'open-problem')];
   const result = score({
     doors: labels, stores: [{ kind: 'd1', name: 'DB', aliases: ['database'] }],
-    env: ['API_KEY'], inventoryComplete: { env: false },
+    env: ['API_KEY', 'OTHER_KEY'], inventoryComplete: { env: false },
     realProblems: [
       { question: 2, kind: 'table-rule', table: 'accounts' },
       { question: 2, kind: 'table-rule', table: 'profiles' },
@@ -81,10 +82,11 @@ test('scores named infrastructure and requires evidence for a table or service p
     { id: 'resend', kind: 'service', name: 'Resend' },
     { kind: 'type', name: 'accounts', meta: { typeKind: 'table', rls: { enabled: false } } },
     { kind: 'type', name: 'profiles', meta: { typeKind: 'table', rls: { enabled: true } } },
-    { kind: 'endpoint', meta: { endpointKind: 'env', vars: [{ name: 'API_KEY' }, { name: 'OTHER' }] } },
+    { kind: 'endpoint', meta: { endpointKind: 'env', vars: [{ name: 'API_KEY' }, { name: 'OTHERKEY' }] } },
   ], [{ fromId: 'POST /send', toId: 'resend', kind: 'writes-to' }]);
   assert.equal(result.stores.found, 1);
   assert.equal(result.env.found, 1);
+  assert.deepEqual(result.env.missed, ['OTHER_KEY']);
   assert.deepEqual(result.env.extra, []);
   assert.equal(result.problems.found, 2);
 });
