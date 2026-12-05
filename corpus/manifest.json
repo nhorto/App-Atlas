@@ -44,6 +44,15 @@
       "stack": "nextjs",
       "scope": null,
       "why": "Agent-guided Better Auth, Drizzle, Neon and Stripe starter with feature-gated App Router pages and server actions."
+    },
+    {
+      "id": "kitchen-order-tracker",
+      "source": "github",
+      "url": "https://github.com/surajyadavcoder/kitchen-order-tracker",
+      "sha": "dfe8fbd2bb8136c5cda0902b4e6ac620551f8bf2",
+      "stack": "node-api",
+      "scope": null,
+      "why": "Claude Code-built Express + Socket.io + SQLite API (14 routes): path-scoped router.use(authenticate), requireRole, and a role check inside a service function; clean control case with no real problems"
     }
   ]
 }
