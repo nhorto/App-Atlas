@@ -89,6 +89,16 @@ function isRlsPolicies(guard: GuardInfo): boolean {
   return guard.provider === 'Supabase' && guard.how === 'config' && /^RLS · \d/.test(guard.name);
 }
 
+/**
+ * Supabase's `verify_jwt`: before an edge function runs, the platform asks for a JWT
+ * signed by the project. The project's public anon key is such a JWT, and it ships in
+ * the app's browser code, so this lets any stranger through. It is not a check on who
+ * is calling — only the function's own code can be.
+ */
+function isPlatformJwt(guard: GuardInfo): boolean {
+  return guard.provider === 'Supabase' && guard.how === 'config' && /^JWT verified by the platform/.test(guard.name);
+}
+
 /** Whether a door is one this verdict is about: a door a stranger can knock on. */
 export function hasAccessQuestion(meta: EndpointMeta): boolean {
   return isAuthRelevant(meta) || (meta.endpointKind === 'webhook' && meta.verified === true);
@@ -100,6 +110,7 @@ export function guardRefuses(guard: GuardInfo): boolean {
   // Supabase row level security with policies: what the policies allow is not read yet,
   // and `USING (true)` is a policy too. Never a check until it is read.
   if (isRlsPolicies(guard)) return false;
+  if (isPlatformJwt(guard)) return false;
   if (guard.basis === 'session-read' || guard.basis === 'name') return false;
   // Older detectors (decorators, other languages) report checks by their framework's own
   // vocabulary. Those stand — except the ones that only read the session.
@@ -285,6 +296,17 @@ function decide(
       verdict: 'unknown',
       reason: `an app-wide check (${meta.gateUnclear.check}, ${where(meta.gateUnclear)}) lets some requests through on a condition App Atlas couldn't read`,
       receipt: [site(meta.gateUnclear.path, meta.gateUnclear.line)],
+      source: 'code',
+    };
+  }
+
+  const platformJwt = meta.guards.find(isPlatformJwt);
+  if (platformJwt) {
+    return {
+      verdict: 'unknown',
+      reason:
+        "Supabase only asks for the project's key before this function runs, and the public key in your app's browser code is enough — so that doesn't stop strangers, and App Atlas found nothing in the function itself that checks who is calling",
+      receipt: [site(platformJwt.path, platformJwt.line)],
       source: 'code',
     };
   }

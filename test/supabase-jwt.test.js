@@ -69,3 +69,14 @@ test('Supabase functions outside workspace members appear in the repository root
   const section = exported.stdout.split('## Repository root')[1];
   assert.match(section, /ANY \/functions\/v1\/inbound-hook/);
 });
+
+test("the platform's verify_jwt is not a check: the public anon key gets past it", async (t) => {
+  const root = repo(t);
+  const { atlas } = await analyzeProject(root, { cache: 'off' });
+  const profile = edgeFunction(atlas, 'profile');
+  assert.ok(profile.meta.access, 'the door has a verdict');
+  assert.notEqual(profile.meta.access.verdict, 'checked');
+  assert.notEqual(profile.meta.access.verdict, 'intended-open');
+  assert.equal(profile.meta.access.verdict, 'unknown');
+  assert.match(profile.meta.access.reason, /public key/);
+});
