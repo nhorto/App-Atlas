@@ -8,6 +8,8 @@
  * See SPEC.md section 5.4.
  */
 
+import type { TableRules, WritableEntitlement } from './tables.js';
+
 /** Every kind of thing an atlas can contain. */
 export type NodeKind =
   | 'app'
@@ -200,6 +202,10 @@ export interface TypeMeta {
    * created in a dashboard may well be protected by policies we never saw.
    */
   rls?: TableRlsInfo;
+  /** What Supabase migrations allow for each table operation. */
+  tableRules?: TableRules;
+  /** Owner-editable columns used to decide access to other data. */
+  writableEntitlements?: WritableEntitlement[];
 }
 
 /** What the migrations say protects a table's rows. */
@@ -911,6 +917,7 @@ export interface AtlasCoverage {
   unreadFormats: { ext: string; count: number }[];
 }
 
+/** A portable record of which code this atlas covers and what it found. */
 export interface AtlasMeta {
   /** Bumped when the on-disk shape changes incompatibly. */
   formatVersion: number;

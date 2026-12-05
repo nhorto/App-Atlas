@@ -24,6 +24,7 @@
  * direction is the worst thing this tool can do, so every rule below leans the other
  * way: when in doubt, "couldn't tell".
  */
+import { postgrestAccess, type TableRules } from './tables.js';
 import { isAuthRelevant } from './exposure.js';
 import type {
   AccessCounts,
@@ -137,8 +138,7 @@ export function hasAccessQuestion(meta: EndpointMeta): boolean {
  */
 export function guardRefuses(guard: GuardInfo): boolean {
   if (guard.basis === 'refusal' || guard.basis === 'library') return true;
-  // Supabase row level security with policies: what the policies allow is not read yet,
-  // and `USING (true)` is a policy too. Never a check until it is read.
+  // A policy count never proves a check. PostgREST verdicts read the operation's table rule.
   if (isRlsPolicies(guard)) return false;
   if (isPlatformJwt(guard)) return false;
   if (guard.basis === 'session-read' || guard.basis === 'name') return false;
@@ -162,12 +162,14 @@ export function computeAccess(
   options: { intent?: IntentFile | null; gate?: AccessGate } = {},
 ): Map<string, DoorAccess> {
   const out = new Map<string, DoorAccess>();
+  const tableRules = new Map(nodes.filter((node) => node.kind === 'type' && node.meta.tableRules)
+    .map((node) => [node.name, node.meta.tableRules as TableRules]));
   const effects = effectFinder(nodes, edges);
   for (const node of nodes) {
     if (node.kind !== 'endpoint') continue;
     const meta = node.meta as unknown as EndpointMeta;
     if (!hasAccessQuestion(meta)) continue;
-    let access = decide(node, meta, options.intent ?? null, effects);
+    let access = decide(node, meta, options.intent ?? null, effects, tableRules);
     // No safety headline means no red either: a door we cannot place in an app we
     // cannot read is not one we can follow to the end.
     if (options.gate && !options.gate.readable && access.verdict === 'open') {
@@ -231,6 +233,7 @@ function decide(
   meta: EndpointMeta,
   intent: IntentFile | null,
   effects: (node: AtlasNode) => Effect | null,
+  tableRules: Map<string, TableRules>,
 ): DoorAccess {
   const doorSite = meta.sites[0];
 
@@ -241,6 +244,11 @@ function decide(
       receipt: doorSite ? [doorSite] : [],
       source: 'code',
     };
+  }
+
+  if (meta.framework === 'Supabase PostgREST') {
+    const table = meta.route?.slice('/rest/v1/'.length) ?? '';
+    return postgrestAccess(table, meta.method, tableRules.get(table));
   }
 
   const refusing = meta.guards.filter(guardRefuses);
@@ -265,20 +273,6 @@ function decide(
       source: 'code',
       check: best.name,
       ...(best.basis === undefined && best.confidence !== 'certain' ? { matched: true } : {}),
-    };
-  }
-
-  // Supabase's own table addresses: what decides who gets in is the table's row level
-  // security, and App Atlas reads whether it is on — not yet what its policies allow.
-  if (meta.framework === 'Supabase PostgREST') {
-    const rls = meta.guards.find(isRlsPolicies);
-    return {
-      verdict: 'unknown',
-      reason: rls
-        ? `row level security is on with ${rls.name.replace(/^RLS · /, '')}, but App Atlas doesn't read what the policies allow yet`
-        : "row level security isn't turned on in the migrations App Atlas read — if it isn't on in the database either, anyone with the app's public key can use this table",
-      receipt: rls ? [site(rls.path, rls.line)] : doorSite ? [doorSite] : [],
-      source: 'code',
     };
   }
 

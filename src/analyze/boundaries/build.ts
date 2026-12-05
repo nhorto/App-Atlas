@@ -992,11 +992,8 @@ const POSTGREST_VERBS: { method: string; writes: boolean }[] = [
  * which is exactly why they are easy to forget and why they turn up in the data-leak
  * stories this tool exists to prevent.
  *
- * The lock is RLS, and it is readable from the same migrations: a table with row level
- * security enabled is guarded, a table without it is open to anyone holding the anon
- * key — which ships to the browser. The guard is only ever `likely`, because a policy
- * that exists is not necessarily a policy that is correct, and this is the last place
- * in the tool that should round up.
+ * Migrations describe both row policies and database grants. Keep the policy count
+ * for older atlas readers. The access verdict reads the rules for each operation.
  */
 function addPostgrestDoors(input: BuildInput, add: (finding: EndpointFinding) => void): void {
   const schema = input.signals.sqlSchema;
@@ -1017,7 +1014,7 @@ function addPostgrestDoors(input: BuildInput, add: (finding: EndpointFinding) =>
 
     const site: CodeSite = {
       path: table.path,
-      line: 1,
+      line: table.line,
       nodeId: null,
       snippet: table.rlsEnabled
         ? `${bare} · row level security enabled`

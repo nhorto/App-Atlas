@@ -17,25 +17,41 @@
  * without complaint. Output uses the same `SchemaModel`/`SchemaField` shapes as the
  * Prisma signal, so every view that draws declared tables draws these too.
  */
+import type { TableOperation, WritableEntitlement } from '../model/tables.js';
+import type { CodeSite } from '../model/types.js';
+import { readPolicyClauses } from './table-policies.js';
 import type { SchemaField, SchemaModel } from './signals.js';
 
-/** One `CREATE POLICY`, kept with the line that proves it. */
+/** A surviving policy and its conditions, kept only while reading the migrations. */
 export interface SqlPolicy {
   name: string;
   /** `select` | `insert` | `update` | `delete` | `all` — what the policy covers. */
   command: string;
+  roles: string[];
+  restrictive: boolean;
+  using?: string;
+  check?: string;
+  unread: boolean;
   path: string;
   line: number;
 }
 
+/** One table as it stands after the last migration that touched it. */
 export interface SqlTable extends SchemaModel {
   /** The migration file that created the table. */
   path: string;
-  /** Whether `ENABLE ROW LEVEL SECURITY` was ever run on it. */
+  /** Whether row level security is on after replaying the migrations. */
   rlsEnabled: boolean;
   policies: SqlPolicy[];
+  rlsSite?: CodeSite;
+  revoked: Map<TableOperation, CodeSite>;
+  grants: Map<TableOperation, { anon?: CodeSite; authenticated?: CodeSite }>;
+  supabase: boolean;
+  entitlementChecks: WritableEntitlement[];
+  updateTrigger: boolean;
 }
 
+/** The schema left by the migrations and policies on tables owned outside the repo. */
 export interface SqlSchemaResult {
   tables: SqlTable[];
   /**
@@ -60,14 +76,69 @@ interface SqlFile {
 export function parseSqlMigrations(files: SqlFile[]): SqlSchemaResult {
   const tables = new Map<string, SqlTable>();
   const orphanPolicies: SqlPolicy[] = [];
+  const entitlements = new Map<string, { table: string; column: string; site: CodeSite }>();
+  const views = new Map<string, string>();
 
   for (const file of files) {
     for (const stmt of statements(file.text)) {
       readStatement(stmt, file, tables, orphanPolicies);
+      if (file.path.startsWith('supabase/migrations/')) {
+        readEntitlementStatement(stmt, file.path, entitlements, views, tables);
+      }
     }
   }
 
+  for (const [name, evidence] of entitlements) {
+    const table = tables.get(evidence.table);
+    if (!table || table.updateTrigger || !table.fields.some((field) => field.name === evidence.column)) continue;
+    const check = `${name}()`;
+    const usedByView = [...views.values()].some((definition) => definition.includes(check));
+    const usedByPolicy = [...tables.values()].some((item) =>
+      item.policies.some(({ using, check: condition }) => using?.includes(check) || condition?.includes(check)));
+    if (usedByView || usedByPolicy) table.entitlementChecks.push({ column: evidence.column, check, receipt: [evidence.site] });
+  }
   return { tables: [...tables.values()], orphanPolicies };
+}
+
+/**
+ * Recognises access checks that read a signed-in user's own entitlement column
+ * and compare it to a fixed privileged value. A schema trigger may protect the
+ * column separately, so hold back when a trigger can run on updates.
+ */
+function readEntitlementStatement(
+  stmt: Statement,
+  file: string,
+  checks: Map<string, { table: string; column: string; site: CodeSite }>,
+  views: Map<string, string>,
+  tables: Map<string, SqlTable>,
+): void {
+  const replace = /^create\s+(?:or\s+replace\s+)?function\s+([\w.]+)\s*\(\s*\)/i.exec(stmt.text);
+  const drop = /^drop\s+function\s+(?:if\s+exists\s+)?([\w.]+)\s*\(\s*\)/i.exec(stmt.text);
+  if (drop) checks.delete(drop[1].toLowerCase());
+  if (replace) {
+    const name = replace[1].toLowerCase();
+    checks.delete(name);
+    const comparison = /select\s+([\w]+)\s+from\s+([\w.]+)\s+where\s+(?:id|user_id)\s*=\s*auth\.uid\s*\(\s*\)\s*\)\s*(?:,\s*'[^']*'\s*\))?\s*=\s*(?:'(?:admin|premium|paid|enterprise|staff)'|true\b)/i;
+    const hit = comparison.exec(stmt.text);
+    if (hit) {
+      checks.set(name, {
+        table: supabaseTableKey(hit[2]), column: hit[1].toLowerCase(),
+        site: { path: file, line: stmt.line + stmt.text.slice(0, hit.index).split('\n').length - 1, nodeId: null },
+      });
+    }
+  }
+  const view = /^create\s+(?:or\s+replace\s+)?view\s+([\w.]+)\s+([\s\S]+)$/i.exec(stmt.text);
+  if (view) views.set(supabaseTableKey(view[1]), view[2].toLowerCase());
+  const dropView = /^drop\s+view\s+(?:if\s+exists\s+)?([\w.]+)/i.exec(stmt.text);
+  if (dropView) views.delete(supabaseTableKey(dropView[1]));
+  const trigger = /^create\s+(?:or\s+replace\s+)?trigger\s+\S+\s+(?:before|after)\s+([^;]+?)\s+on\s+([\w.]+)/i.exec(stmt.text);
+  if (trigger && /\bupdate\b/i.test(trigger[1])) {
+    const table = tables.get(supabaseTableKey(trigger[2]));
+    // Timestamp-only housekeeping triggers do not change access columns.
+    if (table && !/execute\s+(?:procedure|function)\s+(?:public\.)?(?:update_updated_at_column|moddatetime)\s*\(/i.test(stmt.text)) {
+      table.updateTrigger = true;
+    }
+  }
 }
 
 // --- statements ---------------------------------------------------------------
@@ -185,7 +256,9 @@ function skipDollarQuoted(text: string, start: number): number {
 const CREATE_TABLE =
   /^create\s+(?:unlogged\s+|temporary\s+|temp\s+)?table\s+(?:if\s+not\s+exists\s+)?([^\s(]+)\s*\(/i;
 const ALTER_TABLE = /^alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?([^\s(]+)\s+([\s\S]*)$/i;
-const CREATE_POLICY = /^create\s+policy\s+("[^"]+"|\S+)\s+on\s+(\S+)([\s\S]*)$/i;
+const CREATE_POLICY = /^(create|alter)\s+policy\s+("[^"]+"|\S+)\s+on\s+(\S+)([\s\S]*)$/i;
+const DROP_POLICY = /^drop\s+policy\s+(?:if\s+exists\s+)?("[^"]+"|\S+)\s+on\s+(\S+)/i;
+const TABLE_PRIVILEGE = /^(grant|revoke)\s+(.+?)\s+on\s+(?:table\s+)?(.+?)\s+(?:to|from)\s+(.+)$/is;
 const DROP_TABLE = /^drop\s+table\s+(?:if\s+exists\s+)?([^\s,;]+)/i;
 const COMMENT_ON = /^comment\s+on\s+table\s+(\S+)\s+is\s+'((?:[^']|'')*)'/i;
 
@@ -195,9 +268,12 @@ function readStatement(
   tables: Map<string, SqlTable>,
   orphanPolicies: SqlPolicy[],
 ): void {
+  const supabase = file.path.startsWith('supabase/migrations/');
+  const key = supabase ? supabaseTableKey : tableKey;
+  const site = { path: file.path, line: stmt.line, nodeId: null };
   const create = CREATE_TABLE.exec(stmt.text);
   if (create) {
-    const name = tableKey(create[1]);
+    const name = key(create[1]);
     // `if not exists` semantics either way: the first declaration wins, later ones
     // are the migration idempotently re-running.
     if (tables.has(name)) return;
@@ -213,6 +289,11 @@ function readStatement(
       path: file.path,
       rlsEnabled: false,
       policies: [],
+      revoked: new Map(),
+      grants: new Map(),
+      supabase,
+      entitlementChecks: [],
+      updateTrigger: false,
     };
     for (const entry of splitTopLevel(body)) readTableEntry(entry.trim(), table);
     tables.set(name, table);
@@ -221,35 +302,78 @@ function readStatement(
 
   const alter = ALTER_TABLE.exec(stmt.text);
   if (alter) {
-    const table = tables.get(tableKey(alter[1]));
-    if (table) readAlterations(alter[2], table);
+    const table = tables.get(key(alter[1]));
+    if (table) readAlterations(alter[2], table, site);
     return;
   }
 
   const policy = CREATE_POLICY.exec(stmt.text);
   if (policy) {
-    const command = /\bfor\s+(all|select|insert|update|delete)\b/i.exec(policy[3]);
-    const record: SqlPolicy = {
-      name: unquote(policy[1]),
-      command: (command?.[1] ?? 'all').toLowerCase(),
-      path: file.path,
-      line: stmt.line,
-    };
-    const table = tables.get(tableKey(policy[2]));
+    const table = tables.get(key(policy[3]));
+    const name = unquote(policy[2]);
+    const clauses = readPolicyClauses(policy[4]);
+    if (policy[1].toLowerCase() === 'alter') {
+      const previous = table?.policies.find((item) => item.name === name);
+      if (!previous) return;
+      const rename = /^\s+rename\s+to\s+("[^"]+"|\S+)\s*$/i.exec(policy[4]);
+      if (rename) {
+        previous.name = unquote(rename[1]);
+      } else {
+        if (/^\s+to\s+/i.test(policy[4])) previous.roles = clauses.roles;
+        if (clauses.using !== undefined) previous.using = clauses.using;
+        if (clauses.check !== undefined) previous.check = clauses.check;
+        previous.unread ||= clauses.unread;
+        Object.assign(previous, { path: file.path, line: stmt.line });
+      }
+      return;
+    }
+    const record: SqlPolicy = { ...clauses, name, path: file.path, line: stmt.line };
     if (table) table.policies.push(record);
     else orphanPolicies.push(record);
     return;
   }
 
+  const dropPolicy = DROP_POLICY.exec(stmt.text);
+  if (dropPolicy) {
+    const table = tables.get(key(dropPolicy[2]));
+    if (table) table.policies = table.policies.filter((item) => item.name !== unquote(dropPolicy[1]));
+    return;
+  }
+
+  const privilege = TABLE_PRIVILEGE.exec(stmt.text);
+  if (supabase && privilege && /\b(?:anon|authenticated|public)\b/i.test(privilege[4])) {
+    const revoke = privilege[1].toLowerCase() === 'revoke';
+    const schemas = /^all\s+tables\s+in\s+schema\s+(.+)$/i.exec(privilege[3]);
+    const names = new Set(splitTopLevel(schemas?.[1] ?? privilege[3]).map((name) => key(name.trim())));
+    const roles = new Set(privilege[4].split(',').map((name) => unquote(name.trim().split(/\s+/)[0])));
+    for (const table of tables.values()) {
+      if (!names.has(schemas ? table.name.split('.').slice(0, -1).join('.') || 'public' : table.name)) continue;
+      for (const operation of ['select', 'insert', 'update', 'delete'] as const) {
+        if (!new RegExp(`\\b(?:all|${operation})\\b`, 'i').test(privilege[2])) continue;
+        const granted = table.grants.get(operation) ?? {};
+        if (revoke) table.revoked.set(operation, site);
+        for (const role of ['anon', 'authenticated'] as const) {
+          if (!roles.has('public') && !roles.has(role)) continue;
+          if (revoke) delete granted[role];
+          // A column-by-column grant does not establish the whole operation.
+          else if (!privilege[2].includes('(')) granted[role] = site;
+        }
+        if (granted.anon && granted.authenticated) table.revoked.delete(operation);
+        table.grants.set(operation, granted);
+      }
+    }
+    return;
+  }
+
   const drop = DROP_TABLE.exec(stmt.text);
   if (drop) {
-    tables.delete(tableKey(drop[1]));
+    tables.delete(key(drop[1]));
     return;
   }
 
   const comment = COMMENT_ON.exec(stmt.text);
   if (comment) {
-    const table = tables.get(tableKey(comment[1]));
+    const table = tables.get(key(comment[1]));
     if (table) table.doc = comment[2].replace(/''/g, "'");
   }
 }
@@ -259,14 +383,16 @@ function readStatement(
  * that change shape or protection are read; the rest (SET, OWNER, VALIDATE…) are
  * someone else's business.
  */
-function readAlterations(clauses: string, table: SqlTable): void {
+function readAlterations(clauses: string, table: SqlTable, site: CodeSite): void {
   for (const raw of splitTopLevel(clauses)) {
     const clause = raw.trim();
 
     if (/^enable\s+row\s+level\s+security/i.test(clause)) {
       table.rlsEnabled = true;
+      table.rlsSite = site;
     } else if (/^disable\s+row\s+level\s+security/i.test(clause)) {
       table.rlsEnabled = false;
+      table.rlsSite = site;
     } else if (/^add\s+(?:column\s+)?(?:if\s+not\s+exists\s+)?/i.test(clause) && !/^add\s+constraint/i.test(clause)) {
       const def = clause.replace(/^add\s+(?:column\s+)?(?:if\s+not\s+exists\s+)?/i, '');
       if (!table.fields.some((f) => f.name === columnName(def))) readTableEntry(def, table);
@@ -309,7 +435,7 @@ function readTableEntry(entry: string, table: SqlTable): void {
     const cols = fk[1].split(',').map((c) => unquote(c.trim()));
     if (cols.length === 1) {
       const field = table.fields.find((f) => f.name === cols[0]);
-      if (field) field.relationTo = tableKey(fk[2]);
+      if (field) field.relationTo = (table.supabase ? supabaseTableKey : tableKey)(fk[2]);
     }
     return;
   }
@@ -328,7 +454,11 @@ function readTableEntry(entry: string, table: SqlTable): void {
   if (/^(check|exclude|like)\b/i.test(entry)) return;
 
   const field = readColumn(entry);
-  if (field) table.fields.push(field);
+  if (field) {
+    const ref = /\breferences\s+([^\s(,]+)/i.exec(entry);
+    if (table.supabase && ref) field.relationTo = supabaseTableKey(ref[1]);
+    table.fields.push(field);
+  }
 }
 
 /**
@@ -433,8 +563,14 @@ function tableKey(raw: string): string {
   return unquote(parts[parts.length - 1]);
 }
 
+function supabaseTableKey(raw: string): string {
+  const parts = raw.match(/"(?:[^"]|"")*"|[^.]+/g)?.map(unquote) ?? [];
+  if (parts[0] === 'public' && parts.length > 1) parts.shift();
+  return parts.join('.');
+}
+
 function unquote(raw: string): string {
-  if (raw.startsWith('"') && raw.endsWith('"') && raw.length > 1) return raw.slice(1, -1);
+  if (raw.startsWith('"') && raw.endsWith('"') && raw.length > 1) return raw.slice(1, -1).replace(/""/g, '"');
   // Unquoted identifiers fold to lower case in Postgres, and the queries the
   // analyzer sees (`.from('page_views')`) use the folded form.
   return raw.toLowerCase();

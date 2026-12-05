@@ -19,6 +19,7 @@
  * same facts as data, keyed the way `.app-atlas/atlas.json` keys them, so an agent that
  * reads both never has to learn two vocabularies.
  */
+import { TABLE_OPERATIONS, tableRuleLine, writableEntitlementLine } from '../model/tables.js';
 import type { AtlasGraph } from '../model/graph.js';
 import { traceError } from '../model/errortrace.js';
 import type { PlacedFrame, UnplacedReason } from '../model/errortrace.js';
@@ -1016,6 +1017,14 @@ function dataStores(graph: AtlasGraph, app: AtlasApp, apps: AtlasApp[]): ToolRes
     );
     for (const table of insights.tables.list) {
       lines.push(`  ${table.name}  ·  ${rlsPhrase(table.rls, table.declared)}${table.path ? `  ·  ${table.path}${table.line ? `:${table.line}` : ''}` : ''}`);
+      if (table.tableRules) {
+        for (const operation of TABLE_OPERATIONS) {
+          lines.push(`    ${tableRuleLine(table.name, operation, table.tableRules[operation])}`);
+        }
+        for (const finding of table.writableEntitlements ?? []) {
+          lines.push(`    ${writableEntitlementLine(table.name, finding)}`);
+        }
+      }
     }
     if (insights.tables.unknown > 0) {
       lines.push('');

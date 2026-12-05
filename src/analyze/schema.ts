@@ -15,6 +15,7 @@ import type { AtlasEdge, AtlasNode, FieldInfo } from '../model/types.js';
 import { makeEdgeId, makeFileId, makeTypeId } from '../model/types.js';
 import { hashParts } from '../util/hash.js';
 import type { PrismaSignal, SchemaModel, SqlSchemaSignal } from './signals.js';
+import { deriveTableRules } from './table-policies.js';
 import type { SqlTable } from './sql.js';
 
 export interface SchemaResult {
@@ -240,6 +241,10 @@ function sqlTableNode(id: string, table: SqlTable): AtlasNode {
     isUnique: field.isUnique || undefined,
   }));
   const shape = table.fields.map((field) => `${field.name}:${field.type}`).join(',');
+  const tableRules = table.supabase ? deriveTableRules(table) : undefined;
+  const writableEntitlements = tableRules?.update.kind === 'owner-only' && tableRules.select.kind === 'owner-only'
+    ? table.entitlementChecks.map((check) => ({ ...check, receipt: [...tableRules.update.receipt, ...check.receipt] }))
+    : [];
   const rlsShape = `${table.rlsEnabled}:${table.policies.map((p) => p.name).join(',')}`;
 
   return {
@@ -257,7 +262,7 @@ function sqlTableNode(id: string, table: SqlTable): AtlasNode {
     summarySource: table.doc ? 'docs' : null,
     docHash: table.doc ? hashParts(table.doc) : null,
     bodyHash: hashParts(shape),
-    hash: hashParts(table.name, shape, rlsShape),
+    hash: hashParts(table.name, shape, rlsShape, JSON.stringify(tableRules ?? null)),
     provenance: table.doc ? 'docs' : 'static',
     meta: {
       typeKind: 'table',
@@ -265,7 +270,9 @@ function sqlTableNode(id: string, table: SqlTable): AtlasNode {
       isExported: true,
       extends: [],
       provider: 'postgresql',
-      rls: { enabled: table.rlsEnabled, policies: table.policies },
+      rls: { enabled: table.rlsEnabled, policies: table.policies.map(({ name, command, path, line }) => ({ name, command, path, line })) },
+      ...(tableRules ? { tableRules } : {}),
+      ...(writableEntitlements.length ? { writableEntitlements } : {}),
     },
   };
 }

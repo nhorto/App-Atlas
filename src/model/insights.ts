@@ -11,6 +11,7 @@
  * approximated middleware matcher, a guard found in the file but not in the handler —
  * the answer is `likely`, and the UI says so rather than rounding up to "safe".
  */
+import type { TableRules, WritableEntitlement } from './tables.js';
 import type {
   AtlasNode,
   CodeSite,
@@ -105,6 +106,8 @@ export interface TableProtectionInsight {
   } | null;
   path: string | null;
   line: number | null;
+  tableRules?: TableRules;
+  writableEntitlements?: WritableEntitlement[];
 }
 
 export interface InsightsView {
@@ -237,6 +240,8 @@ function buildTableProtection(graph: AtlasGraph): InsightsView['tables'] {
       name: node.name,
       declared: meta.observed !== true,
       rls,
+      ...(meta.tableRules ? { tableRules: meta.tableRules } : {}),
+      ...(meta.writableEntitlements ? { writableEntitlements: meta.writableEntitlements } : {}),
       path: node.path,
       line: node.startLine,
     });
