@@ -27,7 +27,7 @@
     { "kind": "websocket", "what": "Socket.io on the same HTTP server; io.use verifies the JWT from handshake.auth.token and the user before joining rooms (src/realtime.js:10). Chefs/admins join 'kitchen', waiters only their own room. Checked." }
   ],
   "stores": [
-    { "kind": "sqlite", "name": "better-sqlite3 file (DB_PATH, default ./data.db): users, menu_items, orders, order_items", "where": "src/db.js:5" }
+    { "kind": "sqlite", "name": "better-sqlite3 file (DB_PATH, default ./data.db): users, menu_items, orders, order_items", "aliases": ["SQLite"], "where": "src/db.js:5" }
   ],
   "services": [],
   "env": ["PORT", "JWT_SECRET", "DB_PATH", "CORS_ORIGIN"],

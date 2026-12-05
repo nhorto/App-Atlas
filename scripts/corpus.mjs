@@ -104,6 +104,8 @@ function matchDoors(labels, observed) {
 const storeKinds = new Map([
   ['cloudflared1', 'd1'], ['cloudflarekv', 'kv'], ['cloudflarer2', 'r2'],
   ['postgresql', 'postgres'], ['postgres', 'postgres'], ['supabasedb', 'supabase'],
+  ['postgresjs', 'postgres'], ['neon', 'postgres'],
+  ['mongoose', 'mongodb'], ['mongodbdriver', 'mongodb'], ['bettersqlite3', 'sqlite'],
 ]);
 const nameKey = (name) => name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 const kindKey = (kind) => storeKinds.get(nameKey(kind)) ?? nameKey(kind);
@@ -322,14 +324,39 @@ function scoreRepo(repo, sheet, cache, cli) {
       });
     }
     const out = path.join(runDir, 'atlas.json');
-    run(process.execPath, [cli, 'analyze', dir, '--no-ai', '--json', out, ...(repo.scope ? ['--scope', repo.scope] : [])]);
-    if (existsSync(path.join(dir, '.app-atlas', 'scopes.json'))) {
-      throw new Error('Analyze one workspace package at a time. Set a unique scope in the manifest.');
-    }
-    return withRates(scoreAtlas(sheet, readJson(out)));
+    const output = run(process.execPath, [cli, 'analyze', dir, '--no-ai', '--json', out, ...(repo.scope ? ['--scope', repo.scope] : [])]);
+    const scopeFile = path.join(dir, '.app-atlas', 'scopes.json');
+    if (!existsSync(scopeFile)) return withRates(scoreAtlas(sheet, readJson(out)));
+    if (repo.scope) throw new Error('The scope matches multiple packages. Use a unique scope ID.');
+    if (/^\s*! /m.test(output)) throw new Error('App Atlas reported a workspace package analysis failure.');
+    return withRates(scoreAtlas(sheet, readWorkspaceAtlas(dir, readJson(scopeFile).scopes)));
   } finally {
     rmSync(runDir, { recursive: true, force: true, maxRetries: 3 });
   }
+}
+
+function readWorkspaceAtlas(dir, scopes) {
+  const combined = { nodes: [], edges: [] };
+  for (const scope of scopes) {
+    const scopeDir = path.resolve(dir, scope.dir);
+    const relative = path.relative(dir, scopeDir);
+    if (path.isAbsolute(relative) || relative.split(path.sep)[0] === '..') {
+      throw new Error(`Workspace package is outside the checkout: ${scope.id}`);
+    }
+    const atlas = readJson(path.join(scopeDir, '.app-atlas', 'atlas.json'));
+    const id = (nodeId) => `${scope.dir}:${nodeId}`;
+    const rebase = (file) => file ? path.posix.join(scope.dir, file) : file;
+    combined.meta ??= atlas.meta;
+    for (const node of atlas.nodes) {
+      const meta = { ...node.meta };
+      if (meta.sites) meta.sites = meta.sites.map((site) => ({ ...site, path: rebase(site.path) }));
+      combined.nodes.push({ ...node, id: id(node.id), path: rebase(node.path), meta });
+    }
+    for (const edge of atlas.edges) {
+      combined.edges.push({ ...edge, fromId: id(edge.fromId), toId: id(edge.toId) });
+    }
+  }
+  return combined;
 }
 
 function entries(dir, privateCorpus) {

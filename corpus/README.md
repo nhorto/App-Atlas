@@ -30,8 +30,8 @@ copy outside the repo and leaves Git metadata, dependency folders and previous
 Atlas output behind. The scorecard includes private labels and paths when
 requested. Treat that output as private.
 
-To add a repo, pin the full commit SHA in `manifest.json`, choose one package
-scope for a monorepo, and write `answers/<id>.json` using the
+To add a repo, pin the full commit SHA in `manifest.json`, set a package scope
+for a monorepo sheet that covers one package, and write `answers/<id>.json` using the
 [answer-sheet schema](SCHEMA.md). Follow each handler and its middleware before
 grading it. Record mode-dependent behavior in the sheet. Use
 `complete: false` for a larger sample or when a deployment-dependent door has

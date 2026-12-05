@@ -17,7 +17,9 @@ One file per repo: `corpus/answers/<id>.json`. A human (or an agent reading the 
 
 - `source`: `github` (cloned at `sha` into a cache folder outside the repo) or `local` (private corpus only: `path` instead of `url`).
 - `stack`: `workers-hono` | `vite-supabase` | `nextjs` | `node-api` | `other`.
-- `scope`: the `--scope` name to analyze in a monorepo, or null.
+- `scope`: the `--scope` name to analyze in a monorepo, or null. For an
+  unscoped workspace, the runner scores the per-package exports together.
+  Files outside those packages remain subject to CLI coverage.
 
 ## answers/<id>.json
 
@@ -60,6 +62,9 @@ For App Router pages, use method `PAGE`. For Next.js server actions, use method
 `ACTION` and `path/to/file.ts#function` in `route`, relative to the analyzed scope.
 Evidence locations in the answer sheet are relative to the repo. Represent
 framework auth mounts by their registered method and catch-all path.
+For Supabase Edge Functions, use `ANY /functions/v1/<name>`. The optional
+`verifyJwt` field records the deployment setting, with its interpretation in
+`why`.
 
 ### Table `truth` values (Supabase and other row-level rules)
 
