@@ -668,14 +668,16 @@ export interface GateFacts {
   unreadRoutes: number;
   /** The first of those, for the sentence. */
   firstUnreadRoute?: CodeSite | null;
+  /** Unread registrations grouped by framework, so other routers cannot hide them. */
+  unreadByFramework?: ReadonlyMap<string, { count: number; first: CodeSite }>;
 }
 
 /**
- * The verdict gate: whether App Atlas read enough of how this app registers routes to
- * give a safety headline. Closed when the routes it found are implausibly few for the
- * code (a Fastify app whose route constants weren't read: dozens of files, 2 routes), when
- * as many registrations went unread as were read, or when the only frameworks are ones
- * whose routes it does not read. Closed means: no headline, and no door is red.
+ * Whether App Atlas read enough of how this app registers routes to give a safety
+ * headline. Compares unresolved registrations to known addresses in the same router
+ * family. With no address evidence, the sparse-router check also catches large
+ * projects whose registration style prevented the detector from even seeing the calls.
+ * Closed means the app gets no count headline, and no door is red.
  *
  * Runs once per analysis, before the verdicts. It exists because a count of "0 open"
  * from an app whose routes were mostly missed would describe only what was missed — a
@@ -684,6 +686,7 @@ export interface GateFacts {
 export function accessGateFor(nodes: AtlasNode[], facts: GateFacts): AccessGate {
   const routes = new Map<string, number>();
   let read = 0;
+  let fileRoutes = 0;
   let codeFiles = 0;
   for (const node of nodes) {
     if (node.kind === 'file' && node.zone !== 'test' && node.zone !== 'config' && /^(typescript|javascript)$/.test(node.language ?? '')) {
@@ -691,24 +694,34 @@ export function accessGateFor(nodes: AtlasNode[], facts: GateFacts): AccessGate 
     }
     if (node.kind !== 'endpoint') continue;
     const meta = node.meta as unknown as EndpointMeta;
-    if (meta.endpointKind !== 'http-route' || meta.declaredInTest) continue;
+    if (meta.endpointKind !== 'http-route' || meta.declaredInTest || !meta.route?.startsWith('/')) continue;
     read++;
+    if (['Next.js', 'Next.js App Router', 'SvelteKit', 'Remix'].includes(meta.framework)) fileRoutes++;
+    // Pages and metadata are public addresses, but do not show that call-based
+    // route registration was understood.
+    if (meta.method === 'PAGE' || meta.nextMetadata) continue;
     routes.set(meta.framework, (routes.get(meta.framework) ?? 0) + 1);
   }
 
-  if (facts.unreadRoutes > 0 && facts.unreadRoutes >= read) {
-    const at = facts.firstUnreadRoute ? ` (the first is at ${where(facts.firstUnreadRoute)})` : '';
+  const mostlyUnread = [...facts.unreadByFramework ?? []]
+    .find(([framework, group]) => group.count >= (routes.get(framework) ?? 0))?.[1];
+  const globalUnread = !facts.unreadByFramework && facts.unreadRoutes > 0 && facts.unreadRoutes >= read
+    ? { count: facts.unreadRoutes, first: facts.firstUnreadRoute } : null;
+  const unread = mostlyUnread ?? globalUnread;
+  if (unread) {
+    const at = unread.first ? ` (the first is at ${where(unread.first)})` : '';
     return {
       readable: false,
       reason:
-        `I can't read how this app registers routes yet: ${facts.unreadRoutes} ` +
-        `${facts.unreadRoutes === 1 ? 'registration uses an address' : 'registrations use addresses'} App Atlas couldn't follow${at}`,
+        `I can't read how this app registers routes yet: ${unread.count} ` +
+        `${unread.count === 1 ? 'registration uses an address' : 'registrations use addresses'} App Atlas couldn't follow${at}`,
     };
   }
   for (const framework of CALL_ROUTED) {
     if (!facts.frameworks.includes(framework)) continue;
     const count = routes.get(framework) ?? 0;
-    if (count <= 2 && codeFiles >= 25) {
+    if (fileRoutes === 0 && ((count === 0 && codeFiles >= 25) ||
+        (count > 0 && count <= 2 && codeFiles >= 40))) {
       return {
         readable: false,
         reason:

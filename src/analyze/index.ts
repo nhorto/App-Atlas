@@ -14,6 +14,7 @@ import type {
   AtlasEdge,
   AtlasNode,
   AtlasStats,
+  CodeSite,
   EndpointMeta,
   SignInCall,
   Zone,
@@ -578,10 +579,17 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
   );
   const secrets = readSecretFindings(project);
   markLegacySupabaseJwt(nodes, secrets.legacyPublicJwt);
+  const unreadByFramework = new Map<string, { count: number; first: CodeSite }>();
+  for (const { framework, path, line } of unreadRouteFindings) {
+    const group = unreadByFramework.get(framework);
+    if (group) group.count++;
+    else unreadByFramework.set(framework, { count: 1, first: { path, line, nodeId: null } });
+  }
   const accessGate = accessGateFor(nodes, {
     frameworks: project.frameworks,
     unreadFrameworks: frameworksWithoutRouteReader(project.frameworks),
     unreadRoutes: unreadRouteFindings.length,
+    unreadByFramework,
     firstUnreadRoute: unreadRouteFindings[0]
       ? { path: unreadRouteFindings[0].path, line: unreadRouteFindings[0].line, nodeId: null }
       : null,
