@@ -22,6 +22,7 @@ import type {
 } from '../types';
 import { describedScope, zoneLabel } from './AtlasNodeCard';
 import { Summary, TrustLabel } from './Trust';
+import { accessSentence } from '../openDoors';
 
 /** Which screen the panel is sitting beside — the instructions differ per screen. */
 export type PanelView = 'boundaries' | 'overview' | 'map' | 'trace' | 'types' | 'insights';
@@ -707,6 +708,10 @@ function factRows(node: AtlasNode): [string, string][] {
         // "nothing found" here would report two dozen holes the same page denies, and
         // a reader who clicks one card should not be told the opposite of the count.
         rows.push(['Auth', 'not graded — opened from inside the app']);
+        rows.push(['Writes data', meta.writes ? 'yes' : 'no']);
+      } else if (meta.endpointKind !== 'env' && meta.access) {
+        // The one verdict, worded as everywhere else — never "nothing found".
+        rows.push(['Who can use it', accessSentence(meta.access)]);
         rows.push(['Writes data', meta.writes ? 'yes' : 'no']);
       } else if (meta.endpointKind !== 'env') {
         rows.push([

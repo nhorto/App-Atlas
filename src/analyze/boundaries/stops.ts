@@ -102,7 +102,15 @@ const SIGN_IN_PATH = /(log-?in|sign-?in|signin|\/auth\b|sso|\/account\/login)/i;
  * 404 is usually a missing record. A 401 needs no such help — it means "who are you?".
  */
 const IDENTITY_WORDS =
-  /\b(session|sessions|user|users|auth|authed|authenticated|token|bearer|viewer|principal|account|identity|claims|jwt|me|role|roles|admin|permission|permissions|signed|signedIn|login|cookie|apiKey|api_key|secret|owner|member|tenant|access|person|caller|isAdmin|can\w*|is_\w+)\b/;
+  /\b(session|sessions|user|users|auth|authed|authenticated|authorization|authorized|authorised|token|tokens|bearer|viewer|principal|account|identity|claims|jwt|me|role|roles|admin|permission|permissions|signed|signedIn|login|cookie|apiKey|api_key|secret|owner|member|tenant|access|person|caller|isAdmin|can\w*|is_\w+)\b/;
+
+/**
+ * Whether code text is about who is calling. Read word by word with camelCase split, so
+ * `requireOwner(id)` and `isAdmin` count as well as `user` and `session`.
+ */
+function aboutIdentity(text: string): boolean {
+  return IDENTITY_WORDS.test(text) || IDENTITY_WORDS.test(text.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase());
+}
 
 const ownStops = new WeakMap<Node, Stop | null>();
 const alwaysStops = new WeakMap<Node, Stop | null>();
@@ -286,7 +294,7 @@ export function shapeOf(cond: Node): 'absent' | 'present' | 'other' {
     if (literal(left) || literal(right)) {
       // `role !== 'admin'` is about who is calling; `method !== 'GET'` is not.
       const subject = literal(left) ? right : left;
-      if (!IDENTITY_WORDS.test(subject.getText())) return 'other';
+      if (!aboutIdentity(subject.getText())) return 'other';
       return equal ? 'present' : 'absent';
     }
     // `token !== expected` — a mismatch, which is what an absent token is too.
@@ -357,7 +365,7 @@ function reachedByStranger(node: Node, fn: Node, kind: string): boolean {
     // Not about identity by themselves: the condition (or, for a 403, the refusal's
     // own words) has to say it is about who is calling.
     const words = conditions.map((c) => c.getText()).join(' ') + (kind === 'answers 403' ? ` ${node.getText()}` : '');
-    if (!IDENTITY_WORDS.test(words)) return false;
+    if (!aboutIdentity(words)) return false;
     if (kind === 'answers not found' && conditions.length === 0) return false;
   }
   return true;

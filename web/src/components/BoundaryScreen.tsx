@@ -16,7 +16,7 @@
  */
 import { Fragment, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import type { Archetype, ArchetypeVerdict, BoundaryCard, BoundaryView, SummarySource } from '../types';
+import type { AccessCounts, Archetype, ArchetypeVerdict, BoundaryCard, BoundaryView, SummarySource } from '../types';
 import { TrustLabel } from './Trust';
 
 interface Props {
@@ -171,7 +171,7 @@ export function BoundaryScreen({
                   <span className="bcard-detail">{card.detail}</span>
                 </span>
                 {card.openCount ? (
-                  <span className="bcard-warn" title={`${card.openCount} with no auth check found`}>
+                  <span className="bcard-warn" title={`${card.openCount} open to anyone`}>
                     {card.openCount} open
                   </span>
                 ) : null}
@@ -345,7 +345,13 @@ function Headline({ view, onOpenInsights }: { view: BoundaryView; onOpenInsights
           </span>
         ))}
       </h1>
-      {summary.openRoutes > 0 ? (
+      {summary.access ? (
+        // The verdict counts, the same four numbers the CLI and ATLAS.md print — or, when
+        // App Atlas can't read how this app registers routes, that sentence and no count.
+        <button className={`pill${summary.access.open > 0 || summary.accessGate?.readable === false ? ' pill-warn' : ''}`} onClick={onOpenInsights}>
+          {summary.accessGate?.readable === false ? `${summary.accessGate.reason ?? "Can't read how this app registers routes yet"} →` : `${accessCountLine(summary.access)} →`}
+        </button>
+      ) : summary.openRoutes > 0 ? (
         <button className="pill pill-warn" onClick={onOpenInsights}>
           {summary.openRoutes} {summary.openRoutes === 1 ? 'route has' : 'routes have'} no auth check →
         </button>
@@ -356,6 +362,12 @@ function Headline({ view, onOpenInsights }: { view: BoundaryView; onOpenInsights
       )}
     </div>
   );
+}
+
+/** "25 doors: 20 checked · 4 open on purpose · 1 couldn't tell · 0 open" — the shared count. */
+export function accessCountLine(access: AccessCounts): string {
+  const total = access.checked + access.intendedOpen + access.unknown + access.open;
+  return `${total} ${total === 1 ? 'door' : 'doors'}: ${access.checked} checked · ${access.intendedOpen} open on purpose · ${access.unknown} couldn't tell · ${access.open} open`;
 }
 
 function inboundPhrase(archetype: Archetype | undefined, count: number): string {
@@ -539,7 +551,7 @@ function touches(layout: Layout, cardId: string, active: string): boolean {
  */
 function cardLabel(card: BoundaryCard): string {
   const parts = [card.name, card.detail];
-  if (card.openCount) parts.push(`${card.openCount} with no auth check found`);
+  if (card.openCount) parts.push(`${card.openCount} open to anyone`);
   // The detail line already says how many; repeating it reads as two different counts.
   if (!card.nodeId && card.members) parts.push('opens the list');
   return parts.join('. ');

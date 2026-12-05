@@ -112,19 +112,22 @@ test('the doors are still on the map — set aside, never hidden', () => {
 
 test('the headline counts what was judged and states what was not', () => {
   const line = authHeadline(atlas.meta.stats);
-  // Two of the three readable doors are open, and the fourth is not in the denominator.
-  assert.match(line.headline, /2 of 3 routes have no auth check/);
-  assert.ok(
-    line.caveats.some((c) => /1 more is declared in a routing table/.test(c)),
-    'the set-aside route must be stated, not silently dropped',
-  );
+  // With access verdicts (WP2) the routing-table door is not set aside: it is one of the
+  // three "couldn't tell", carrying its own reason, which is how it is stated rather than
+  // dropped. Python routes are never red — App Atlas doesn't read them closely enough.
+  assert.match(line.headline, /^4 doors: 1 checked · 0 open on purpose · 3 couldn't tell · 0 open$/);
+  const external = named('/signin/');
+  assert.equal(external.meta.access.verdict, 'unknown');
+  assert.match(external.meta.access.reason, /routing table|followed/);
 });
 
 test('a mix of assessed and unassessed routes keeps them in separate numbers', () => {
   // The denominator is what was actually judged. An unassessed door is neither
   // evidence of safety nor evidence of danger, so it belongs in neither total.
+  // The older reading of an atlas written before access verdicts existed.
   const line = authHeadline({
     ...atlas.meta.stats,
+    access: undefined,
     routes: 10,
     unprotectedRoutes: 2,
     unlinkedRoutes: 4,

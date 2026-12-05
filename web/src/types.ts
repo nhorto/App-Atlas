@@ -92,11 +92,14 @@ export interface DoorAccess {
   receipt: CodeSite[];
   source: 'code' | 'convention' | 'intent-file';
   check?: string;
+  matched?: boolean;
 }
 
 /** How many doors got each access verdict. */
 export interface AccessCounts {
   checked: number;
+  matched?: number;
+  identityOnly?: number;
   intendedOpen: number;
   unknown: number;
   open: number;
@@ -351,6 +354,8 @@ export interface AtlasChanges {
   doors: {
     newTotal: number;
     newOpen: DoorChange[];
+  /** New doors App Atlas couldn't tell about — named, never called open. */
+  newUnclear?: DoorChange[];
     lostCheck: DoorChange[];
     removed: DoorChange[];
   };
@@ -550,6 +555,8 @@ export interface DoorSummary {
   framework: string;
   writes: boolean;
   guards: GuardInfo[];
+  /** The door's one access verdict, when the atlas has one. */
+  access?: DoorAccess;
   /** False when no file in this repo was found on the other side of the door. */
   answered: boolean;
   path: string | null;
@@ -792,7 +799,12 @@ export interface BoundaryView {
   flows: BoundaryFlow[];
   summary: {
     endpoints: number;
+    /** Red doors (with verdicts) — "couldn't tell" is never counted here. */
     openRoutes: number;
+    /** The four verdict counts, when the atlas has them. */
+    access?: AccessCounts;
+    /** Whether a safety headline can be given at all. */
+    accessGate?: AccessGate;
     externalServices: number;
     stores: number;
     envVars: number;
@@ -814,6 +826,8 @@ export interface RouteInsight {
   protection: Protection;
   /** When nothing checks this door, what explains it. `null` when something does. */
   open: OpenVerdict | null;
+  /** The one access verdict every screen shows. Absent on atlases written before it. */
+  access?: DoorAccess | null;
   guards: GuardInfo[];
   sites: CodeSite[];
 }
@@ -887,6 +901,10 @@ export interface InsightsView {
     unreadableCount: number;
     unread: { path: string; because: string }[];
     routes: RouteInsight[];
+    /** The four verdict counts, when the atlas has them. */
+    access?: AccessCounts;
+    /** Whether a safety headline can be given; its reason when not. */
+    accessGate?: AccessGate;
   };
   services: ServiceInsight[];
   stores: StoreInsight[];

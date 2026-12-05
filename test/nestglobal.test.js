@@ -67,6 +67,13 @@ test('matched rather than proven: likely, never certain', () => {
 test('the headline says checked-with-a-hedge, not unprotected', () => {
   const stats = atlas.meta.stats;
   assert.equal(stats.unprotectedRoutes, 0);
-  // "all matched, none proven" — the all-likely phrasing, which is this fixture's truth.
-  assert.match(authHeadline(stats).headline, /has an auth check — all matched, none proven/);
+  // All three are checked, and the hedge that keeps a clean sweep from reading greener
+  // than its evidence (#116) is now a caveat under the count: every check was matched by
+  // the framework's pattern rather than read.
+  const line = authHeadline(stats);
+  assert.match(line.headline, /^3 doors: 3 checked · 0 open on purpose · 0 couldn't tell · 0 open$/);
+  assert.ok(
+    line.caveats.some((c) => /every check was matched by a pattern rather than read/.test(c)),
+    JSON.stringify(line.caveats),
+  );
 });

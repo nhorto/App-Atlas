@@ -167,7 +167,10 @@ test('the unreadable file is named on the security screen, not only in a warning
 test('the headline never reads greener than what the analyzer actually saw', () => {
   const line = authHeadline(blind.meta.stats);
   assert.equal(line.tone, 'warn');
-  assert.match(line.headline, /1 of 3 routes have no auth check/);
+  // With access verdicts (WP2): the door behind the unreadable file and the bare one are
+  // "couldn't tell", never checked — and nothing is red, because nothing was followed to
+  // the end. The tone and the caveat below are what keep it from reading green.
+  assert.match(line.headline, /^3 doors: 0 checked · 1 open on purpose · 2 couldn't tell · 0 open$/);
   assert.ok(
     line.caveats.some((c) => /could not read/.test(c)),
     'the file it could not read has to be said out loud',

@@ -17,6 +17,9 @@ import type {
   EndpointKind,
   EndpointMeta,
   EnvVarInfo,
+  AccessCounts,
+  AccessGate,
+  DoorAccess,
   GuardInfo,
   ServiceMeta,
   StoreMeta,
@@ -45,6 +48,12 @@ export interface RouteInsight {
    * when nothing explains it. See `exposure.ts`.
    */
   open: OpenVerdict | null;
+  /**
+   * The door's one access verdict (checked / open on purpose / couldn't tell / open),
+   * as the analyzer wrote it. Every screen shows this rather than working one out from
+   * `guards` or `open`. `null` on atlases written before verdicts existed.
+   */
+  access: DoorAccess | null;
   guards: GuardInfo[];
   sites: CodeSite[];
 }
@@ -116,6 +125,10 @@ export interface InsightsView {
     unread: { path: string; because: string }[];
     /** Open doors that write data, first. */
     routes: RouteInsight[];
+    /** The four verdict counts, as every surface quotes them. Absent on older atlases. */
+    access?: AccessCounts;
+    /** Whether a safety headline can be given; its reason when not. */
+    accessGate?: AccessGate;
   };
   services: ServiceInsight[];
   stores: StoreInsight[];
@@ -164,6 +177,7 @@ export function buildInsights(graph: AtlasGraph): InsightsView {
       writes: meta.writes,
       protection: protectionOf(meta.guards),
       open: openDoors.get(node.id) ?? null,
+      access: meta.access ?? null,
       guards: meta.guards,
       sites: meta.sites,
     });
@@ -191,6 +205,8 @@ export function buildInsights(graph: AtlasGraph): InsightsView {
       unreadableCount: openOfKind('unreadable') + openOfKind('unlinked') + openOfKind('in-test'),
       unread: unreadableFiles(nodes),
       routes,
+      ...(graph.meta.stats.access ? { access: graph.meta.stats.access } : {}),
+      ...(graph.meta.stats.accessGate ? { accessGate: graph.meta.stats.accessGate } : {}),
     },
     services: buildServices(graph),
     stores: buildStores(graph),
@@ -254,6 +270,20 @@ function protectionOf(guards: GuardInfo[]): Protection {
  */
 function byUrgency(a: RouteInsight, b: RouteInsight): number {
   const rank = (route: RouteInsight): number => {
+    // With verdicts: the red doors first (writers before readers), then the ones App
+    // Atlas could not tell about, then the ones open on purpose, then the checked ones.
+    if (route.access) {
+      switch (route.access.verdict) {
+        case 'open':
+          return route.writes ? 0 : 1;
+        case 'unknown':
+          return 2;
+        case 'intended-open':
+          return 4;
+        default:
+          return 5;
+      }
+    }
     switch (route.open?.kind) {
       case 'worth-a-look':
         return route.writes ? 0 : 1;

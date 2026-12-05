@@ -16,6 +16,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { fetchDoors, fetchFlow } from '../api';
 import type { DoorList, DoorSummary, FlowExit, FlowStop, FlowView } from '../types';
 import { ErrorPaste } from './ErrorPaste';
+import { accessSentence } from '../openDoors';
 
 interface Props {
   /** Open something on the map, which is where "show me this properly" leads. */
@@ -145,7 +146,13 @@ export function TraceScreen({ onReveal, onSelect, selectedId, aiEnabled }: Props
                       </span>
                       <span className="trace-door-marks">
                         {door.writes ? <span className="trace-mark is-writes">writes</span> : null}
-                        {door.guards.length === 0 && door.answered ? (
+                        {door.access ? (
+                          door.access.verdict === 'open' ? (
+                            <span className="trace-mark is-open" title={door.access.reason}>open</span>
+                          ) : door.access.verdict === 'unknown' ? (
+                            <span className="trace-mark" title={door.access.reason}>couldn't tell</span>
+                          ) : null
+                        ) : door.guards.length === 0 && door.answered ? (
                           <span className="trace-mark is-open">no check</span>
                         ) : null}
                         {!door.answered ? <span className="trace-mark is-unanswered">not followed</span> : null}
@@ -210,7 +217,15 @@ function Flow({
           {flow.door.path ? ` · ${flow.door.path}` : ''}
         </p>
         <div className="trace-badges">
-          {flow.door.guards.length > 0 ? (
+          {flow.door.access ? (
+            // The verdict, worded as on every other screen.
+            <span
+              className={`trace-badge${flow.door.access.verdict === 'checked' ? ' is-guarded' : flow.door.access.verdict === 'open' ? ' is-open' : ''}`}
+              title={flow.door.access.reason}
+            >
+              {accessSentence(flow.door.access)}
+            </span>
+          ) : flow.door.guards.length > 0 ? (
             <span className="trace-badge is-guarded" title={guardEvidence(flow.door)}>
               {guardLabel(flow.door)}
             </span>

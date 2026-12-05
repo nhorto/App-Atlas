@@ -23,6 +23,7 @@ import type { AtlasGraph } from '../model/graph.js';
 import { traceError } from '../model/errortrace.js';
 import type { PlacedFrame, UnplacedReason } from '../model/errortrace.js';
 import { authHeadline } from '../model/exposure.js';
+import { accessLine } from '../model/access.js';
 import { buildInsights } from '../model/insights.js';
 import type { RouteInsight } from '../model/insights.js';
 import { installedPackages } from '../model/packages.js';
@@ -91,8 +92,10 @@ export const MCP_TOOLS: ToolDefinition[] = [
   {
     name: 'unguarded_doors',
     description:
-      'Every route into this app that has no authentication check, and the ones that are unchecked for a stated ' +
-      'reason, counted separately. Answers "which of my doors is nothing guarding". Read from the source: it cannot ' +
+      'Every door a stranger can knock on, each with one verdict: checked (code on the path refuses a caller ' +
+      'without identity or a token — with the line that refuses), open on purpose (with the reason), could not tell ' +
+      '(with what was missing — never counted as unprotected), or open (only when App Atlas followed the code to a ' +
+      'real effect and nothing stops a stranger). Answers "which of my doors is nothing guarding". Read from the source: it cannot ' +
       'see deployed configuration, a live database\'s policies, or a check written in a file that would not parse — ' +
       'and it says which of those apply. "Nothing is unguarded" and "there is nothing to guard" are different answers ' +
       'and this tool never collapses them.',
@@ -103,9 +106,8 @@ export const MCP_TOOLS: ToolDefinition[] = [
         includeExplained: {
           type: 'boolean',
           description:
-            'Also list the unchecked doors that have a reason — a page the browser renders for anyone, the address ' +
-            'people sign in through, or a route behind a file that could not be read. Default false: they are always ' +
-            'counted, but listing them is what makes the number people should act on unreadable.',
+            'Also list the doors that are open on purpose and the ones that are checked. Default false: they are ' +
+            'always counted, and open and could-not-tell doors are always listed.',
         },
       },
     },
@@ -358,6 +360,8 @@ function unguardedDoors(
     });
   }
 
+  if (stats.access) return doorsByVerdict(graph, app, apps, insights, headline, includeExplained);
+
   const unguarded = insights.auth.routes.filter((route) => route.open?.kind === 'worth-a-look');
   const explained = insights.auth.routes.filter(
     (route) => route.open && route.open.kind !== 'worth-a-look',
@@ -425,6 +429,67 @@ function unguardedDoors(
     caveats: headline.caveats,
     unreadableFiles: insights.auth.unread,
   });
+}
+
+/**
+ * The doors by access verdict, for an atlas that has them — the same four answers the
+ * CLI, ATLAS.md and the browser give. Red doors are always listed, each with its
+ * stranger sentence; "couldn't tell" is listed with its reason and never called
+ * unguarded; open-on-purpose and checked doors are counted, and listed on request.
+ */
+function doorsByVerdict(
+  graph: AtlasGraph,
+  app: AtlasApp,
+  apps: AtlasApp[],
+  insights: ReturnType<typeof buildInsights>,
+  headline: NonNullable<ReturnType<typeof authHeadline>>,
+  includeExplained: boolean,
+): ToolResult {
+  const stats = graph.meta.stats;
+  const lines: string[] = [`${sentenceCase(headline.headline)}.`];
+  for (const caveat of headline.caveats) lines.push(`- ${sentenceCase(caveat)}.`);
+  const by = (verdict: string) => insights.auth.routes.filter((route) => route.access?.verdict === verdict);
+  const open = by('open');
+  const unknown = by('unknown');
+  const intended = by('intended-open');
+  const checked = by('checked');
+  const section = (title: string, routes: RouteInsight[], always: boolean) => {
+    if (routes.length === 0) return;
+    lines.push('');
+    lines.push(`${title} (${routes.length}):`);
+    if (!always && !includeExplained) {
+      lines.push('  Pass includeExplained to see them listed.');
+      return;
+    }
+    for (const route of routes) lines.push(`  ${verdictLine(route)}`);
+  };
+  section('Open — anyone can use these, and App Atlas followed the code to show it', open, true);
+  section("Couldn't tell — not proven either way; these are not counted as unprotected", unknown, true);
+  section('Open on purpose', intended, false);
+  section('Checked', checked, false);
+  return answer(lines, provenance(app, apps, graph), {
+    ...envelope(app, graph),
+    nothingToGuard: false,
+    routes: stats.routes,
+    access: stats.access,
+    accessGate: stats.accessGate ?? null,
+    // `unguarded` keeps its old key for agents that read it, and means only red doors now.
+    unguardedCount: open.length,
+    unguarded: open.map(routeFact),
+    couldntTell: unknown.map(routeFact),
+    openOnPurpose: intended.map(routeFact),
+    checked: checked.length,
+    caveats: headline.caveats,
+    unreadableFiles: insights.auth.unread,
+  });
+}
+
+/** "POST /api/orders · Checked: requirePerson, src/auth.ts:106 · src/index.ts:44" */
+function verdictLine(route: RouteInsight): string {
+  const parts = [route.route ? [route.method, route.route].filter(Boolean).join(' ') : route.name];
+  if (route.access) parts.push(accessLine(route.access));
+  parts.push(siteOf(route.sites, null));
+  return parts.filter(Boolean).join('  ·  ');
 }
 
 /** Every way in, whatever shape it takes. */
@@ -1152,6 +1217,7 @@ function routeFact(route: RouteInsight): Record<string, unknown> {
     writes: route.writes,
     protection: route.protection,
     open: route.open,
+    access: route.access,
     guards: route.guards.map(guardFact),
     sites: route.sites.map(siteFact),
     provenance: 'static',
@@ -1172,6 +1238,7 @@ function doorFact(node: AtlasNode): Record<string, unknown> {
     verified: meta.verified ?? null,
     guards: (meta.guards ?? []).map(guardFact),
     open: meta.open ?? null,
+    access: meta.access ?? null,
     sites: (meta.sites ?? []).map(siteFact),
     provenance: node.provenance,
   };
@@ -1186,6 +1253,8 @@ function guardFact(guard: GuardInfo): Record<string, unknown> {
     path: guard.path,
     line: guard.line,
     confidence: guard.confidence,
+    basis: guard.basis ?? null,
+    refusal: guard.refusal ? siteFact(guard.refusal) : null,
   };
 }
 
@@ -1260,6 +1329,7 @@ function doorName(node: AtlasNode, meta: EndpointMeta): string {
 
 /** What is checking a door, said with the confidence the analyzer actually had. */
 function guardPhrase(meta: EndpointMeta): string {
+  if (meta.access) return accessLine(meta.access);
   const guards = meta.guards ?? [];
   if (guards.length === 0) {
     return meta.open?.because ? `nothing checks it — ${meta.open.because}` : 'nothing checks it';

@@ -18,6 +18,8 @@
  * would be false.
  */
 import type {
+  AccessCounts,
+  AccessGate,
   Archetype,
   AtlasNode,
   EndpointKind,
@@ -92,7 +94,15 @@ export interface BoundaryView {
   flows: BoundaryFlow[];
   summary: {
     endpoints: number;
+    /**
+     * Doors to look at. With access verdicts this is the red ones only — "couldn't tell"
+     * is never counted here; without them (an older atlas) it is the unexplained ones.
+     */
     openRoutes: number;
+    /** The four verdict counts, quoted the same way as everywhere else. */
+    access?: AccessCounts;
+    /** Whether a safety headline can be given; when not, its reason replaces the count. */
+    accessGate?: AccessGate;
     externalServices: number;
     stores: number;
     envVars: number;
@@ -219,7 +229,9 @@ export function buildBoundaryView(graph: AtlasGraph): BoundaryView {
       // Same count `listDoors` reports, for the same reason: the env inventory is a list
       // of variables, not a path anybody travels. It keeps its own card in `inputs`.
       endpoints: endpoints.filter((node) => (node.meta as unknown as EndpointMeta).endpointKind !== 'env').length,
-      openRoutes: graph.meta.stats.unprotectedRoutes,
+      openRoutes: graph.meta.stats.access ? graph.meta.stats.access.open : graph.meta.stats.unprotectedRoutes,
+      ...(graph.meta.stats.access ? { access: graph.meta.stats.access } : {}),
+      ...(graph.meta.stats.accessGate ? { accessGate: graph.meta.stats.accessGate } : {}),
       externalServices: services.length,
       stores: stores.length,
       envVars: graph.meta.stats.envVars,
@@ -253,7 +265,8 @@ function buildInputs(
     for (const node of members) {
       const meta = node.meta as unknown as EndpointMeta;
       paths += Math.max(1, meta.sites.length);
-      if (openDoors.get(node.id)?.kind === 'worth-a-look') open++;
+      // The badge counts what the summary counts: red doors when verdicts exist.
+      if (meta.access ? meta.access.verdict === 'open' : openDoors.get(node.id)?.kind === 'worth-a-look') open++;
 
       // A door's flow lands in the zone of whatever code answers it.
       for (const edge of graph.edgesFrom(node.id)) {

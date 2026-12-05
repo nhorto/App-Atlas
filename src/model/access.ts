@@ -61,6 +61,31 @@ const SESSION_READERS = /(^|\.)(getServerSession|getServerAuthSession|auth|getAu
 /** Names the stop-the-caller reader gives a refusal written in the handler itself. */
 const HANDLER_REFUSAL = /^a (401|403|sign-in redirect|not-found answer|refusal) in the handler$/;
 
+/** The four verdicts as a reader sees them, in the order they are always listed. */
+export const ACCESS_WORDS: Record<DoorAccess['verdict'], string> = {
+  checked: 'Checked',
+  'intended-open': 'Open on purpose',
+  unknown: "Couldn't tell",
+  open: 'Open',
+};
+
+/**
+ * One door's verdict as a line a reader can act on: "Checked: requirePerson,
+ * src/auth.ts:106", "Open on purpose: signing out — …", "Couldn't tell: …", or the red
+ * stranger sentence. Every surface that shows a single door uses this.
+ */
+export function accessLine(access: DoorAccess): string {
+  if (access.verdict === 'checked') {
+    const at = access.receipt[0];
+    return `Checked: ${access.check ?? 'a check'}${at?.path ? `, ${at.path}:${at.line}` : ''}`;
+  }
+  return `${ACCESS_WORDS[access.verdict]}: ${access.reason}`;
+}
+
+function isRlsPolicies(guard: GuardInfo): boolean {
+  return guard.provider === 'Supabase' && guard.how === 'config' && /^RLS · \d/.test(guard.name);
+}
+
 /** Whether a door is one this verdict is about: a door a stranger can knock on. */
 export function hasAccessQuestion(meta: EndpointMeta): boolean {
   return isAuthRelevant(meta) || (meta.endpointKind === 'webhook' && meta.verified === true);
@@ -69,6 +94,9 @@ export function hasAccessQuestion(meta: EndpointMeta): boolean {
 /** Whether a guard is evidence that somebody is turned away, rather than a name or a read. */
 export function guardRefuses(guard: GuardInfo): boolean {
   if (guard.basis === 'refusal' || guard.basis === 'library') return true;
+  // Supabase row level security with policies: what the policies allow is not read yet,
+  // and `USING (true)` is a policy too. Never a check until it is read.
+  if (isRlsPolicies(guard)) return false;
   if (guard.basis === 'session-read' || guard.basis === 'name') return false;
   // Older detectors (decorators, other languages) report checks by their framework's own
   // vocabulary. Those stand — except the ones that only read the session.
@@ -113,10 +141,16 @@ export function tallyAccess(nodes: AtlasNode[]): AccessCounts {
     if (node.kind !== 'endpoint') continue;
     const meta = node.meta as unknown as EndpointMeta;
     if (!meta.access || meta.declaredInTest) continue;
-    if (meta.access.verdict === 'checked') counts.checked++;
+    if (meta.access.verdict === 'checked') {
+      counts.checked++;
+      if (meta.access.matched) counts.matched = (counts.matched ?? 0) + 1;
+    }
     else if (meta.access.verdict === 'intended-open') counts.intendedOpen++;
     else if (meta.access.verdict === 'open') counts.open++;
-    else counts.unknown++;
+    else {
+      counts.unknown++;
+      if (meta.identityOnly) counts.identityOnly = (counts.identityOnly ?? 0) + 1;
+    }
   }
   return counts;
 }
@@ -176,6 +210,21 @@ function decide(
       receipt,
       source: 'code',
       check: best.name,
+      ...(best.basis === undefined && best.confidence !== 'certain' ? { matched: true } : {}),
+    };
+  }
+
+  // Supabase's own table addresses: what decides who gets in is the table's row level
+  // security, and App Atlas reads whether it is on — not yet what its policies allow.
+  if (meta.framework === 'Supabase PostgREST') {
+    const rls = meta.guards.find(isRlsPolicies);
+    return {
+      verdict: 'unknown',
+      reason: rls
+        ? `row level security is on with ${rls.name.replace(/^RLS · /, '')}, but App Atlas doesn't read what the policies allow yet`
+        : "row level security isn't turned on in the migrations App Atlas read — if it isn't on in the database either, anyone with the app's public key can use this table",
+      receipt: rls ? [site(rls.path, rls.line)] : doorSite ? [doorSite] : [],
+      source: 'code',
     };
   }
 

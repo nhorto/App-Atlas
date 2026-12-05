@@ -312,11 +312,25 @@ export interface DoorAccess {
   source: 'code' | 'convention' | 'intent-file';
   /** For `checked`: the name of the check, as written in the code — `requirePerson`. */
   check?: string;
+  /**
+   * For `checked`: the check was recognised by a pattern (a framework's own name for a
+   * check, graded `likely`) rather than by reading code that refuses. Still a check,
+   * and said so in the headline's caveats, because a clean sweep must not read greener
+   * than its evidence (#116).
+   */
+  matched?: boolean;
 }
 
 /** How many doors got each access verdict. Doors the test suite declared are left out. */
 export interface AccessCounts {
   checked: number;
+  /** Of the checked doors, how many rest only on a matched pattern (see `DoorAccess.matched`). */
+  matched?: number;
+  /**
+   * Of the doors App Atlas couldn't tell about, how many have a middleware in front that
+   * reads who is calling and refuses nobody (#237) — named in the headline's caveats.
+   */
+  identityOnly?: number;
   intendedOpen: number;
   unknown: number;
   open: number;
@@ -831,6 +845,11 @@ export interface DoorChanges {
   newTotal: number;
   /** The subset of those with nothing checking them and nothing explaining why. */
   newOpen: DoorChange[];
+  /**
+   * New doors App Atlas couldn't tell about (access verdict `unknown`). Named, because
+   * "what did my agent just add?" deserves an answer, and never called open.
+   */
+  newUnclear?: DoorChange[];
   /** Doors that had a check last run and have none now. */
   lostCheck: DoorChange[];
   /** Doors that were here last run and are gone. A door that vanished is a real fact. */

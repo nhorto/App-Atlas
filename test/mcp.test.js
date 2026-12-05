@@ -285,9 +285,13 @@ test('the doors nothing guards are named, with the file and line to go and look 
 
 test('a page the browser renders is counted apart from a door worth acting on', () => {
   const result = call(exposure.dir, 'unguarded_doors');
-  const { notCounted } = result.structuredContent;
-  assert.equal(notCounted.publicPages, 2);
-  assert.equal(notCounted.signInDoor, 1);
+  // Two public pages and the sign-in door: open on purpose, each with its reason, and
+  // never in the list of doors anyone can misuse.
+  const { openOnPurpose, unguarded } = result.structuredContent;
+  assert.equal(openOnPurpose.length, 3);
+  assert.equal(openOnPurpose.filter((door) => door.method === 'PAGE').length, 2);
+  assert.ok(openOnPurpose.every((door) => door.access.verdict === 'intended-open' && door.access.reason));
+  assert.ok(!unguarded.some((door) => door.route === '/pricing'));
   // Counted always, listed only on request — the number people act on has to stay readable.
   assert.doesNotMatch(textOf(result), /\/pricing/);
   assert.match(textOf(call(exposure.dir, 'unguarded_doors', { includeExplained: true })), /\/pricing/);
@@ -303,11 +307,13 @@ test('"nothing is unguarded" and "there is nothing to guard" are different answe
   assert.doesNotMatch(textOf(nothingToGuard), /every one of/);
 
   // A web app whose every route is checked is allowed to read like a clean bill of health.
+  // With verdicts the clean bill is the count itself: nothing open, nothing it couldn't
+  // tell about — and no "Open" or "Couldn't tell" section under it.
   const locked = call(everyRouteChecked(), 'unguarded_doors');
   assert.equal(locked.structuredContent.nothingToGuard, false);
   assert.equal(locked.structuredContent.unguardedCount, 0);
-  assert.match(textOf(locked), /Nothing is unguarded/);
-  assert.match(textOf(locked), /every one of the 3 routes/);
+  assert.match(textOf(locked), /^\d+ doors: \d+ checked · \d+ open on purpose · 0 couldn't tell · 0 open\./);
+  assert.doesNotMatch(textOf(locked), /^Open —|^Couldn't tell —/m);
 });
 
 test('a project with no routes still says what other ways in it does have', () => {
@@ -318,8 +324,12 @@ test('a project with no routes still says what other ways in it does have', () =
 
 test('a route whose check is in a file that would not parse is not reported as open', () => {
   const result = call(blind.dir, 'unguarded_doors');
-  assert.equal(result.structuredContent.unguardedCount, 1, 'only the one that imports nothing broken');
-  assert.equal(result.structuredContent.notCounted.behindAnUnreadableFile, 2);
+  // Nothing is red: a door behind a file App Atlas could not parse is "couldn't tell",
+  // and so is the bare Python one, because Python routes are not read closely enough to
+  // call open. Both are listed, with reasons, and neither is counted as unprotected.
+  assert.equal(result.structuredContent.unguardedCount, 0);
+  const unclear = result.structuredContent.couldntTell;
+  assert.equal(unclear.filter((door) => /could not read/.test(door.access.reason)).length, 2);
   assert.match(textOf(result), /could not read/);
   assert.match(textOf(result), /app\/deps\.py/, 'the file it could not read is named');
 });
@@ -367,7 +377,13 @@ test('a check the analyzer is not certain of never reads as a plain "checked"', 
   const line = textOf(call(boundary.dir, 'list_doors', { limit: 500 }))
     .split('\n')
     .find((row) => row.includes(unsure.name));
-  assert.match(line, /likely checked by|\?/);
+  // With access verdicts the line says the verdict. A guess is never "Checked" unless
+  // the refusal itself was read, or the check is flagged as matched rather than read.
+  if (unsure.access?.verdict === 'checked') {
+    assert.ok(unsure.access.matched || unsure.guards.some((g) => g.basis === 'refusal' || g.basis === 'library'), line);
+  } else {
+    assert.match(line, /Couldn't tell|Open on purpose|Open:/);
+  }
 });
 
 test('a sentence a model wrote is marked, and one read out of the code is not', () => {
@@ -553,7 +569,7 @@ test('the server speaks the protocol on a real pipe and puts nothing else on std
   assert.deepEqual(messages.map((message) => message.id), [1, 2, 3]);
   for (const message of messages) assert.equal(message.jsonrpc, '2.0');
   assert.equal(messages[1].result.tools.length, MCP_TOOLS.length);
-  assert.match(messages[2].result.content[0].text, /3 of 6 routes have no auth check/);
+  assert.match(messages[2].result.content[0].text, /7 doors: 1 checked · 3 open on purpose · 0 couldn't tell · 3 open/);
 });
 
 test('the command prints nothing of its own — not a banner, not a progress line', async () => {
