@@ -42,7 +42,7 @@ export function workerEnvAccess(node: Node | undefined): { name: string; context
 /** Provides the Wrangler or local example file documenting this Worker setting. */
 export function workerEnvDoc(worker: WorkerSignal, name: string): string | null {
   if (worker.vars.includes(name) || worker.secrets.includes(name)) return worker.configPath;
-  return worker.exampleVars.includes(name) ? worker.examplePath : null;
+  return worker.examples.find((example) => example.names.includes(name))?.path ?? null;
 }
 
 /** Collects application settings at the lines where code reads them. */

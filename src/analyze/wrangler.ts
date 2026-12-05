@@ -13,7 +13,7 @@ import { buildIgnoreMatcher, type IgnoreMatcher } from './ignores.js';
 export interface WorkerBinding {
   /** The name the code sees on `env` — `LIVE`, `MY_KV`. */
   name: string;
-  /** `durable-object` | `kv` | `r2` | `d1` | `queue` | `ai` | `vectorize`. */
+  /** The kind of resource Wrangler supplies, such as D1, R2, or Workers AI. */
   kind: string;
   /**
    * The class, namespace or bucket on the other end, when the config *names* one.
@@ -63,9 +63,8 @@ export interface WorkerSignal {
   queueConsumers: string[];
   vars: string[];
   secrets: string[];
-  /** Names found in the local Worker settings example, never their values. */
-  exampleVars: string[];
-  examplePath: string | null;
+  /** Example files near the config and the setting names they document. */
+  examples: { path: string; names: string[] }[];
   /** Pages, not a Worker: a static site with no fetch handler of its own. */
   isPages: boolean;
 }
@@ -130,15 +129,20 @@ export const workerCronDetector: BoundaryDetector = {
   fileScan(ctx) {
     const receiver = workerExportObject(ctx.sf);
     const property = receiver?.getProperty('scheduled');
-    let handler: Node | undefined = property;
-    if (property && (Node.isShorthandPropertyAssignment(property) || Node.isPropertyAssignment(property))) {
-      const value = Node.isShorthandPropertyAssignment(property) ? property.getNameNode() : property.getInitializer();
-      handler = value && Node.isIdentifier(value)
-        ? value.getDefinitionNodes().find((node) => node.getSourceFile() === ctx.sf &&
-          (Node.isFunctionDeclaration(node) || Node.isVariableDeclaration(node)))
-        : property;
+    const localFunction = (node: Node): boolean =>
+      node.getSourceFile() === ctx.sf && (Node.isFunctionDeclaration(node) ||
+        (Node.isVariableDeclaration(node) && isFunctionValue(node.getInitializer())));
+    let handler: Node | undefined;
+    if (Node.isMethodDeclaration(property)) {
+      handler = property;
+    } else if (Node.isShorthandPropertyAssignment(property)) {
+      handler = property.getValueSymbol()?.getDeclarations().find(localFunction);
+    } else if (Node.isPropertyAssignment(property)) {
+      const value = property.getInitializer();
+      if (isFunctionValue(value)) handler = property;
+      else if (Node.isIdentifier(value)) handler = value.getDefinitionNodes().find(localFunction);
     } else if (!receiver) {
-      handler = ctx.sf.getExportedDeclarations().get('scheduled')?.find((node) => node.getSourceFile() === ctx.sf);
+      handler = ctx.sf.getExportedDeclarations().get('scheduled')?.find(localFunction);
     }
     if (!handler) return;
     for (const worker of ctx.signals.workers) {
@@ -153,6 +157,10 @@ export const workerCronDetector: BoundaryDetector = {
     }
   },
 };
+
+function isFunctionValue(node: Node | undefined): boolean {
+  return Node.isArrowFunction(node) || Node.isFunctionExpression(node);
+}
 
 /** Directories that never hold a config worth reading. */
 const SKIP_DIRS = new Set([
@@ -223,10 +231,6 @@ function readOne(root: string, absPath: string, ignores: IgnoreMatcher): WorkerS
   const parsed = absPath.endsWith('.toml') ? readToml(text) : readJsonish(text);
   if (!parsed) return null;
 
-  const example = path.join(path.dirname(absPath), '.dev.vars.example');
-  const examplePath = !ignores.ignores(example) && fs.existsSync(example)
-    ? toPosix(path.relative(root, example))
-    : null;
   const main = typeof parsed.main === 'string' ? parsed.main : null;
   const isPages = typeof parsed.pages_build_output_dir === 'string';
   // A config that names neither a script nor a site is not a deploy target — a
@@ -238,15 +242,14 @@ function readOne(root: string, absPath: string, ignores: IgnoreMatcher): WorkerS
     configPath,
     declaredEntry: main,
     entry: main ? resolveEntry(root, absPath, main) : null,
-    crons: parsed.crons ?? [],
+    crons: parsed.crons,
     bindings: parsed.bindings,
     routes: parsed.routes,
     workersDev: parsed.workersDev,
     queueConsumers: parsed.queueConsumers,
     vars: parsed.vars,
     secrets: [...new Set(parsed.secrets)],
-    exampleVars: examplePath ? readExampleNames(example) : [],
-    examplePath,
+    examples: readWorkerExamples(root, path.dirname(absPath), ignores),
     isPages,
   };
 }
@@ -365,7 +368,12 @@ function readToml(text: string): ParsedConfig {
     } else if (key === 'workers_dev' && typeof value === 'boolean') {
       out.workersDev = value;
     } else if (key === 'route' || key === 'routes') {
-      collectTomlRoutes(rawValue, out);
+      for (const item of tomlEntries(rawValue)) collectRoute(item, out);
+    } else if (key === 'vars' && rawValue.startsWith('{')) {
+      for (const [, name] of tomlInlinePairs(rawValue)) if (ENV_NAME.test(name)) out.vars.push(name);
+    } else {
+      const kind = BINDING_TABLES.find(([table]) => table === key)?.[1];
+      if (kind) for (const item of tomlEntries(rawValue)) collectBinding(item, kind, out);
     }
   }
   flush();
@@ -387,19 +395,20 @@ function tomlStrings(value: string): string[] {
     .flatMap(([part]) => readTomlString(part) ?? []);
 }
 
-function collectTomlRoutes(value: string, out: ParsedConfig): void {
-  // Each item is either a quoted pattern or an inline table, in order.
-  for (const [item] of value.matchAll(/\{(?:[^{}"']|"(?:\\.|[^"\\])*"|'[^']*')*\}|"(?:\\.|[^"\\])*"|'[^']*'/g)) {
-    if (!item.startsWith('{')) {
-      collectRoute(readTomlString(item), out);
-      continue;
-    }
-    const fields = Object.fromEntries(
-      [...item.matchAll(/([a-z_]+)\s*=\s*("(?:\\.|[^"\\])*"|'[^']*'|true|false)/g)]
-        .map(([, key, value]) => [key, readTomlString(value) ?? value === 'true']),
-    );
-    collectRoute(fields, out);
-  }
+function tomlInlinePairs(value: string): RegExpStringIterator<RegExpExecArray> {
+  // Values may contain commas and equals signs inside a quoted string.
+  return value.matchAll(/(?:\{|,)\s*([A-Za-z0-9_-]+)\s*=\s*("(?:\\.|[^"\\])*"|'[^']*'|[^,}]+)/g);
+}
+
+function tomlEntries(value: string): unknown[] {
+  // Routes mix simple strings and inline records. Bindings use inline records only.
+  return [...value.matchAll(/\{(?:[^{}"']|"(?:\\.|[^"\\])*"|'[^']*')*\}|"(?:\\.|[^"\\])*"|'[^']*'/g)].map(([item]) => {
+    if (!item.startsWith('{')) return readTomlString(item);
+    return Object.fromEntries([...tomlInlinePairs(item)].map(([, key, raw]) => {
+      const field = raw.trim();
+      return [key, readTomlString(field) ?? (field === 'true' ? true : field === 'false' ? false : null)];
+    }));
+  });
 }
 
 /** Reads JSONC without treating comment markers or dangling commas inside strings as syntax. */
@@ -475,11 +484,16 @@ function secretNames(comment: string): string[] {
   });
 }
 
-function readExampleNames(file: string): string[] {
-  try {
-    return [...new Set([...fs.readFileSync(file, 'utf8').matchAll(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/gm)]
-      .map(([, name]) => name))];
-  } catch {
-    return [];
-  }
+function readWorkerExamples(root: string, directory: string, ignores: IgnoreMatcher): WorkerSignal['examples'] {
+  return ['.dev.vars.example', '.env.example'].flatMap((example) => {
+    const file = path.join(directory, example);
+    if (ignores.ignores(file)) return [];
+    try {
+      const names = [...fs.readFileSync(file, 'utf8').matchAll(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/gm)]
+        .map(([, name]) => name);
+      return [{ path: toPosix(path.relative(root, file)), names: [...new Set(names)] }];
+    } catch {
+      return [];
+    }
+  });
 }

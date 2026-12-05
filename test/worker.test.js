@@ -233,14 +233,17 @@ test('plain JSON and TOML read the same Wrangler deployment facts', (t) => {
   fs.writeFileSync(path.join(root, 'wrangler.json'), JSON.stringify({
     name: 'worker', main: 'index.ts', workers_dev: true, vars: { APP_URL: 'https://example.com' },
     ai: { binding: 'AI' }, triggers: { crons: ['0 12 * * *'] },
+    d1_databases: [{ binding: 'DB', database_name: 'notes, events', database_id: 'id' }],
     route: { pattern: 'example.com', custom_domain: true },
     queues: { producers: [{ binding: 'JOBS', queue: 'jobs' }], consumers: [{ queue: 'jobs' }] },
   }));
   fs.writeFileSync(path.join(root, 'toml', 'wrangler.toml'), [
     'name = "worker"', 'main = "index.ts"', 'workers_dev = true',
     'routes = [', '  { pattern = "example.com", custom_domain = true }, # deployment', ']',
+    'd1_databases = [{binding = "DB", database_name = "notes, events", database_id = "id"}]',
+    'ai = { binding = "AI" }',
     '[vars]', 'APP_URL = "https://example.com/#fragment"',
-    '[ai]', 'binding = "AI"', '[[queues.producers]]', 'binding = "JOBS"', 'queue = "jobs"',
+    '[[queues.producers]]', 'binding = "JOBS"', 'queue = "jobs"',
     '[[queues.consumers]]', 'queue = "jobs"', '[triggers]', 'crons = [', ' "0 12 * * *",', ']',
     '# wrangler secret put PRIVATE_VALUE',
   ].join('\n'));
@@ -298,4 +301,39 @@ test('a Wrangler cron points to the exported scheduled function and its config',
   assert.deepEqual(cron.meta.sites.map(({ path }) => path).sort(), ['index.ts', 'wrangler.jsonc']);
   const handler = stack.nodes.find((node) => node.kind === 'function' && node.name === 'scheduled');
   assert.ok(stack.edges.some((edge) => edge.fromId === cron.id && edge.toId === handler.id && edge.kind === 'exposed-by'));
+});
+
+test('a module Worker reads its adjacent environment example inside a larger repository', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-worker-example-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const worker = path.join(root, 'edge');
+  fs.mkdirSync(worker);
+  fs.writeFileSync(path.join(worker, 'wrangler.json'), '{"main":"entry.ts","workers_dev":false}');
+  fs.writeFileSync(path.join(worker, '.env.example'), 'LOCAL_FLAG=\n');
+  fs.writeFileSync(path.join(worker, 'entry.ts'), [
+    '/** @fileoverview Shows a module Worker reading its local configuration. */',
+    'export default { fetch(req, env) { return new Response(env.LOCAL_FLAG); } };',
+  ].join('\n'));
+  const { atlas } = await analyzeProject(root, { cache: 'off' });
+  const env = atlas.nodes.find((node) => node.meta?.endpointKind === 'env');
+  assert.equal(env.meta.envExample, 'edge/.env.example');
+  assert.deepEqual(env.meta.vars.map(({ name, documented }) => [name, documented]), [['LOCAL_FLAG', true]]);
+  assert.equal(atlas.nodes.some((node) => node.meta?.endpointKind === 'http-route'), false);
+});
+
+test('a configured schedule can point to a named function in the Worker default export', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-worker-cron-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, 'wrangler.json'), JSON.stringify({
+    main: 'entry.ts', triggers: { crons: ['0 12 * * *'] },
+  }));
+  fs.writeFileSync(path.join(root, 'entry.ts'), [
+    '/** @fileoverview Uses a named cron handler. */',
+    'function scheduled() {}',
+    'export default { scheduled };',
+  ].join('\n'));
+  const { atlas } = await analyzeProject(root, { cache: 'off' });
+  const cron = atlas.nodes.find((node) => node.meta?.endpointKind === 'cron');
+  assert.ok(atlas.edges.some((edge) => edge.fromId === cron.id && edge.toId === 'func:entry.ts#scheduled'));
+  assert.ok(cron.meta.sites.some((site) => site.path === 'entry.ts' && site.line === 2));
 });

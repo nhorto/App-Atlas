@@ -1991,9 +1991,8 @@ function collectEnv(input: BuildInput): MergedEndpoint | null {
     .map(([name, { sites, config, workerDoc, workerSecret }]) => ({
       name,
       sites: sites.sort(compareSites),
-      // A configuration key is documented by the settings files, an environment
-      // variable by `.env.example` — the same question, asked of the file that could
-      // actually answer it (#101).
+      // Configuration files document settings keys. Environment reads are checked
+      // against their own examples and, for Workers, the deployment config.
       documented: config ? input.signals.appsettingsKeys.has(name) : Boolean(workerDoc) || input.signals.envExample.has(name),
       secret: workerSecret || isSecretName(name),
       platform: !workerSecret && isPlatformName(name),
@@ -2018,11 +2017,11 @@ function collectEnv(input: BuildInput): MergedEndpoint | null {
       // The file each kind of key was checked against, so "undocumented" is always a
       // claim about a file the reader can open.
       envExample:
-        [
+        [...new Set([
           input.signals.envExamplePath,
-          ...new Set([...byName.values()].flatMap(({ workerDoc }) => workerDoc ?? [])),
+          ...[...byName.values()].flatMap(({ workerDoc }) => workerDoc ?? []),
           ...(vars.some((v) => v.config) ? input.signals.appsettingsPaths : []),
-        ]
+        ])]
           .filter(Boolean)
           .join(', ') || null,
     },
