@@ -1,0 +1,210 @@
+{
+  "id": "vercel-nextjs-subscription-payments",
+  "stack": "nextjs",
+  "scope": null,
+  "labelledBy": "Codex GPT-6.2 Sol",
+  "labelledOn": "2026-12-05",
+  "complete": true,
+  "doors": [
+    {
+      "method": "PAGE",
+      "route": "/",
+      "truth": "public-ok",
+      "where": "app/page.tsx:9",
+      "why": "Lists the public product catalog and optionally recognizes the current user."
+    },
+    {
+      "method": "PAGE",
+      "route": "/account",
+      "truth": "checked",
+      "check": "getUser and Supabase RLS",
+      "where": "app/account/page.tsx:21",
+      "why": "Redirects without a verified user. Supabase row policy scopes the account queries executed in parallel."
+    },
+    {
+      "method": "PAGE",
+      "route": "/signin",
+      "truth": "public-ok",
+      "where": "app/signin/page.tsx:10",
+      "why": "Redirects to the configured sign-in page."
+    },
+    {
+      "method": "PAGE",
+      "route": "/signin/:id",
+      "truth": "public-ok",
+      "where": "app/signin/[id]/page.tsx:41",
+      "why": "Hosts public sign-in and recovery views. The update-password view separately requires a signed-in recovery session."
+    },
+    {
+      "method": "GET",
+      "route": "/auth/callback",
+      "truth": "public-ok",
+      "where": "app/auth/callback/route.ts:7",
+      "why": "Public callback exchanges the Supabase sign-in code before establishing a session."
+    },
+    {
+      "method": "GET",
+      "route": "/auth/reset_password",
+      "truth": "public-ok",
+      "where": "app/auth/reset_password/route.ts:7",
+      "why": "Public callback exchanges a recovery code. The destination handles the password reset."
+    },
+    {
+      "method": "POST",
+      "route": "/api/webhooks",
+      "truth": "public-ok",
+      "where": "app/api/webhooks/route.ts:20",
+      "why": "Requires a valid Stripe signature before processing event writes."
+    },
+    {
+      "method": "ACTION",
+      "route": "utils/auth-helpers/server.ts#redirectToPath",
+      "truth": "public-ok",
+      "where": "utils/auth-helpers/server.ts:14",
+      "why": "Redirects without reading or writing account data."
+    },
+    {
+      "method": "ACTION",
+      "route": "utils/auth-helpers/server.ts#SignOut",
+      "truth": "public-ok",
+      "where": "utils/auth-helpers/server.ts:18",
+      "why": "Signs out the caller’s session."
+    },
+    {
+      "method": "ACTION",
+      "route": "utils/auth-helpers/server.ts#signInWithEmail",
+      "truth": "public-ok",
+      "where": "utils/auth-helpers/server.ts:35",
+      "why": "Starts email sign-in through Supabase."
+    },
+    {
+      "method": "ACTION",
+      "route": "utils/auth-helpers/server.ts#requestPasswordUpdate",
+      "truth": "public-ok",
+      "where": "utils/auth-helpers/server.ts:89",
+      "why": "Starts the email recovery flow."
+    },
+    {
+      "method": "ACTION",
+      "route": "utils/auth-helpers/server.ts#signInWithPassword",
+      "truth": "public-ok",
+      "where": "utils/auth-helpers/server.ts:134",
+      "why": "Authenticates credentials through Supabase."
+    },
+    {
+      "method": "ACTION",
+      "route": "utils/auth-helpers/server.ts#signUp",
+      "truth": "public-ok",
+      "where": "utils/auth-helpers/server.ts:166",
+      "why": "Starts public registration through Supabase."
+    },
+    {
+      "method": "ACTION",
+      "route": "utils/auth-helpers/server.ts#updatePassword",
+      "truth": "checked",
+      "check": "Supabase Auth updateUser",
+      "where": "utils/auth-helpers/server.ts:225",
+      "why": "Supabase Auth updateUser requires a valid session token before it updates the caller’s password."
+    },
+    {
+      "method": "ACTION",
+      "route": "utils/auth-helpers/server.ts#updateEmail",
+      "truth": "checked",
+      "check": "Supabase Auth updateUser",
+      "where": "utils/auth-helpers/server.ts:267",
+      "why": "Supabase Auth updateUser requires a valid session token before it updates the caller’s email address."
+    },
+    {
+      "method": "ACTION",
+      "route": "utils/auth-helpers/server.ts#updateName",
+      "truth": "checked",
+      "check": "Supabase Auth updateUser",
+      "where": "utils/auth-helpers/server.ts:308",
+      "why": "Supabase Auth updateUser requires a valid session token before it updates the caller’s display name."
+    },
+    {
+      "method": "ACTION",
+      "route": "utils/stripe/server.ts#checkoutWithStripe",
+      "truth": "checked",
+      "check": "getUser and missing-user throw",
+      "where": "utils/stripe/server.ts:21",
+      "why": "Supabase getUser verifies the identity. Missing user or lookup error stops execution before Stripe customer or checkout creation."
+    },
+    {
+      "method": "ACTION",
+      "route": "utils/stripe/server.ts#createStripePortal",
+      "truth": "checked",
+      "check": "getUser and missing-user throw",
+      "where": "utils/stripe/server.ts:122",
+      "why": "Throws if getUser returns no user, before accessing Stripe customer and portal operations."
+    }
+  ],
+  "otherDoors": [],
+  "stores": [
+    {
+      "kind": "supabase",
+      "name": "Supabase",
+      "where": "utils/supabase/server.ts:11",
+      "aliases": [
+        "Supabase Database",
+        "Database"
+      ]
+    }
+  ],
+  "services": [
+    {
+      "name": "Supabase",
+      "evidence": "utils/supabase/server.ts:11 connects to Supabase Auth and the hosted database."
+    },
+    {
+      "name": "Stripe",
+      "evidence": "utils/stripe/server.ts:94 creates the checkout session."
+    }
+  ],
+  "env": [
+    "NEXT_PUBLIC_SITE_URL",
+    "NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY",
+    "NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY_LIVE",
+    "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+    "NEXT_PUBLIC_SUPABASE_URL",
+    "NEXT_PUBLIC_VERCEL_URL",
+    "STRIPE_SECRET_KEY",
+    "STRIPE_SECRET_KEY_LIVE",
+    "STRIPE_WEBHOOK_SECRET",
+    "SUPABASE_SERVICE_ROLE_KEY"
+  ],
+  "tables": [
+    {
+      "name": "users",
+      "truth": "owner-only",
+      "where": "supabase/migrations/20230530034630_init.sql:15",
+      "why": "Reads and updates require auth.uid() to match the row ID."
+    },
+    {
+      "name": "customers",
+      "truth": "service-only",
+      "where": "supabase/migrations/20230530034630_init.sql:44",
+      "why": "RLS is enabled with no client policies. The server’s service role manages the Stripe customer mapping."
+    },
+    {
+      "name": "products",
+      "truth": "public-read",
+      "where": "supabase/migrations/20230530034630_init.sql:65",
+      "why": "The only client policy allows the product catalog to be read by anyone."
+    },
+    {
+      "name": "prices",
+      "truth": "public-read",
+      "where": "supabase/migrations/20230530034630_init.sql:98",
+      "why": "The only client policy allows the price catalog to be read by anyone."
+    },
+    {
+      "name": "subscriptions",
+      "truth": "owner-only",
+      "where": "supabase/migrations/20230530034630_init.sql:137",
+      "why": "The select policy requires auth.uid() to match the subscription’s user ID. The service role manages writes."
+    }
+  ],
+  "realProblems": [],
+  "notes": "The single /signin/:id registration includes both public forms and the session-restricted update_password view. The label describes the registration’s ordinary public entry, with the restrictive branch noted in why. The two legacy starters were requested examples and are not asserted to have agent provenance."
+}

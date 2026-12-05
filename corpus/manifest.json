@@ -17,6 +17,33 @@
       "stack": "workers-hono",
       "scope": "packages-api",
       "why": "Claude-coauthored identity provider with an OpenAPI Hono package, D1, KV, a queue and custom bootstrap and account guards."
+    },
+    {
+      "id": "kolby-next-supabase-stripe",
+      "source": "github",
+      "url": "https://github.com/KolbySisk/next-supabase-stripe-starter",
+      "sha": "9839fd47d282b1b41a80fb82efea80ac7d1080bc",
+      "stack": "nextjs",
+      "scope": null,
+      "why": "Requested App Router starter with Supabase sessions, Stripe and a handwritten webhook."
+    },
+    {
+      "id": "vercel-nextjs-subscription-payments",
+      "source": "github",
+      "url": "https://github.com/vercel/nextjs-subscription-payments",
+      "sha": "bdd0813206e47e6b218d42f15a7976c8a0d3c3eb",
+      "stack": "nextjs",
+      "scope": null,
+      "why": "Requested Vercel App Router example with Stripe checkout and webhook, Supabase row policies, and account server actions."
+    },
+    {
+      "id": "next-saas-stripe-starter",
+      "source": "github",
+      "url": "https://github.com/mickasmt/next-saas-stripe-starter",
+      "sha": "c6df229ae73c207e87356d5e592779c511a9b56d",
+      "stack": "nextjs",
+      "scope": null,
+      "why": "Agent-guided Better Auth, Drizzle, Neon and Stripe starter with feature-gated App Router pages and server actions."
     }
   ]
 }

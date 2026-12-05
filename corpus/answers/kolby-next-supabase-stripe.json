@@ -1,0 +1,163 @@
+{
+  "id": "kolby-next-supabase-stripe",
+  "stack": "nextjs",
+  "scope": null,
+  "labelledBy": "Codex GPT-6.2 Sol",
+  "labelledOn": "2026-12-05",
+  "complete": true,
+  "doors": [
+    {
+      "method": "PAGE",
+      "route": "/",
+      "truth": "public-ok",
+      "where": "src/app/page.tsx:1",
+      "why": "Public starter landing page."
+    },
+    {
+      "method": "PAGE",
+      "route": "/pricing",
+      "truth": "public-ok",
+      "where": "src/app/pricing/page.tsx:1",
+      "why": "Public product and price catalog."
+    },
+    {
+      "method": "PAGE",
+      "route": "/login",
+      "truth": "public-ok",
+      "where": "src/app/(auth)/login/page.tsx:14",
+      "why": "Public sign-in page. A signed-in visitor is redirected."
+    },
+    {
+      "method": "PAGE",
+      "route": "/signup",
+      "truth": "public-ok",
+      "where": "src/app/(auth)/signup/page.tsx:14",
+      "why": "Public registration page. A signed-in visitor is redirected."
+    },
+    {
+      "method": "PAGE",
+      "route": "/account",
+      "truth": "checked",
+      "check": "getSession and Supabase RLS",
+      "where": "src/app/(account)/account/page.tsx:16",
+      "why": "Redirects when the session is missing. The parallel subscription query is scoped by Supabase row security."
+    },
+    {
+      "method": "GET",
+      "route": "/manage-subscription",
+      "truth": "checked",
+      "check": "getSession and missing-user throw",
+      "where": "src/app/(account)/manage-subscription/route.ts:10",
+      "why": "Throws on a missing session or user ID before resolving the customer or creating a portal session. Identity is taken from getSession, so validation depends on the Supabase session path."
+    },
+    {
+      "method": "GET",
+      "route": "/auth/callback",
+      "truth": "public-ok",
+      "where": "src/app/(auth)/auth/callback/route.ts:11",
+      "why": "Exchanges the sign-in code, then verifies the current user before checking the subscription."
+    },
+    {
+      "method": "POST",
+      "route": "/api/webhooks",
+      "truth": "public-ok",
+      "where": "src/app/api/webhooks/route.ts:20",
+      "why": "Validates the Stripe signature with constructEvent before applying any event."
+    },
+    {
+      "method": "ACTION",
+      "route": "src/app/(auth)/auth-actions.ts#signInWithOAuth",
+      "truth": "public-ok",
+      "where": "src/app/(auth)/auth-actions.ts:9",
+      "why": "Starts the OAuth sign-in flow."
+    },
+    {
+      "method": "ACTION",
+      "route": "src/app/(auth)/auth-actions.ts#signInWithEmail",
+      "truth": "public-ok",
+      "where": "src/app/(auth)/auth-actions.ts:27",
+      "why": "Sends a sign-in link through Supabase Auth."
+    },
+    {
+      "method": "ACTION",
+      "route": "src/app/(auth)/auth-actions.ts#signOut",
+      "truth": "public-ok",
+      "where": "src/app/(auth)/auth-actions.ts:45",
+      "why": "Signs out the caller’s session."
+    },
+    {
+      "method": "ACTION",
+      "route": "src/features/pricing/actions/create-checkout-action.ts#createCheckoutAction",
+      "truth": "checked",
+      "check": "getSession and redirect",
+      "where": "src/features/pricing/actions/create-checkout-action.ts:11",
+      "why": "Redirects a missing session to sign-up and throws if the session has no email before creating a customer or checkout. Identity is taken from getSession."
+    }
+  ],
+  "otherDoors": [],
+  "stores": [
+    {
+      "kind": "supabase",
+      "name": "Supabase",
+      "where": "src/libs/supabase/supabase-server-client.ts:12",
+      "aliases": [
+        "Supabase Database",
+        "Database"
+      ]
+    }
+  ],
+  "services": [
+    {
+      "name": "Supabase",
+      "evidence": "src/libs/supabase/supabase-server-client.ts:12 connects to Supabase Auth and the hosted database."
+    },
+    {
+      "name": "Stripe",
+      "evidence": "src/app/(account)/manage-subscription/route.ts:28 creates a customer portal session."
+    }
+  ],
+  "env": [
+    "NEXT_PUBLIC_SITE_URL",
+    "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+    "NEXT_PUBLIC_SUPABASE_URL",
+    "RESEND_API_KEY",
+    "STRIPE_SECRET_KEY",
+    "STRIPE_WEBHOOK_SECRET",
+    "SUPABASE_SERVICE_ROLE_KEY",
+    "VERCEL_URL"
+  ],
+  "tables": [
+    {
+      "name": "users",
+      "truth": "owner-only",
+      "where": "supabase/migrations/20240115041359_init.sql:15",
+      "why": "Reads and updates require auth.uid() to match the row ID."
+    },
+    {
+      "name": "customers",
+      "truth": "service-only",
+      "where": "supabase/migrations/20240115041359_init.sql:44",
+      "why": "RLS is enabled with no client policies. The server’s service role manages the Stripe customer mapping."
+    },
+    {
+      "name": "products",
+      "truth": "public-read",
+      "where": "supabase/migrations/20240115041359_init.sql:65",
+      "why": "The only client policy allows the product catalog to be read by anyone."
+    },
+    {
+      "name": "prices",
+      "truth": "public-read",
+      "where": "supabase/migrations/20240115041359_init.sql:98",
+      "why": "The only client policy allows the price catalog to be read by anyone."
+    },
+    {
+      "name": "subscriptions",
+      "truth": "owner-only",
+      "where": "supabase/migrations/20240115041359_init.sql:137",
+      "why": "The select policy requires auth.uid() to match the subscription’s user ID. The service role manages writes."
+    }
+  ],
+  "realProblems": [],
+  "notes": "The portal and checkout reject an absent session, but read identity through the server client’s getSession rather than independently calling getUser inside the handler. Middleware calls getUser for session refresh. The strength of that identity check is an open review question. Resend has a client initializer but no call from the application path at this pin."
+}
