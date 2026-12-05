@@ -25,8 +25,6 @@ import {
   alwaysContinues,
   argAt,
   dottedName,
-  enclosingFunctionOf,
-  runsWhenCalled,
   functionBehind,
   literalString,
   looksLikeRouter,
@@ -296,14 +294,14 @@ function readsIdentityWithoutRefusing(node: Node): boolean {
  *
  * Same reason the hop resolves the callee rather than trusting the call: `next()` and
  * `res.status(401)` are both calls in the body, and only a function this project declares
- * gets read (see `ownRefusal`).
+ * gets read (see `projectFunction` in stops.ts).
  *
  * `likely`, never `certain` — #148. And the site is the refusal itself, in the file that
  * holds it, so the evidence link lands on the line that proves the claim rather than on
  * the argument list that merely names it.
  */
 function refusalBehindTheName(dotted: string, ctx: DetectorContext, node: Node): GuardInfo | null {
-  // A name this file got from a package resolves into `node_modules`, where `ownRefusal`
+  // A name this file got from a package resolves into `node_modules`, where `refusalIn`
   // declines to read anyway — so answer that from the import table rather than paying for
   // the symbol lookup first. Most of what sits in a registration is `bodyParser.json`,
   // `express.static`, `cors()`, and this is what keeps reading the rest affordable.
@@ -312,7 +310,10 @@ function refusalBehindTheName(dotted: string, ctx: DetectorContext, node: Node):
   const fn = functionBehind(node);
   if (fn === null) return null;
 
-  const refusal = ownRefusal(fn) ?? refusalOneCallAway(fn);
+  // Read with the stop-the-caller rule (WP2): a refusal only counts when a caller with
+  // nothing reaches it — not after an earlier `if (!token) return next()`, not on a
+  // condition about the path, not when the "identity" came from the request body.
+  const refusal = refusalIn(fn, 1);
   if (refusal === null) return null;
 
   return {
@@ -327,94 +328,6 @@ function refusalBehindTheName(dotted: string, ctx: DetectorContext, node: Node):
   };
 }
 
-/** Where a refusal was found: the file that holds it, and the line. */
-interface Refusal {
-  file: string;
-  line: number;
-}
-
-/**
- * This function's own refusal, if it has one.
- *
- * Two gates before the walk, and both are about not reading code this project did not
- * write. A dependency's internals are the catalog's business, and `.d.ts` files carry no
- * bodies to read — scanning either would cost a regex over megabytes to learn nothing.
- *
- * Memoised on both, because this runs on every middleware name in every registration in
- * the repo and the same functions come back over and over: parse-server names
- * `promiseEnforceMasterKeyAccess` at 47 call sites and Ghost has one file of middleware
- * that most of its 261 admin routes reach. Un-memoised it cost a fifth of the analysis.
- */
-/**
- * A file that raises a *type* rather than a status, so the cheap gate below cannot ask
- * for a number that is by construction somewhere else (#265).
- *
- * mastodon's `streaming/index.js` — the file holding the check on its streaming API —
- * contains **zero** `401` and `403` literals. The status lives in `streaming/errors.js`,
- * where `AuthenticationError` is declared. Gating on a status alone therefore skipped the
- * one file the rule exists for.
- *
- * Still a cheap test on text already in memory, and still narrow: a capitalised thing
- * being thrown, or constructed inside a rejection. Most files match neither, which is the
- * property that makes the gate worth having at all.
- */
-const RAISES_A_TYPE = /\bthrow\s+(new\s+)?[A-Z]|\breject\(\s*new\s+[A-Z]/;
-
-const fileMightRefuse = new WeakMap<SourceFile, boolean>();
-const ownRefusals = new WeakMap<Node, Refusal | null>();
-
-function ownRefusal(fn: Node): Refusal | null {
-  const remembered = ownRefusals.get(fn);
-  if (remembered !== undefined) return remembered;
-
-  const sf = fn.getSourceFile();
-  let readable = fileMightRefuse.get(sf);
-  if (readable === undefined) {
-    const text = sf.getFullText();
-    readable =
-      !sf.isDeclarationFile() &&
-      !/[\\/]node_modules[\\/]/.test(sf.getFilePath()) &&
-      (REJECT_STATUS.test(text) || RAISES_A_TYPE.test(text));
-    fileMightRefuse.set(sf, readable);
-  }
-
-  const line = readable ? rejectionOutsideCatch(fn, fn) : null;
-  const refusal = line === null ? null : { file: sf.getFilePath(), line };
-  ownRefusals.set(fn, refusal);
-  return refusal;
-}
-
-/**
- * The refusal in something this function calls — one hop, and no further.
- *
- * Bounded three ways, because `guardFromName` runs on every middleware name in every
- * registration in the repo and a name that resolves to a two-hundred-line function must
- * not cost two hundred symbol lookups to find out it is not a check:
- *
- * - Only calls this function makes itself. A call inside a nested function is that
- *   function's business, for the reason `own` exists at all.
- * - Only a bare name. `res.status(...)`, `Promise.resolve()` and `req.get(...)` are most
- *   of the calls in any body and none of them can resolve to a function this project
- *   declares, so resolving them buys nothing. parse-server's refusal is
- *   `invalidRequest(req, res)` — a name this module declares, which is the whole shape
- *   being looked for.
- * - A budget, which is a floor under the worst case rather than a considered number.
- */
-function refusalOneCallAway(fn: Node): Refusal | null {
-  let found: Refusal | null = null;
-  let budget = 40;
-  fn.forEachDescendant((child) => {
-    if (found !== null || budget <= 0) return;
-    if (!Node.isCallExpression(child) || enclosingFunctionOf(child) !== fn) return;
-    const callee = child.getExpression();
-    if (!Node.isIdentifier(callee)) return;
-    budget -= 1;
-    const called = functionBehind(callee);
-    if (called === null || called === fn) return;
-    found = ownRefusal(called);
-  });
-  return found;
-}
 
 /**
  * A middleware named like a check, which establishes who is calling and then lets them
@@ -699,6 +612,12 @@ function routerMiddleware(call: CallExpression, dotted: string, ctx: DetectorCon
     const fn = middlewareFunction(arg);
     const gate = fn ? gateStop(fn) : null;
     if (gate) {
+      // Express hands a middleware mounted at `/api` a `req.path` with `/api` taken off,
+      // so the allow-list it reads is relative to the mount. Hono keeps the full path.
+      const hono = /Hono/.test(ctx.locals.get(hostVar)?.callee ?? '') || (ctx.packages.has('hono') && !ctx.packages.has('express'));
+      if (scopePath && !hono) {
+        gate.allow = gate.allow.map((entry) => (entry.startsWith(`${scopePath}/`) ? entry : `${scopePath}${entry}`));
+      }
       ctx.emit({
         type: 'guard',
         guard: {
@@ -795,75 +714,10 @@ const REJECT_CALLS = new Set(['status', 'sendStatus', 'json', 'send', 'abort', '
 /** The methods a framework calls to ask "may this request proceed?". */
 const CHECK_CONTRACTS = new Set(['use', 'canActivate']);
 
-/**
- * A refusal written as a type rather than a status code (#265).
- *
- * mastodon's streaming API is guarded, and every rule in this file was blind to it,
- * because `streaming/index.js` does not contain the digits `401` anywhere:
- *
- * ```js
- * reject(new AuthenticationError('Missing access token'));   // streaming/index.js:408
- * ```
- *
- * The original filing said this was only worth answering if the mapping to a status
- * turned out to be findable — because otherwise the evidence is a class *name*, and a
- * name is what this file spends its first hundred lines warning against. It is findable,
- * and it is one hop from the raise:
- *
- * ```js
- * export class AuthenticationError extends Error {           // streaming/errors.js:37
- *   constructor(message) { super(message); this.status = 401; }
- * }
- * ```
- *
- * So the question asked is the one the code can answer — *does the thing being raised
- * carry a 401 or a 403* — and never *is it called something authentication-shaped*.
- * `RequestError` sits in the same file, is spelled the same way, and sets `this.status =
- * 400`; it is not a refusal, and this declines it for the only reason that holds up.
- *
- * One hop and no further, for the reason every other reach in this file is bounded:
- * following a chain until a 401 turns up eventually finds one in an error formatter.
- * Project code only — a status inside a dependency's own error classes says nothing about
- * this door.
- */
-function raisesARefusingType(raise: Node): boolean {
-  const thrown = raisedValue(raise);
-  if (thrown === null) return false;
+// A refusal written as a type rather than a status (#265) — `reject(new
+// AuthenticationError(…))`, with `this.status = 401` in the class — is read by
+// `raisesRefusingClass` in stops.ts, which every refusal reader now goes through.
 
-  const target = Node.isNewExpression(thrown) || Node.isCallExpression(thrown) ? thrown.getExpression() : thrown;
-  if (!Node.isIdentifier(target) && !Node.isPropertyAccessExpression(target)) return false;
-
-  for (const declaration of declarationsOf(target)) {
-    const sf = declaration.getSourceFile();
-    if (sf.isDeclarationFile() || /[\\/]node_modules[\\/]/.test(sf.getFilePath())) continue;
-    // The declaration's own text, not a walk: a class constructor assigning
-    // `this.status = 401` and a function returning `httpErrors(401, …)` are both right
-    // here, and anything deeper is the chain this deliberately does not follow.
-    if (REJECT_STATUS.test(declaration.getText())) return true;
-  }
-  return false;
-}
-
-/** What a `throw` throws, or what a rejection-shaped call was handed. */
-function raisedValue(raise: Node): Node | null {
-  if (Node.isThrowStatement(raise)) return raise.getExpression() ?? null;
-  if (!Node.isCallExpression(raise)) return null;
-  const [first] = raise.getArguments();
-  return first ?? null;
-}
-
-/** Every declaration a name resolves to, following an import to what it names. */
-function declarationsOf(node: Node): Node[] {
-  const symbol = node.getSymbol();
-  if (!symbol) return [];
-  let aliased;
-  try {
-    aliased = symbol.getAliasedSymbol();
-  } catch {
-    aliased = undefined;
-  }
-  return (aliased ?? symbol).getDeclarations() ?? [];
-}
 
 /** The line where this body turns an unauthenticated caller away, if it does. */
 function rejectionLine(node: Node): number | null {
@@ -1025,9 +879,11 @@ export const functionRefusalDetector: BoundaryDetector = {
   fileScan(ctx) {
     if (!REJECT_STATUS.test(ctx.sf.getFullText())) return;
     for (const fn of topLevelFunctions(ctx.sf)) {
-      const body = fn.node.getBody?.() ?? fn.node;
-      const line = rejectionOutsideCatch(body);
-      if (line === null) continue;
+      // The stop-the-caller rule on the function's own body (no calls followed — the
+      // reference walk is what carries this check to the doors that call it).
+      const stop = refusalIn(fn.node, 0);
+      if (stop === null) continue;
+      const line = stop.line;
       ctx.emit({
         type: 'guard',
         guard: {
@@ -1103,32 +959,6 @@ function topLevelFunctions(sf: SourceFile): TopLevelFn[] {
   return out;
 }
 
-/**
- * `rejectionLine`, minus anything a catch block says.
- *
- * `own`, when given, narrows the walk to that function's own statements — a refusal in a
- * function nested inside it is that function's, not this one's. `functionRefusalDetector`
- * leaves it off because it already scans every top-level function separately, so a nested
- * refusal would be found again on its own terms; `refusalBehindTheName` needs it, because
- * a middleware factory is exactly a function whose product refuses (#261).
- */
-function rejectionOutsideCatch(node: Node, own?: Node): number | null {
-  let line: number | null = null;
-  node.forEachDescendant((child) => {
-    if (line !== null) return;
-    if (own && !runsWhenCalled(child, own)) return;
-    if (child.getFirstAncestor((a) => Node.isCatchClause(a))) return;
-    if (Node.isThrowStatement(child)) {
-      if (REJECT_STATUS.test(child.getText()) || raisesARefusingType(child)) line = child.getStartLineNumber();
-      return;
-    }
-    if (!Node.isCallExpression(child)) return;
-    const callee = dottedName(child.getExpression())?.split('.').pop();
-    if (!callee || !REJECT_CALLS.has(callee)) return;
-    if (REJECT_STATUS.test(child.getText()) || raisesARefusingType(child)) line = child.getStartLineNumber();
-  });
-  return line;
-}
 
 /**
  * `consumer.apply(AuthMiddleware).forRoutes({ path: 'user', method: RequestMethod.GET })`
@@ -1191,17 +1021,47 @@ export const middlewareDetector: BoundaryDetector = {
   id: 'next-middleware',
   enabled: (ctx) => MIDDLEWARE_FILES.has(ctx.ref.relPath),
   fileScan(ctx) {
-    const guard = middlewareGuard(ctx);
-    if (!guard) return;
-
     // No `config.matcher` means Next.js runs the middleware on every request.
     const matchers = readMatchers(ctx.sf);
+    const covers = matchers.length > 0 ? matchers : ['/:path*'];
+
+    // Read with the app-wide gate rule first: whether it refuses a stranger, and which
+    // paths it waves through before doing so. A hand-written middleware that answers 401
+    // imports no auth library and calls nothing named like a check, and is still a check.
+    const entry = middlewareEntry(ctx.sf);
+    const gate = entry ? gateStop(entry, 2) : null;
+    if (gate) {
+      const named = middlewareGuard(ctx);
+      ctx.emit({
+        type: 'guard',
+        guard: {
+          name: named?.name ?? 'middleware',
+          how: 'middleware',
+          provider: named?.provider ?? 'custom',
+          path: ctx.ref.relPath,
+          line: gate.stop.line,
+          confidence: 'likely',
+          basis: 'refusal',
+          refusal: refusalSite(gate.stop, ctx),
+        },
+        scope: 'matcher',
+        nodeId: null,
+        matchers: covers,
+        ...(gate.allow.length > 0 ? { except: gate.allow, exceptAt: { path: ctx.ref.relPath, line: gate.allowLine ?? 1 } } : {}),
+        ...(gate.unclear ? { exceptUnread: true } : {}),
+        sourceId: ctx.fileId,
+      });
+      return;
+    }
+
+    const guard = middlewareGuard(ctx);
+    if (!guard) return;
     ctx.emit({
       type: 'guard',
       guard,
       scope: 'matcher',
       nodeId: null,
-      matchers: matchers.length > 0 ? matchers : ['/:path*'],
+      matchers: covers,
       sourceId: ctx.fileId,
     });
   },
@@ -1212,14 +1072,10 @@ export const middlewareDetector: BoundaryDetector = {
  * `middleware.ts` purely for locale redirects, and calling that "auth" would be a lie.
  */
 function middlewareGuard(ctx: DetectorContext): GuardInfo | null {
-  // Whether this middleware refuses anybody is read from its code, not from which
-  // library it imports: `clerkMiddleware()` on its own makes every route public, and a
-  // Supabase `updateSession` refreshes the cookie and only sometimes redirects.
-  const entry = middlewareEntry(ctx.sf);
-  const stop = entry ? refusalIn(entry, 2) : null;
-  const evidence: Pick<GuardInfo, 'basis' | 'refusal'> = stop
-    ? { basis: 'refusal', refusal: refusalSite(stop, ctx) }
-    : { basis: 'session-read' };
+  // Reached only when the middleware was not read as refusing a stranger (the detector
+  // asks `gateStop` first). Whether it refuses is read from its code, not from which
+  // library it imports: `clerkMiddleware()` on its own makes every route public.
+  const evidence: Pick<GuardInfo, 'basis' | 'refusal'> = { basis: 'session-read' };
   for (const binding of ctx.imports.values()) {
     if (!binding.external) continue;
     const provider = authProviderForPackage(binding.module);
@@ -1232,7 +1088,7 @@ function middlewareGuard(ctx: DetectorContext): GuardInfo | null {
         line: 1,
         confidence: 'likely',
         // next-auth's `withAuth` and Clerk's older `authMiddleware` refuse by default.
-        ...(stop === null && LIBRARY_GATES.has(binding.local) ? { basis: 'library' as const } : evidence),
+        ...(LIBRARY_GATES.has(binding.local) ? { basis: 'library' as const } : evidence),
       };
     }
   }

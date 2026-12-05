@@ -39,6 +39,11 @@ export interface Stop {
   how: string;
   /** The refusal as written, trimmed. */
   snippet: string;
+  /**
+   * Paths the refusal is written to skip — `if (!user && !pathname.startsWith('/login'))`
+   * refuses strangers everywhere except under `/login`. A trailing `*` means "and below".
+   */
+  allow?: string[];
 }
 
 /** A check found at the top of a handler or in front of it. */
@@ -102,7 +107,7 @@ const SIGN_IN_PATH = /(log-?in|sign-?in|signin|\/auth\b|sso|\/account\/login)/i;
  * 404 is usually a missing record. A 401 needs no such help — it means "who are you?".
  */
 const IDENTITY_WORDS =
-  /\b(session|sessions|user|users|auth|authed|authenticated|authorization|authorized|authorised|token|tokens|bearer|viewer|principal|account|identity|claims|jwt|me|role|roles|admin|permission|permissions|signed|signedIn|login|cookie|apiKey|api_key|secret|owner|member|tenant|access|person|caller|isAdmin|can\w*|is_\w+)\b/;
+  /\b(headers?|session|sessions|user|users|auth|authed|authenticated|authorization|authorized|authorised|token|tokens|bearer|viewer|principal|account|identity|claims|jwt|me|role|roles|admin|permission|permissions|signed|signedIn|login|cookie|apiKey|api_key|secret|owner|member|tenant|access|person|caller|isAdmin|can\w*|is_\w+)\b/;
 
 /**
  * Whether code text is about who is calling. Read word by word with camelCase split, so
@@ -111,6 +116,18 @@ const IDENTITY_WORDS =
 function aboutIdentity(text: string): boolean {
   return IDENTITY_WORDS.test(text) || IDENTITY_WORDS.test(text.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase());
 }
+
+/** Condition text about the request's address, or about an optional check. */
+const ABOUT_ROUTING = /\b(path|pathname|url|originalUrl|baseUrl|nextUrl|route)\b|optional|allowAnonymous|anonymousAllowed|allowGuest/i;
+
+/** Values a caller sends: the body, the query string, the route's parameters, a form. */
+const CLIENT_INPUT = /\b(req|request|c\.req|ctx\.request|ctx\.req)\.(body|query|params)\b|searchParams|\.json\(\)|\.formData\(\)|\.param\(|\.query\(/;
+
+/** Names of things a caller presents as proof, rather than claims about who they are. */
+const CREDENTIAL = /token|secret|key|authori[sz]ation|password|passwd|jwt|cookie|signature|bearer|session|header/i;
+
+/** Comparing against something only the server knows: an env var or a named secret. */
+const SERVER_SECRET = /process\.env|\benv\.|\b[A-Z][A-Z0-9_]*(SECRET|TOKEN|KEY|PASSWORD)\b/;
 
 const ownStops = new WeakMap<Node, Stop | null>();
 const alwaysStops = new WeakMap<Node, Stop | null>();
@@ -179,6 +196,12 @@ function refusalKind(node: Node): string | null {
     }
     if (STATUS_404.test(text)) return 'answers not found';
     if (thrown && raisesRefusingClass(thrown)) return 'answers 401';
+    // `throw new UnauthorizedError()` whose status is set somewhere else, by name.
+    if (thrown && Node.isNewExpression(thrown)) {
+      const cls = thrown.getExpression().getText();
+      if (/(Unauthori[sz]ed|Unauthenticated|NotAuthenticated)/.test(cls)) return 'answers 401';
+      if (/Forbidden/.test(cls)) return 'answers 403';
+    }
     return null;
   }
   if (!Node.isCallExpression(node) && !Node.isNewExpression(node)) return null;
@@ -203,7 +226,24 @@ function refusalKind(node: Node): string | null {
     return null;
   }
   if (name === 'notFound') return 'answers not found';
-  if (!ANSWER_CALLS.has(name)) return null;
+  // `reject(new AuthenticationError(…))`, `next(new UnauthorizedError())` — the error's
+  // class says what the answer is (#265).
+  if ((name === 'reject' || name === 'next') && Node.isCallExpression(node)) {
+    const raised = node.getArguments()[0];
+    if (raised && Node.isNewExpression(raised)) {
+      const cls = raised.getExpression().getText();
+      if (raisesRefusingClass(raised) || /(Unauthori[sz]ed|Unauthenticated|NotAuthenticated)/.test(cls)) return 'answers 401';
+      if (/Forbidden/.test(cls)) return 'answers 403';
+    }
+  }
+  // A log line is not an answer: `console.error('Unauthorized …')`.
+  if (/^(console|logger|log|this\.logger|this\.log)\./.test(node.getExpression().getText())) return null;
+  if (!ANSWER_CALLS.has(name)) {
+    // The status handed to a helper: `return errorResponse('Unauthorized', 401)`.
+    const status = node.getArguments().find((a) => Node.isNumericLiteral(a) && /^(401|403)$/.test(a.getText()));
+    if (status) return status.getText() === '401' ? 'answers 401' : 'answers 403';
+    return null;
+  }
   const text = node.getText();
   if (STATUS_401.test(text)) return 'answers 401';
   if (STATUS_403.test(text)) return 'answers 403';
@@ -252,6 +292,9 @@ function lastName(node: Node): string | null {
  * about something else entirely (`mode === 'production'`, `origin && origin !== X`).
  */
 export function shapeOf(cond: Node): 'absent' | 'present' | 'other' {
+  // About *where* the request is going, or about whether a check is wanted at all — never
+  // about who is calling. `!PUBLIC.includes(req.path)` must not read as "no identity".
+  if (ABOUT_ROUTING.test(cond.getText())) return 'other';
   if (Node.isParenthesizedExpression(cond) || Node.isAsExpression(cond) || Node.isNonNullExpression(cond)) {
     return shapeOf(cond.getExpression());
   }
@@ -319,7 +362,8 @@ export function shapeOf(cond: Node): 'absent' | 'present' | 'other' {
  * on this door. `try { verify(token) } catch { return 401 }` is lost to this rule and
  * comes out "couldn't tell", which is the direction this tool can afford to be wrong in.
  */
-function reachedByStranger(node: Node, fn: Node, kind: string): boolean {
+function reachedByStranger(node: Node, fn: Node, kind: string, allow?: string[]): boolean {
+  if (!endsTheRequest(node, fn)) return false;
   const conditions: Node[] = [];
   let child: Node = node;
   let parent = node.getParent();
@@ -327,8 +371,17 @@ function reachedByStranger(node: Node, fn: Node, kind: string): boolean {
     if (Node.isIfStatement(parent)) {
       const cond = parent.getExpression();
       if (child === parent.getThenStatement()) {
-        if (shapeOf(cond) !== 'absent') return false;
-        conditions.push(cond);
+        if (shapeOf(cond) === 'absent') {
+          conditions.push(cond);
+        } else {
+          // `if (!user && !pathname.startsWith('/login'))` — refuses strangers everywhere
+          // except the paths it names. The paths are kept; the rest must be about identity.
+          const split = splitAllowTerms(cond);
+          if (!split || split.rest.some((term) => shapeOf(term) !== 'absent')) return false;
+          if (split.rest.length === 0 && split.allow.length === 0) return false;
+          allow?.push(...split.allow);
+          conditions.push(...split.rest);
+        }
       } else if (child === parent.getElseStatement()) {
         if (shapeOf(cond) !== 'present') return false;
         conditions.push(cond);
@@ -361,6 +414,9 @@ function reachedByStranger(node: Node, fn: Node, kind: string): boolean {
     child = parent;
     parent = parent.getParent();
   }
+  // "Identity" the caller typed into the request is not identity: `const { userId } =
+  // await req.json(); if (!userId) return 401` lets anybody in who sends a userId.
+  if (conditions.some(trustsClient)) return false;
   if (kind === 'answers 403' || kind === 'answers not found') {
     // Not about identity by themselves: the condition (or, for a 403, the refusal's
     // own words) has to say it is about who is calling.
@@ -392,6 +448,187 @@ function conditional(node: Node, fn: Node): boolean {
     parent = parent.getParent();
   }
   return false;
+}
+
+/** The terms of an `a && b && c` chain. */
+function andTerms(cond: Node): Node[] {
+  if (Node.isParenthesizedExpression(cond)) return andTerms(cond.getExpression());
+  if (Node.isBinaryExpression(cond) && cond.getOperatorToken().getKind() === SyntaxKind.AmpersandAmpersandToken) {
+    return [...andTerms(cond.getLeft()), ...andTerms(cond.getRight())];
+  }
+  return [cond];
+}
+
+/**
+ * Splits a condition into the paths it skips and the rest: `!user && !path.startsWith
+ * ('/login')` → allow `/login/*`, rest `!user`. `null` when a routing term cannot be read
+ * as a list of paths, because then which doors it covers is not known.
+ */
+function splitAllowTerms(cond: Node): { allow: string[]; rest: Node[] } | null {
+  const allow: string[] = [];
+  const rest: Node[] = [];
+  for (const term of andTerms(cond)) {
+    if (!ABOUT_ROUTING.test(term.getText())) {
+      rest.push(term);
+      continue;
+    }
+    let inner: Node = term;
+    while (Node.isParenthesizedExpression(inner)) inner = inner.getExpression();
+    if (!Node.isPrefixUnaryExpression(inner) || inner.getOperatorToken() !== SyntaxKind.ExclamationToken) return null;
+    const paths = allowListPaths(inner.getOperand());
+    if (!paths) return null;
+    allow.push(...paths);
+  }
+  return { allow, rest };
+}
+
+/** The pieces of a condition joined by `&&`, `||` and `!`. */
+function termsOf(cond: Node): Node[] {
+  let node = cond;
+  while (Node.isParenthesizedExpression(node) || (Node.isPrefixUnaryExpression(node) && node.getOperatorToken() === SyntaxKind.ExclamationToken)) {
+    node = Node.isParenthesizedExpression(node) ? node.getExpression() : (node as unknown as { getOperand(): Node }).getOperand();
+  }
+  if (Node.isBinaryExpression(node)) {
+    const op = node.getOperatorToken().getKind();
+    if (op === SyntaxKind.AmpersandAmpersandToken || op === SyntaxKind.BarBarToken) {
+      return [...termsOf(node.getLeft()), ...termsOf(node.getRight())];
+    }
+  }
+  return [node];
+}
+
+/**
+ * Whether a condition rests on a value the caller sent, without comparing it to a secret
+ * only the server knows. `if (!userId)` with `userId` from the body is such a condition;
+ * `if (req.query.secret !== process.env.CRON_SECRET)` is not.
+ */
+function trustsClient(cond: Node): boolean {
+  // A condition that compares against a server-side secret is checking a credential the
+  // caller sent, which is the whole point of the check.
+  if (SERVER_SECRET.test(cond.getText())) return false;
+  for (const term of termsOf(cond)) {
+    // A credential the caller sends (a token, a key, an auth header) is what a check
+    // verifies; an identity claim (`userId`, `ownerId`, `role`) is what it must not trust.
+    if (CREDENTIAL.test(term.getText())) continue;
+    if (!dependsOnClientInput(term)) continue;
+    if (Node.isBinaryExpression(term) && SERVER_SECRET.test(term.getText())) continue;
+    return true;
+  }
+  return false;
+}
+
+function dependsOnClientInput(term: Node): boolean {
+  if (CLIENT_INPUT.test(term.getText())) return true;
+  const ids = Node.isIdentifier(term) ? [term] : term.getDescendantsOfKind(SyntaxKind.Identifier);
+  for (const id of ids.slice(0, 12)) {
+    let defs: Node[] = [];
+    try {
+      defs = id.getDefinitionNodes();
+    } catch {
+      continue;
+    }
+    for (const def of defs) {
+      const decl = Node.isVariableDeclaration(def) ? def : def.getFirstAncestor((a) => Node.isVariableDeclaration(a));
+      const init = decl && Node.isVariableDeclaration(decl) ? decl.getInitializer() : undefined;
+      if (init && CLIENT_INPUT.test(init.getText())) return true;
+    }
+  }
+  return false;
+}
+
+/** Calls that end a request on their own, by throwing: Next.js's `redirect()`, SvelteKit's `error()`. */
+const THROWING_HELPERS = new Set(['redirect', 'notFound', 'error', 'redirectToSignIn', 'redirectToLogin', 'reject', 'abort']);
+
+/**
+ * Whether a refusal actually stops the handler. `if (!user) { res.status(401).json(…) }`
+ * followed by a database write answers 401 *and does the write* — the most common way an
+ * agent-written check fails. Throws and returns end it; so does falling off the end of
+ * the function, or a `return` after the refusal in the same block.
+ */
+function endsTheRequest(node: Node, fn: Node): boolean {
+  if (Node.isThrowStatement(node)) return true;
+  if (Node.isCallExpression(node) || Node.isNewExpression(node)) {
+    const callee = node.getExpression();
+    if (Node.isIdentifier(callee) && THROWING_HELPERS.has(callee.getText())) return true;
+    if (Node.isPropertyAccessExpression(callee) && callee.getName() === 'protect') return true;
+  }
+  let child: Node = node;
+  let parent = node.getParent();
+  while (parent && parent !== fn) {
+    if (Node.isReturnStatement(parent) || Node.isThrowStatement(parent)) return true;
+    if (Node.isArrowFunction(parent) && child === parent.getBody()) return true;
+    if (Node.isBlock(parent) || Node.isSourceFile(parent)) {
+      const siblings = parent.getStatements();
+      const after = siblings.slice(siblings.indexOf(child as never) + 1);
+      if (after.length > 0) return Node.isReturnStatement(after[0]) || Node.isThrowStatement(after[0]);
+    }
+    child = parent;
+    parent = parent.getParent();
+  }
+  // Fell off the end of the function: nothing after the refusal runs.
+  return true;
+}
+
+/**
+ * Whether a stranger can leave the function before reaching `node` — an earlier `return`
+ * or `next()` on a condition that is not "the caller has an identity". `if (!token)
+ * return null` before `throw new HttpError(401)` means the 401 is only for a bad token,
+ * and somebody who sends none is let through. Exits on an allow-list of paths and for
+ * CORS preflight are not counted here; `gateStop` reads those.
+ */
+function strangerLeavesBefore(node: Node, fn: Node): boolean {
+  let child: Node = node;
+  let parent = node.getParent();
+  while (parent && parent !== fn) {
+    if (Node.isBlock(parent)) {
+      const siblings = parent.getStatements();
+      for (const sibling of siblings.slice(0, siblings.indexOf(child as never))) {
+        if (exitsForAStranger(sibling, fn)) return true;
+      }
+    }
+    child = parent;
+    parent = parent.getParent();
+  }
+  return false;
+}
+
+function exitsForAStranger(statement: Node, fn: Node): boolean {
+  const exits: Node[] = [];
+  const visit = (n: Node) => {
+    if (n !== statement && isFunctionLike(n)) return;
+    if (Node.isReturnStatement(n)) exits.push(n);
+    else if (Node.isCallExpression(n) && /^(next|done)$/.test(n.getExpression().getText())) exits.push(n);
+    n.forEachChild(visit);
+  };
+  visit(statement);
+  for (const exit of exits) {
+    if (containsRefusal(exit)) continue;
+    let ok = false;
+    let child: Node = exit;
+    let parent = exit.getParent();
+    while (parent && parent !== fn && !ok) {
+      if (Node.isIfStatement(parent)) {
+        const cond = parent.getExpression();
+        const shape = shapeOf(cond);
+        if (child === parent.getThenStatement()) {
+          ok = shape === 'present' || allowListPaths(cond) !== null || preflight(cond) || containsRefusal(child);
+        } else if (child === parent.getElseStatement()) {
+          ok = shape === 'absent';
+        }
+      }
+      if (parent === statement) break;
+      child = parent;
+      parent = parent.getParent();
+    }
+    if (!ok) return true;
+  }
+  return false;
+}
+
+/** `req.method === 'OPTIONS'` — a CORS preflight, which carries no identity by design. */
+function preflight(cond: Node): boolean {
+  const text = cond.getText();
+  return /\bmethod\b/.test(text) && /OPTIONS|HEAD/.test(text) && !/GET|POST|PUT|PATCH|DELETE/.test(text);
 }
 
 function stopAt(node: Node, how: string): Stop {
@@ -449,7 +686,10 @@ function scanForRefusal(fn: Node, hops: number): Stop | null {
     }
     const kind = refusalKind(child);
     if (kind) {
-      if (reachedByStranger(child, fn, kind)) found = stopAt(child, kind);
+      const allow: string[] = [];
+      if (reachedByStranger(child, fn, kind, allow) && !strangerLeavesBefore(child, fn)) {
+        found = { ...stopAt(child, kind), ...(allow.length > 0 ? { allow } : {}) };
+      }
       if (Node.isThrowStatement(child) || found) traversal.skip();
       return;
     }
@@ -459,11 +699,11 @@ function scanForRefusal(fn: Node, hops: number): Stop | null {
     if (!callee || callee === fn) return;
     if (!conditional(child, fn)) {
       const inner = refusalIn(callee, hops - 1);
-      if (inner) found = inner;
+      if (inner && !strangerLeavesBefore(child, fn)) found = inner;
       return;
     }
     const always = alwaysRefuses(callee);
-    if (always && reachedByStranger(child, fn, always.how)) found = always;
+    if (always && reachedByStranger(child, fn, always.how) && !strangerLeavesBefore(child, fn)) found = always;
   });
   return found;
 }
@@ -565,12 +805,21 @@ function exits(statement: Node): boolean {
  * `requireAgent` is a check can be verified against what the handler really calls.
  */
 export function stopAtTop(handler: Node): TopReading {
-  const statements = bodyStatements(handler);
+  const body = bodyStatements(handler);
   const firstCalls: string[] = [];
-  if (!statements) return { check: null, firstCalls };
+  if (!body) return { check: null, firstCalls };
+  // `try { … } catch { return 500 }` around the whole handler is how agents write it; the
+  // top of the handler is the top of the `try`.
+  const statements = body.flatMap((statement) =>
+    Node.isTryStatement(statement) ? statement.getTryBlock().getStatements() : [statement],
+  );
 
   for (const statement of statements.slice(0, TOP_STATEMENTS)) {
     if (Node.isIfStatement(statement)) {
+      // `if (refuseAnonymous(req, res)) return;` — the helper answers 401 itself and
+      // reports that it did; the handler only stops. The helper's refusal is the check.
+      const helper = checkingHelper(statement);
+      if (helper) return { check: helper, firstCalls };
       const stop = refusalInStatement(statement, handler);
       if (stop) return { check: { name: handlerRefusalName(stop.how), callLine: null, stop, direct: true }, firstCalls };
       if (exits(statement) || writesData(statement)) break;
@@ -603,6 +852,21 @@ export function stopAtTop(handler: Node): TopReading {
     if (Node.isReturnStatement(statement) || writesData(statement)) break;
   }
   return { check: null, firstCalls };
+}
+
+/** `if (helper(req, res)) return;` where `helper` refuses a stranger — that helper, as a check. */
+function checkingHelper(statement: Node): StopCheck | null {
+  if (!Node.isIfStatement(statement)) return null;
+  let cond: Node = statement.getExpression();
+  while (Node.isAwaitExpression(cond) || Node.isParenthesizedExpression(cond)) cond = cond.getExpression();
+  if (!Node.isCallExpression(cond)) return null;
+  const then = statement.getThenStatement();
+  const bare = (n: Node) => Node.isReturnStatement(n) && !n.getExpression();
+  if (!(bare(then) || (Node.isBlock(then) && then.getStatements().length === 1 && bare(then.getStatements()[0])))) return null;
+  const fn = projectFunction(cond.getExpression());
+  const stop = fn ? refusalIn(fn, 1) : null;
+  if (!stop) return null;
+  return { name: calleeName(cond.getExpression()) ?? 'a check', callLine: cond.getStartLineNumber(), stop, direct: false };
 }
 
 /** A refusal inside one statement of `fn`, read with `fn`'s conditions. */
@@ -695,18 +959,23 @@ export interface GateReading {
  * early on a condition this cannot read makes the whole gate unclear — those doors are
  * "couldn't tell", never "checked".
  */
-export function gateStop(fn: Node): GateReading | null {
+export function gateStop(fn: Node, hops = 1): GateReading | null {
   const statements = bodyStatements(fn);
   if (!statements) return null;
-  const stop = refusalIn(fn, 1);
+  const stop = refusalIn(fn, hops);
   if (!stop) return null;
 
-  const allow: string[] = [];
-  let allowLine: number | null = null;
+  const allow: string[] = [...(stop.allow ?? [])];
+  let allowLine: number | null = stop.allow?.length ? stop.line : null;
   let unclear = false;
+  // Only a refusal written inside this function marks where its waved-through exits end;
+  // one in a helper (even a helper above it in the file) leaves every statement to read.
+  const inside =
+    stop.file === fn.getSourceFile().getFilePath() &&
+    stop.line >= fn.getStartLineNumber() &&
+    stop.line <= fn.getEndLineNumber();
   for (const statement of statements) {
-    if (statement.getStartLineNumber() >= stop.line && statement.getSourceFile().getFilePath() === stop.file) break;
-    if (statement.getEndLineNumber() >= stop.line && statement.getSourceFile().getFilePath() === stop.file) break;
+    if (inside && statement.getEndLineNumber() >= stop.line) break;
     if (!Node.isIfStatement(statement)) continue;
     const then = statement.getThenStatement();
     if (!exitsOrContinues(then)) continue;
@@ -782,6 +1051,13 @@ function allowListPaths(cond: Node): string[] | null {
       return [`${prefix.replace(/\/$/, '')}/*`];
     }
     return null;
+  }
+  // `PUBLIC.some((p) => pathname.startsWith(p))` — every entry, and everything under it.
+  if (method === 'some' && arg && (Node.isArrowFunction(arg) || Node.isFunctionExpression(arg))) {
+    const text = arg.getBody()?.getText() ?? '';
+    if (!/\.startsWith\(\s*\w+\s*\)/.test(text) || !/path|url|pathname/i.test(text)) return null;
+    const entries = stringsIn(callee.getExpression(), 0);
+    return entries ? entries.map((entry) => `${entry.replace(/\/$/, '')}/*`) : null;
   }
   if (method !== 'has' && method !== 'includes') return null;
   return stringsIn(callee.getExpression(), 0);
@@ -859,7 +1135,9 @@ export function allowCovers(entry: string, route: string): boolean {
  * What a refusal written in the handler itself is called on screen. Named after what it
  * does, because the function holding it is called `GET` or `POST` and "protected by
  * POST" tells a reader nothing (#190). Matches the older detector's `a 401 in the
- * handler`, so the two readings of one refusal merge into one check.
+ * handler`, so the two readings of one refusal merge into one check. `model/access.ts`
+ * recognises these names (it cannot import this file) to tell a door's own refusal from
+ * a named check.
  */
 export function handlerRefusalName(how: string): string {
   if (how === 'answers 401') return 'a 401 in the handler';
@@ -867,11 +1145,6 @@ export function handlerRefusalName(how: string): string {
   if (how === 'redirects to sign-in') return 'a sign-in redirect in the handler';
   if (how === 'answers not found') return 'a not-found answer in the handler';
   return 'a refusal in the handler';
-}
-
-/** Whether a guard's name is one `handlerRefusalName` gave it. */
-export function isHandlerRefusal(name: string): boolean {
-  return /^a (401|403|sign-in redirect|not-found answer|refusal) in the handler$/.test(name);
 }
 
 /**

@@ -1168,6 +1168,13 @@ function applyGuards(
         if (gated.has(head(guard.guard.name))) continue;
         const reach = guardConfidence(endpoint, guard);
         if (!reach) continue;
+        // A check found where it is *defined* reaches a door only through a call the
+        // reference walk can see. Sharing a file with an inline handler is not a call:
+        // `function deny(res) { return res.status(401) }` at the top of server.ts was
+        // being lent to every route registered below it (WP2 review).
+        if (guard.definitionSite && guard.nodeId && !guard.nodeId.startsWith('file:') && !endpoint.handlerIds.has(guard.nodeId)) {
+          continue;
+        }
         // Two questions, and only one of them was being asked. `guardConfidence` answers
         // *does this check cover this route* — certain when the check is written on the
         // handler the router named. The detector's own grade answers *is this a check at

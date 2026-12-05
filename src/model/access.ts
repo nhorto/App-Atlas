@@ -58,6 +58,9 @@ const PAID_CATEGORIES = new Set(['ai', 'payments', 'email', 'sms']);
 /** Calls that only read who is signed in. Never a check on their own. */
 const SESSION_READERS = /(^|\.)(getServerSession|getServerAuthSession|auth|getAuth|getSession|getUser|currentUser|getCurrentUser|validateRequest|ClerkExpressWithAuth|clerkMiddleware)$/;
 
+/** Function names that sound like they decide who may come in. Only ever used to *withhold* red. */
+const CHECK_LIKE = /auth|session|user|guard|protect|verify|require|assert|check|permission|role|admin|token|login|sign|access|owner|member|tenant/i;
+
 /** Names the stop-the-caller reader gives a refusal written in the handler itself. */
 const HANDLER_REFUSAL = /^a (401|403|sign-in redirect|not-found answer|refusal) in the handler$/;
 
@@ -231,7 +234,7 @@ function decide(
   if (meta.allowListed) {
     return {
       verdict: 'intended-open',
-      reason: `the app-wide check (${meta.allowListed.check}) lets this path through by name, at ${where(meta.allowListed)}`,
+      reason: `the app-wide check${meta.allowListed.check === 'an app-wide check' ? '' : ` (${meta.allowListed.check})`} lets this path through by name, at ${where(meta.allowListed)}`,
       receipt: [site(meta.allowListed.path, meta.allowListed.line)],
       source: 'code',
     };
@@ -343,6 +346,12 @@ function openOrUnknown(
   if (!OPEN_CAPABLE.has(meta.framework)) {
     return unknown(`nothing found turns a stranger away, but App Atlas doesn't read ${meta.framework} routing closely enough yet to say the door is open`);
   }
+  // Something check-like is called first and nothing showed it refusing — a package App
+  // Atlas couldn't read, or a helper it couldn't follow. Not proof of an open door.
+  const suspect = (meta.firstCalls ?? []).find((call) => CHECK_LIKE.test(call.split('.').pop() ?? call));
+  if (suspect) {
+    return unknown(`calls ${suspect} first, and App Atlas couldn't follow it far enough to tell whether it turns strangers away`);
+  }
   if (meta.handlerIsScope) {
     return unknown("nothing in the handler turns a stranger away, but App Atlas couldn't follow the handler on its own to see what it does");
   }
@@ -377,11 +386,16 @@ interface Convention {
   reason: string;
 }
 
-const SIGN_IN_LAST =
-  /^(log-?in|sign-?in|signin|sign-?up|signup|register|log-?out|sign-?out|signout|forgot-?password|reset-?password|password-?reset|refresh|refresh-?token|verify-?email|magic-?link)$/i;
+/** Words that mean signing in wherever they appear as the last segment. */
+const SIGN_IN_LAST = /^(log-?in|sign-?in|signin|sign-?up|signup|forgot-?password|reset-?password|password-?reset|magic-?link)$/i;
 const SIGN_OUT_LAST = /^(log-?out|sign-?out|signout)$/i;
-const AUTH_SEGMENT = /^(auth|oauth|sso|session|login|signin)$/i;
-const AUTH_STEP_LAST = /^(start|verify|token|confirm|code|callback|exchange|otp)$/i;
+/**
+ * Words that mean a sign-in step only under an auth segment, or at the top of the API:
+ * `/api/auth/refresh` and `/register` are; `/api/feeds/refresh` and
+ * `/api/devices/register` are not.
+ */
+const AUTH_STEP_LAST = /^(register|refresh|refresh-?token|verify|verify-?email|start|token|confirm|code|callback|exchange|otp)$/i;
+const AUTH_SEGMENT = /^(auth|oauth|sso)$/i;
 const HEALTH = /^\/(api\/)?(v\d+\/)?(health|healthz|healthcheck|health-check|ping|ready|readyz|livez|live|alive|status|version)$/i;
 const TOKEN_PARAM = /^(token|magic[-_]?token|magic[-_]?link|otp|nonce|invite[-_]?token|login[-_]?token)$/i;
 
@@ -409,7 +423,9 @@ export function conventionFor(meta: EndpointMeta): Convention | null {
   if (SIGN_OUT_LAST.test(last)) {
     return { kind: 'sign-in', reason: "signing out — it only ends the caller's own session" };
   }
-  if (SIGN_IN_LAST.test(last) || (AUTH_STEP_LAST.test(last) && segments.slice(0, -1).some((s) => AUTH_SEGMENT.test(s)))) {
+  const head = segments.slice(0, -1).filter((s) => !/^(api|v\d+)$/i.test(s));
+  const authStep = AUTH_STEP_LAST.test(last) && (head.some((s) => AUTH_SEGMENT.test(s)) || (head.length === 0 && /^(register|refresh|verify-?email)$/i.test(last)));
+  if (SIGN_IN_LAST.test(last) || authStep) {
     return { kind: 'sign-in', reason: 'part of signing in — it has to work for someone who is not signed in yet' };
   }
   if (read && HEALTH.test(route)) {

@@ -567,7 +567,11 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
   // The one access verdict per door (checked / open on purpose / couldn't tell / open),
   // built from everything stamped above. Every surface reads `meta.access` and nothing
   // else, so the CLI, ATLAS.md, the browser and MCP cannot disagree about a door.
-  const unreadRouteFindings = findings.filter((f): f is RouteUnreadFinding => f.type === 'route-unread');
+  // Registrations in test files say nothing about how the app registers its routes.
+  const testFiles = new Set(nodes.filter((n) => n.kind === 'file' && n.zone === 'test').map((n) => n.path));
+  const unreadRouteFindings = findings.filter(
+    (f): f is RouteUnreadFinding => f.type === 'route-unread' && !testFiles.has(f.path),
+  );
   const accessGate = accessGateFor(nodes, {
     frameworks: project.frameworks,
     unreadFrameworks: frameworksWithoutRouteReader(project.frameworks),
