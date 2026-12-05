@@ -1,0 +1,6 @@
+{
+  "name": "wp2hono-fixture",
+  "private": true,
+  "version": "0.0.0",
+  "dependencies": { "hono": "^4.6.0" }
+}

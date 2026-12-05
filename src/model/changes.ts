@@ -176,13 +176,22 @@ function diffDoors(
     const old = before.get(node.id);
     if (!old) {
       doors.newTotal++;
-      if (meta.open?.kind === 'worth-a-look') doors.newOpen.push(toDoorChange(node, meta));
+      // A red door is new and open; a door App Atlas couldn't tell about is new and is
+      // counted in `newTotal`, never called open.
+      if (meta.access ? meta.access.verdict === 'open' : meta.open?.kind === 'worth-a-look') {
+        doors.newOpen.push(toDoorChange(node, meta));
+      } else if (meta.access?.verdict === 'unknown' && !meta.declaredInTest) {
+        (doors.newUnclear ??= []).push(toDoorChange(node, meta));
+      }
       continue;
     }
 
     const oldMeta = old.meta as unknown as EndpointMeta;
-    const wasChecked = (oldMeta.guards ?? []).length > 0;
-    if (wasChecked && (meta.guards ?? []).length === 0) doors.lostCheck.push(toDoorChange(node, meta));
+    // Verdicts when both runs have them; an atlas from before verdicts is compared the
+    // old way, so upgrading is never reported as a lost check.
+    const both = Boolean(oldMeta.access && meta.access);
+    const checkedIn = (m: EndpointMeta) => (both ? m.access?.verdict === 'checked' : (m.guards ?? []).length > 0);
+    if (checkedIn(oldMeta) && !checkedIn(meta)) doors.lostCheck.push(toDoorChange(node, meta));
   }
 
   for (const node of previousNodes) {
@@ -193,6 +202,7 @@ function diffDoors(
   }
 
   doors.newOpen.sort(byWeightThenName);
+  doors.newUnclear?.sort(byWeightThenName);
   doors.lostCheck.sort(byWeightThenName);
   doors.removed.sort(byWeightThenName);
   return doors;
@@ -290,9 +300,19 @@ export function describeChanges(changes: AtlasChanges | null | undefined): Chang
     notes.push({
       text:
         doors.newTotal === open
-          ? `${plural(open, 'new door', 'new doors')} since the last run, with no auth check App Atlas can see`
-          : `${plural(doors.newTotal, 'new door', 'new doors')} since the last run — ${open} of them with no auth check App Atlas can see`,
+          ? `${plural(open, 'new door', 'new doors')} since the last run, open to anyone`
+          : `${plural(doors.newTotal, 'new door', 'new doors')} since the last run — ${open} of them open to anyone`,
       doors: doors.newOpen,
+    });
+  }
+  const unclear = doors.newUnclear ?? [];
+  if (unclear.length > 0) {
+    notes.push({
+      text:
+        unclear.length === doors.newTotal
+          ? `${plural(unclear.length, 'new door', 'new doors')} since the last run, and App Atlas couldn't tell who can use ${unclear.length === 1 ? 'it' : 'them'}`
+          : `${plural(unclear.length, 'new door', 'new doors')} App Atlas couldn't tell who can use`,
+      doors: unclear,
     });
   }
   if (doors.lostCheck.length > 0) {

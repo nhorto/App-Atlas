@@ -136,6 +136,44 @@ export function constantString(node: Node | undefined, depth = 0): string | null
 }
 
 /**
+ * The whole string a constant expression stands for, or `null` when any part of it is
+ * not fixed.
+ *
+ * `constantString` is happy with the head of a template — enough to name a host — and
+ * that is wrong for a route: `app.post(AUTH_ROUTES.login, …)` needs `/api/auth/login`,
+ * all of it, or nothing. Follows `const`s and `as const` objects across files the same
+ * way, and joins a template only when every piece of it resolves.
+ */
+export function exactConstantString(node: Node | undefined, depth = 0): string | null {
+  if (!node || depth > MAX_CONST_HOPS) return null;
+  const literal = literalString(node);
+  if (literal !== null) return literal;
+  if (Node.isAsExpression(node) || Node.isParenthesizedExpression(node) || Node.isSatisfiesExpression(node)) {
+    return exactConstantString(node.getExpression(), depth);
+  }
+  if (Node.isTemplateExpression(node)) {
+    let out = node.getHead().getLiteralText();
+    for (const span of node.getTemplateSpans()) {
+      const value = exactConstantString(span.getExpression(), depth + 1);
+      if (value === null) return null;
+      out += value + span.getLiteral().getLiteralText();
+    }
+    return out;
+  }
+  if (Node.isBinaryExpression(node) && node.getOperatorToken().getKind() === SyntaxKind.PlusToken) {
+    const left = exactConstantString(node.getLeft(), depth + 1);
+    const right = left === null ? null : exactConstantString(node.getRight(), depth + 1);
+    return left !== null && right !== null ? left + right : null;
+  }
+  if (Node.isIdentifier(node)) return exactConstantString(constantValue(node), depth + 1);
+  if (Node.isPropertyAccessExpression(node)) {
+    const object = objectBehind(node.getExpression(), depth);
+    return object ? exactConstantString(objectProp(object, node.getName()), depth + 1) : null;
+  }
+  return null;
+}
+
+/**
  * The initializer of the `const` an identifier refers to, wherever it was declared.
  *
  * `getDefinitionNodes` is the compiler's own answer, so an import resolves to the
@@ -154,9 +192,9 @@ function constantValue(id: Node): Node | undefined {
 }
 
 /** The object literal a name stands for, so `EXPECTED.feedLatest` can be read. */
-function objectBehind(node: Node, depth: number): ObjectLiteralExpression | null {
+export function objectBehind(node: Node, depth: number): ObjectLiteralExpression | null {
   if (Node.isObjectLiteralExpression(node)) return node;
-  if (Node.isAsExpression(node) || Node.isParenthesizedExpression(node)) {
+  if (Node.isAsExpression(node) || Node.isParenthesizedExpression(node) || Node.isSatisfiesExpression(node)) {
     return objectBehind(node.getExpression(), depth);
   }
   if (depth >= MAX_CONST_HOPS) return null;

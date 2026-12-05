@@ -328,6 +328,10 @@ async function produceAtlas(
   const carried = {
     ...(atlas.meta.stats.unreadLanguages?.length ? { unreadLanguages: atlas.meta.stats.unreadLanguages } : {}),
     ...(atlas.meta.stats.unreadFrameworks?.length ? { unreadFrameworks: atlas.meta.stats.unreadFrameworks } : {}),
+    // The access gate and the unread-registration count are facts about the run, not the
+    // nodes, and would vanish in this recount the same way (WP2).
+    ...(atlas.meta.stats.accessGate ? { accessGate: atlas.meta.stats.accessGate } : {}),
+    ...(atlas.meta.stats.unreadRoutes ? { unreadRoutes: atlas.meta.stats.unreadRoutes } : {}),
   };
   atlas.meta.stats = { ...computeStats(atlas.nodes, atlas.edges), ...carried };
 
@@ -751,6 +755,18 @@ function scopeLine(atlas: Atlas): string {
   if (s.services > 0) parts.push(`${s.services} ${plural(s.services, 'service', 'services')}`);
 
   const line = pc.dim(parts.join(pc.dim(' · ')));
+  // The access verdicts, when the atlas has them — the same four numbers the summary
+  // and every other surface quote, so a monorepo's table cannot disagree with the
+  // app's own screen. "Couldn't tell" is never folded into "open".
+  const access = s.access;
+  const doors = access ? access.checked + access.intendedOpen + access.unknown + access.open : 0;
+  if (access && doors > 0) {
+    if (s.accessGate && !s.accessGate.readable) {
+      return `${line}  ${pc.yellow("can't read how this app registers routes yet")}`;
+    }
+    const text = `${access.checked} checked · ${access.intendedOpen} open on purpose · ${access.unknown} couldn't tell · ${access.open} open`;
+    return `${line}  ${access.open > 0 ? pc.yellow(text) : pc.dim(text)}`;
+  }
   if (s.routes === 0) return line;
   // Short enough for a table, and never greener than the truth: a repo whose checks
   // are hidden in a file we could not parse must not read as a clean bill of health.

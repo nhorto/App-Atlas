@@ -109,6 +109,11 @@ export interface EndpointFinding {
    * up the hierarchy and in another file.
    */
   handlerOwner?: string | null;
+  /**
+   * The functions the handler calls first, before it writes anything or returns — what
+   * an `atlas.json` `guards` list is checked against. Names as written.
+   */
+  firstCalls?: string[];
 }
 
 /** A third party the app talks to. */
@@ -245,8 +250,34 @@ export interface GuardFinding {
    * explains an empty lock column, and never as a lock.
    */
   parsesOnly?: boolean;
+  /**
+   * An app-wide check that lets some paths through by name — a Fastify app's `onRequest` hook
+   * returns early for the paths in its `PUBLIC` set. The paths, read out of the code, so
+   * the doors at them are told they are open on purpose rather than checked. A trailing
+   * `*` means "and everything under it".
+   */
+  except?: string[];
+  /** Where that allow-list is written, for the receipt. */
+  exceptAt?: { path: string; line: number };
+  /**
+   * The check lets some requests through on a condition App Atlas could not read, so it
+   * cannot say which doors it really covers. Those doors become "couldn't tell".
+   */
+  exceptUnread?: boolean;
   /** The atlas node that implements the check, for the `protected-by` edge. */
   sourceId: string;
+}
+
+/**
+ * A route registration App Atlas saw but could not read the address of —
+ * `app.get(buildPath(x), handler)`. Counted so the access gate can say "I can't read how
+ * this app registers routes yet" instead of reporting a handful of doors as the app.
+ */
+export interface RouteUnreadFinding {
+  type: 'route-unread';
+  framework: string;
+  path: string;
+  line: number;
 }
 
 /**
@@ -791,7 +822,8 @@ export type BoundaryFinding =
   | MountMethodFinding
   | RouteHelperFinding
   | HelperRouteCallFinding
-  | GlobalPrefixFinding;
+  | GlobalPrefixFinding
+  | RouteUnreadFinding;
 
 /**
  * Where one of a helper's arguments sits in the list its callers write (#229).

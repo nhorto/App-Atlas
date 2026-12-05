@@ -351,13 +351,13 @@ test('a count that is really a ceiling says so', async () => {
 
 test('a guard reached through other code is named by the check, not the route to it', () => {
   // `requireOwner → auth` as the subject of a sentence produces a line nobody can read,
-  // and the real ones run to four segments beginning with a component name.
+  // and the real ones run to four segments beginning with a component name. With access
+  // verdicts the step says the verdict — the check by name, and the line that refuses.
   const guards = tours.flatMap((tour) => tour.steps).filter((step) => step.title === 'What is guarding it');
-  const chained = guards.filter((step) => /reaches it through/.test(step.body));
-  assert.ok(chained.length > 0, 'this fixture guards a door through a wrapper');
-  for (const step of chained) {
+  assert.ok(guards.length > 0, 'this fixture has checked doors');
+  for (const step of guards) {
     assert.doesNotMatch(step.body, /^\S+ → /, 'the sentence does not open with a call chain');
-    assert.match(step.body, /^\S+ checks the caller/);
+    assert.match(step.body, /^Checked: [^,]+, \S+:\d+\.$/);
   }
 });
 
@@ -365,7 +365,9 @@ test('an open door that writes data ends its tour with the warning', () => {
   const tour = tours.find((t) => t.title.includes('createOrder'));
   const last = tour.steps[tour.steps.length - 1];
   assert.equal(last.tone, 'warn');
-  assert.match(last.body, /no auth check/);
+  // The stranger sentence: who can do what, and how far App Atlas followed the code.
+  assert.match(last.body, /^Open: anyone can call the server action createOrder and it will write to /);
+  assert.match(last.body, /nothing stops them\.$/);
 });
 
 test('a step never puts a written description in its own voice', () => {
@@ -460,8 +462,11 @@ const markdown = renderAtlasMarkdown(boundary);
 
 test('the export leads with the facts an agent can act on', () => {
   assert.match(markdown, /## By the numbers/);
-  assert.match(markdown, /\| POST \| \/api\/users \| Clerk \| yes \|/);
-  assert.match(markdown, /\*\*none found\*\*/, 'an unguarded door says so in the table');
+  // The verdict, with the check and the line that refuses — and never "none found".
+  assert.match(markdown, /\| POST \| \/api\/users \| checked: [^|]+ \(src\/app\/api\/users\/route\.ts:\d+\) \| yes \|/);
+  assert.match(markdown, /\| \*\*open\*\*: anyone can /, 'a door anyone can use says so in the table');
+  assert.match(markdown, /\| couldn't tell: /, 'a door App Atlas could not judge says so, with its reason');
+  assert.doesNotMatch(markdown, /none found/);
   assert.match(markdown, /## Database tables/);
   assert.match(markdown, /\*\*User\*\* — id: String, email: String, orders: Order\[\]/);
 });

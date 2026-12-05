@@ -145,8 +145,19 @@ export function renderAtlasMarkdown(graph: AtlasGraph, options: MarkdownOptions 
     out.push('');
     const auth = authHeadline(stats);
     if (auth) {
-      out.push(auth.tone === 'warn' ? `**${sentenceCase(auth.headline)}.** They are listed first.` : `${sentenceCase(auth.headline)}.`);
+      out.push(
+        stats.access
+          ? // With verdicts, the sentence is the count (or the honest gate), and the table
+            // below is in reading order: open, couldn't tell, open on purpose, checked.
+            `**${sentenceCase(auth.headline)}.**`
+          : auth.tone === 'warn'
+            ? `**${sentenceCase(auth.headline)}.** They are listed first.`
+            : `${sentenceCase(auth.headline)}.`,
+      );
       for (const caveat of auth.caveats) out.push(`- ${sentenceCase(caveat)}.`);
+      // What in the project's atlas.json matched nothing this run — an agent reading this
+      // file is the one most likely to fix it.
+      for (const problem of graph.meta.intentFile?.problems ?? []) out.push(`- ${problem}.`);
       out.push('');
     }
     out.push('| Kind | Route | Auth | Writes | Where |');
@@ -685,7 +696,22 @@ function mark(source: SummarySource): string {
  * learned to skim past.
  */
 function authCell(route: RouteInsight): string {
-  const provider = route.guards[0]?.provider ?? route.guards[0]?.name;
+  // The verdict, when the atlas has one: the same words every other screen uses. A door
+  // App Atlas could not tell about says so — it is never "none found".
+  if (route.access) {
+    const access = route.access;
+    if (access.verdict === 'checked') {
+      const at = access.receipt[0];
+      return `checked: ${access.check ?? 'a check'}${at?.path ? ` (${at.path}:${at.line})` : ''}`;
+    }
+    if (access.verdict === 'intended-open') return `open on purpose: ${tableSafe(access.reason)}`;
+    if (access.verdict === 'open') return `**open**: ${tableSafe(access.reason)}`;
+    return `couldn't tell: ${tableSafe(access.reason)}`;
+  }
+  // A library's name says more than `custom` when a door carries both — the Clerk call
+  // and the 401 written after it are one check seen twice.
+  const named = route.guards.find((g) => g.provider !== 'custom') ?? route.guards[0];
+  const provider = named?.provider ?? named?.name;
   switch (route.open?.kind) {
     case 'worth-a-look':
       return '**none found**';
@@ -698,6 +724,11 @@ function authCell(route: RouteInsight): string {
     default:
       return route.protection === 'likely' ? `${provider ?? 'a check'}?` : (provider ?? 'checked');
   }
+}
+
+/** A sentence that can sit in a Markdown table cell. */
+function tableSafe(text: string): string {
+  return text.replace(/\|/g, '\\|').replace(/\s+/g, ' ');
 }
 
 function sentenceCase(text: string): string {

@@ -260,6 +260,92 @@ export interface GuardInfo {
    * so the difference is carried all the way to the badge.
    */
   confidence: Confidence;
+  /**
+   * How we know this check turns a caller away. The access verdict (`DoorAccess`) reads
+   * this, because a name that sounds like a check is not the same as code that says no:
+   *
+   *   - `refusal`      — the code was read and it refuses (throws, 401/403, redirects
+   *                      to sign-in) when the caller has no identity or token.
+   *   - `library`      — an auth library's own check, which refuses by its contract.
+   *   - `session-read` — reads who is signed in. Not a check by itself: it only counts
+   *                      when something on the same path refuses a signed-out caller.
+   *   - `name`         — the function is named like a check and its body could not be
+   *                      read, so whether it refuses anybody is not known.
+   *
+   * Absent on guards from detectors that predate it; the access verdict treats those as
+   * checks unless the name is one that only reads the session.
+   */
+  basis?: 'refusal' | 'library' | 'session-read' | 'name';
+  /**
+   * Where the refusal itself is, when it is not at `path:line` — `requirePerson(c)` is
+   * called in the handler, and the `throw new HttpError(401)` is in `auth.ts`. This is
+   * the receipt a reader is sent to.
+   */
+  refusal?: CodeSite;
+}
+
+/**
+ * One door's answer to "can a stranger use this?" — the single verdict every screen
+ * shows (CLI summary, ATLAS.md, the browser and MCP), worked out once by the analyzer.
+ *
+ *   - `checked`       — code on the path stops a caller without identity or a token
+ *                       before the real work. Shown as "Checked: <check>, line N".
+ *   - `intended-open` — public by nature (sign-in, health checks, a public page, a
+ *                       webhook that verifies its sender) or declared public in
+ *                       `atlas.json`. Shown as "Open on purpose: <reason>".
+ *   - `unknown`       — nothing proves it either way. Shown as "Couldn't tell: <reason>".
+ *                       Never red and never counted as unprotected.
+ *   - `open`          — red. Only when App Atlas followed the whole path, found nothing
+ *                       that stops a stranger, and the door does something that matters
+ *                       (writes data, reads a store, calls a paid service).
+ */
+export type AccessVerdict = 'checked' | 'intended-open' | 'unknown' | 'open';
+
+/** A door's access verdict with its reason and the evidence for it. */
+export interface DoorAccess {
+  verdict: AccessVerdict;
+  /** One plain sentence a non-programmer can read. */
+  reason: string;
+  /** Evidence: the check (or the refusal inside it), or the path walked for `open`. */
+  receipt: CodeSite[];
+  /** Where the verdict came from: the code, a convention, or the project's `atlas.json`. */
+  source: 'code' | 'convention' | 'intent-file';
+  /** For `checked`: the name of the check, as written in the code — `requirePerson`. */
+  check?: string;
+  /**
+   * For `checked`: the check was recognised by a pattern (a framework's own name for a
+   * check, graded `likely`) rather than by reading code that refuses. Still a check,
+   * and said so in the headline's caveats, because a clean sweep must not read greener
+   * than its evidence (#116).
+   */
+  matched?: boolean;
+}
+
+/** How many doors got each access verdict. Doors the test suite declared are left out. */
+export interface AccessCounts {
+  checked: number;
+  /** Of the checked doors, how many rest only on a matched pattern (see `DoorAccess.matched`). */
+  matched?: number;
+  /**
+   * Of the doors App Atlas couldn't tell about, how many have a middleware in front that
+   * reads who is calling and refuses nobody (#237) — named in the headline's caveats.
+   */
+  identityOnly?: number;
+  intendedOpen: number;
+  unknown: number;
+  open: number;
+}
+
+/**
+ * Whether App Atlas can read how this app registers its routes well enough to give a
+ * safety headline at all. When it cannot, every door is "couldn't tell" and every
+ * surface says why instead of printing a count that would only describe what it missed.
+ */
+export interface AccessGate {
+  /** False when the headline is withheld. */
+  readable: boolean;
+  /** The plain sentence shown in place of a headline when `readable` is false. */
+  reason: string | null;
 }
 
 /** One environment variable and everywhere it is read. */
@@ -443,6 +529,36 @@ export interface EndpointMeta {
    * reported unrefused; this only says what the empty column means.
    */
   identityOnly?: string;
+  /**
+   * The one answer to "can a stranger use this door?", worked out by the analyzer from
+   * everything above and the project's `atlas.json`. Every surface reads this field and
+   * nothing else, so no two screens can disagree. Absent on non-HTTP doors (crons,
+   * queues) and on atlases written before it existed.
+   */
+  access?: DoorAccess;
+  /**
+   * An app-wide check stands in front of every door, but lets this one through by name
+   * — a Fastify app's `onRequest` hook returns early for the paths in its `PUBLIC` set. Where
+   * that allow-list is, so the door can say it is open on purpose and point at the line.
+   */
+  allowListed?: CodeSite & { check: string };
+  /**
+   * An app-wide check covers this door, but it lets some requests through on a condition
+   * App Atlas could not read, so whether this door is one of them is unknown.
+   */
+  gateUnclear?: CodeSite & { check: string };
+  /**
+   * The functions the handler calls first, before it writes anything or returns — what
+   * `atlas.json`'s `guards` list is matched against. Names as written: `requireAgent`.
+   */
+  firstCalls?: string[];
+  /**
+   * The code answering this door was only pinned down to the scope that registered it
+   * (an inline handler inside a file or a setup function), not to a function of its own.
+   * What that scope does is not what this door does, so a door like this is never
+   * called open — only checked, open on purpose, or couldn't tell.
+   */
+  handlerIsScope?: boolean;
   /** Cron expression, when a scheduler is what knocks. */
   schedule?: string;
   /** Only on the single `env` endpoint. */
@@ -646,6 +762,18 @@ export interface AtlasStats {
    * that answers no URL, and every surface confidently reported the second.
    */
   unreadFrameworks?: string[];
+  /**
+   * How many URL doors got each access verdict (`EndpointMeta.access`). The CLI summary,
+   * ATLAS.md, the browser and MCP all quote these numbers.
+   */
+  access?: AccessCounts;
+  /** Whether a safety headline can be given at all — see `AccessGate`. */
+  accessGate?: AccessGate;
+  /**
+   * Route registrations App Atlas saw but could not read the address of — a path built
+   * at run time, or a constant it could not follow. Feeds the access gate.
+   */
+  unreadRoutes?: number;
   services: number;
   externalServices: number;
   stores: number;
@@ -717,6 +845,11 @@ export interface DoorChanges {
   newTotal: number;
   /** The subset of those with nothing checking them and nothing explaining why. */
   newOpen: DoorChange[];
+  /**
+   * New doors App Atlas couldn't tell about (access verdict `unknown`). Named, because
+   * "what did my agent just add?" deserves an answer, and never called open.
+   */
+  newUnclear?: DoorChange[];
   /** Doors that had a check last run and have none now. */
   lostCheck: DoorChange[];
   /** Doors that were here last run and are gone. A door that vanished is a real fact. */
@@ -823,6 +956,11 @@ export interface AtlasMeta {
    * nothing has changed, and the surfaces that read it say so in those words.
    */
   vcs?: { commit: string };
+  /**
+   * The project's `atlas.json`, when it has one: where it is and what in it matched
+   * nothing this run (those lines are also first among `warnings`).
+   */
+  intentFile?: { path: string; guards: string[]; public: string[]; intended: Record<string, string>; problems: string[] };
   /** Non-fatal problems worth surfacing in the UI. */
   warnings: string[];
 }

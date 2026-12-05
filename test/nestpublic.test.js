@@ -116,11 +116,11 @@ test('the headline counts a declared-public route as open on purpose', () => {
   assert.equal(atlas.meta.stats.unprotectedRoutes, 2);
   assert.equal(atlas.meta.stats.publicRoutes, 1);
   const line = authHeadline(atlas.meta.stats);
-  assert.match(line.headline, /2 of 6 routes have no auth check/);
-  assert.ok(
-    line.caveats.some((c) => /1 more (is|are) pages or the door people sign in through/.test(c)),
-    `expected the public route to be stated, got ${JSON.stringify(line.caveats)}`,
-  );
+  // The declared one is open on purpose; the two bare ones are "couldn't tell" — never
+  // folded together, and never counted as checked.
+  assert.match(line.headline, /^6 doors: 3 checked · 1 open on purpose · 2 couldn't tell · 0 open$/);
+  const declared = atlas.nodes.find((n) => n.meta.declaredPublic);
+  assert.equal(declared?.meta.access?.verdict, 'intended-open');
 });
 
 test('every insights bucket lands somewhere — the meter sums to its own total (#161)', () => {

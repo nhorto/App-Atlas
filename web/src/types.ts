@@ -76,6 +76,39 @@ export interface GuardInfo {
   path: string | null;
   line: number | null;
   confidence: Confidence;
+  /** How we know it turns a caller away — see `src/model/types.ts`. */
+  basis?: 'refusal' | 'library' | 'session-read' | 'name';
+  /** Where the refusal itself is, when it is not at `path:line`. */
+  refusal?: CodeSite;
+}
+
+/** A door's one answer to "can a stranger use this?" — mirrors `src/model/types.ts`. */
+export type AccessVerdict = 'checked' | 'intended-open' | 'unknown' | 'open';
+
+/** The access verdict, its plain-English reason and the evidence for it. */
+export interface DoorAccess {
+  verdict: AccessVerdict;
+  reason: string;
+  receipt: CodeSite[];
+  source: 'code' | 'convention' | 'intent-file';
+  check?: string;
+  matched?: boolean;
+}
+
+/** How many doors got each access verdict. */
+export interface AccessCounts {
+  checked: number;
+  matched?: number;
+  identityOnly?: number;
+  intendedOpen: number;
+  unknown: number;
+  open: number;
+}
+
+/** Whether a safety headline can be given at all, and why not when it cannot. */
+export interface AccessGate {
+  readable: boolean;
+  reason: string | null;
 }
 
 export interface EnvVarInfo {
@@ -101,6 +134,11 @@ export interface EndpointMeta {
    * existed, which the UI treats exactly like `worth-a-look`.
    */
   open?: OpenVerdict;
+  /**
+   * The one access verdict every screen shows. Absent on atlases written before it
+   * existed; the UI then falls back to the older reading of `guards` and `open`.
+   */
+  access?: DoorAccess;
   schedule?: string;
   vars?: EnvVarInfo[];
   envExample?: string | null;
@@ -262,6 +300,10 @@ export interface AtlasStats {
   unreadableRoutes: number;
   /** Files that could not be parsed at all. */
   unreadFiles: number;
+  /** How many URL doors got each access verdict. */
+  access?: AccessCounts;
+  /** Whether a safety headline can be given — see `AccessGate`. */
+  accessGate?: AccessGate;
   services: number;
   externalServices: number;
   stores: number;
@@ -312,6 +354,8 @@ export interface AtlasChanges {
   doors: {
     newTotal: number;
     newOpen: DoorChange[];
+  /** New doors App Atlas couldn't tell about — named, never called open. */
+  newUnclear?: DoorChange[];
     lostCheck: DoorChange[];
     removed: DoorChange[];
   };
@@ -511,6 +555,8 @@ export interface DoorSummary {
   framework: string;
   writes: boolean;
   guards: GuardInfo[];
+  /** The door's one access verdict, when the atlas has one. */
+  access?: DoorAccess;
   /** False when no file in this repo was found on the other side of the door. */
   answered: boolean;
   path: string | null;
@@ -753,7 +799,12 @@ export interface BoundaryView {
   flows: BoundaryFlow[];
   summary: {
     endpoints: number;
+    /** Red doors (with verdicts) — "couldn't tell" is never counted here. */
     openRoutes: number;
+    /** The four verdict counts, when the atlas has them. */
+    access?: AccessCounts;
+    /** Whether a safety headline can be given at all. */
+    accessGate?: AccessGate;
     externalServices: number;
     stores: number;
     envVars: number;
@@ -775,6 +826,8 @@ export interface RouteInsight {
   protection: Protection;
   /** When nothing checks this door, what explains it. `null` when something does. */
   open: OpenVerdict | null;
+  /** The one access verdict every screen shows. Absent on atlases written before it. */
+  access?: DoorAccess | null;
   guards: GuardInfo[];
   sites: CodeSite[];
 }
@@ -848,6 +901,10 @@ export interface InsightsView {
     unreadableCount: number;
     unread: { path: string; because: string }[];
     routes: RouteInsight[];
+    /** The four verdict counts, when the atlas has them. */
+    access?: AccessCounts;
+    /** Whether a safety headline can be given; its reason when not. */
+    accessGate?: AccessGate;
   };
   services: ServiceInsight[];
   stores: StoreInsight[];

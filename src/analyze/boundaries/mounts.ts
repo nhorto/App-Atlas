@@ -439,7 +439,13 @@ class Chains {
    */
   placeOf(key: string): Part[] | null {
     if (this.mountedAt.has(key)) return this.prefixFor(key);
-    return this.hosts.has(key) ? [] : null;
+    if (this.hosts.has(key)) return this.prefixFor(key);
+    // Nothing mounts it and it hosts nothing, but it was built with a prefix of its own:
+    // Hono's `new Hono().basePath('/api')` is the whole application, at `/api`. Its
+    // `app.use('*', …)` covers `/api/*`, which is exactly where its routes now are.
+    const build = this.index.byKey.get(key);
+    if (build?.hasPrefix) return this.prefixFor(key);
+    return null;
   }
 
   private walk(key: string, seen: Set<string>): Part[] {

@@ -120,11 +120,14 @@ test('a guarded door is in neither the count nor the names', () => {
 });
 
 test('so the reader gets the sentence rather than a bare number', () => {
-  assert.match(printed, /4 of 5 routes have no auth check App Atlas can see/);
-  assert.match(printed, /3 of those are not bare: authenticate runs in front of them and refuses nobody/);
+  // The four doors nothing refuses are "couldn't tell" (WP2) — never checked, because
+  // `authenticate` refuses nobody, and never red, because their handlers were not
+  // followed on their own. The caveat still names what stands in front of three of them.
+  assert.match(printed, /5 doors: 1 checked · 0 open on purpose · 4 couldn't tell · 0 open/);
+  assert.match(printed, /3 of the doors App Atlas couldn't tell about have authenticate in front, which reads who is calling and refuses nobody/);
   // Under the headline it qualifies, not above it.
   assert.ok(
-    printed.indexOf('4 of 5 routes have no auth check') < printed.indexOf('3 of those are not bare'),
+    printed.indexOf('5 doors: 1 checked') < printed.indexOf('3 of the doors App Atlas'),
     'the caveat printed above the headline it belongs to',
   );
 });
@@ -135,19 +138,22 @@ test('when every open door has one, the caveat says so instead of counting', () 
   // second fixture to produce one string.
   const headline = authHeadline({
     ...atlas.meta.stats,
-    routes: 4,
-    unprotectedRoutes: 3,
-    identityOnlyRoutes: 3,
+    access: { checked: 1, intendedOpen: 0, unknown: 3, open: 0, identityOnly: 3 },
     testRoutes: 0,
   });
-  assert.match(headline.caveats[0], /^all of them have authenticate in front/);
+  assert.match(headline.caveats[0], /^every door App Atlas couldn't tell about has authenticate in front/);
   assert.match(headline.caveats[0], /whatever decides what they may do is further in/);
 });
 
 test('a project with no such middleware says nothing about one', () => {
   // #116, from the side that matters here: a caveat that appears on every map is one
   // readers learn to skip. Every other repo in the corpus has zero identity-only doors.
-  const quiet = authHeadline({ ...atlas.meta.stats, identityOnlyRoutes: 0, identityOnlyGuards: [] });
+  const quiet = authHeadline({
+    ...atlas.meta.stats,
+    identityOnlyRoutes: 0,
+    identityOnlyGuards: [],
+    access: { ...atlas.meta.stats.access, identityOnly: 0 },
+  });
   assert.ok(
     !quiet.caveats.some((c) => /refuses nobody/.test(c)),
     JSON.stringify(quiet.caveats),

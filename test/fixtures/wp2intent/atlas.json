@@ -1,0 +1,5 @@
+{
+  "guards": ["requireTeam", "requireFoo"],
+  "public": ["/share/:token", "/old/*"],
+  "intended": { "GET /whoami": "Returns null when signed out; that is fine." }
+}

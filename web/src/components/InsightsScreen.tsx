@@ -10,7 +10,7 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import type { EnvVarInfo, InsightsView, Protection, RouteInsight, ServiceInsight } from '../types';
-import { OPEN_LABELS, OPEN_TONES } from '../openDoors';
+import { ACCESS_LABELS, ACCESS_TONES, OPEN_LABELS, OPEN_TONES } from '../openDoors';
 
 interface Props {
   insights: InsightsView;
@@ -69,24 +69,42 @@ function AuthCoverage({ auth, onReveal }: { auth: InsightsView['auth']; onReveal
   // Unexplained first, then the ones we could not examine, then everything else —
   // `byUrgency` in the model already put them in that order, so the only decision
   // left here is where to stop before the reader has to ask for more.
-  const needsReading = auth.routes.filter(
-    (route) => route.open?.kind === 'worth-a-look' || route.open?.kind === 'unreadable',
+  // With verdicts, the four states every surface uses; the red doors and the ones App
+  // Atlas couldn't tell about are the ones worth reading first. Without them (an older
+  // atlas), the older split.
+  const verdicts = auth.access;
+  const gateClosed = auth.accessGate?.readable === false;
+  const needsReading = auth.routes.filter((route) =>
+    verdicts
+      ? route.access?.verdict === 'open' || route.access?.verdict === 'unknown'
+      : route.open?.kind === 'worth-a-look' || route.open?.kind === 'unreadable',
   );
   const rest = auth.routes.filter((route) => !needsReading.includes(route));
   const shown = showAll ? auth.routes : [...needsReading, ...rest.slice(0, 6)];
 
-  const segments = [
-    { count: auth.protectedCount, className: 'ok', label: 'checked' },
-    { count: auth.likelyCount, className: 'maybe', label: 'probably checked' },
-    { count: auth.unreadableCount, className: 'unknown', label: 'not examined' },
-    { count: auth.publicCount, className: 'public', label: 'open on purpose' },
-    { count: auth.openCount, className: 'open', label: 'nothing found' },
-  ];
+  const segments = verdicts
+    ? [
+        { count: verdicts.checked, className: 'ok', label: 'checked' },
+        { count: verdicts.intendedOpen, className: 'public', label: 'open on purpose' },
+        { count: verdicts.unknown, className: 'unknown', label: "couldn't tell" },
+        { count: verdicts.open, className: 'open', label: 'open' },
+      ]
+    : [
+        { count: auth.protectedCount, className: 'ok', label: 'checked' },
+        { count: auth.likelyCount, className: 'maybe', label: 'probably checked' },
+        { count: auth.unreadableCount, className: 'unknown', label: 'not examined' },
+        { count: auth.publicCount, className: 'public', label: 'open on purpose' },
+        { count: auth.openCount, className: 'open', label: 'nothing found' },
+      ];
 
   return (
     <Card
       title="Who can get in"
-      subtitle={`${auth.total} ${auth.total === 1 ? 'door' : 'doors'} a stranger could knock on`}
+      subtitle={
+        gateClosed
+          ? (auth.accessGate?.reason ?? "I can't read how this app registers routes yet")
+          : `${auth.total} ${auth.total === 1 ? 'door' : 'doors'} a stranger could knock on`
+      }
     >
       <div className="score">
         <Meter segments={segments} />
@@ -114,7 +132,11 @@ function AuthCoverage({ auth, onReveal }: { auth: InsightsView['auth']; onReveal
               {route.sites[0] ? `${route.sites[0].path}:${route.sites[0].line}` : null}
               {/* The reason a door is open belongs beside the door, not in a footnote
                   the reader reaches after they have already formed an impression. */}
-              {route.open?.because ? <em className="route-why">{route.open.because}</em> : null}
+              {route.access ? (
+                <em className="route-why">{route.access.reason}</em>
+              ) : route.open?.because ? (
+                <em className="route-why">{route.open.because}</em>
+              ) : null}
             </span>
           </li>
         ))}
@@ -128,7 +150,14 @@ function AuthCoverage({ auth, onReveal }: { auth: InsightsView['auth']; onReveal
 
       {auth.unread.length > 0 ? <UnreadFiles unread={auth.unread} /> : null}
 
-      {auth.openCount > 0 ? (
+      {verdicts ? (
+        <p className="note">
+          "Checked" means code on the door's path turns away a caller with no sign-in or token, and the line is
+          shown. "Couldn't tell" is not a warning: App Atlas could not prove the door either way, and says why.
+          A door is only marked open when App Atlas followed its code to something that matters and found
+          nothing in the way.
+        </p>
+      ) : auth.openCount > 0 ? (
         <p className="note">
           "Nothing found" means App Atlas could not see an auth check — not that the route is definitely
           exploitable. Doors it can explain — a page the browser renders, the address your auth provider is
@@ -161,6 +190,16 @@ function UnreadFiles({ unread }: { unread: InsightsView['auth']['unread'] }) {
 }
 
 function ProtectionBadge({ route }: { route: RouteInsight }) {
+  if (route.access) {
+    const badge = { label: ACCESS_LABELS[route.access.verdict], tone: ACCESS_TONES[route.access.verdict] };
+    const at = route.access.receipt[0];
+    const label = route.access.verdict === 'checked' && route.access.check ? `checked · ${route.access.check}` : badge.label;
+    return (
+      <span className={`badge badge-${badge.tone}`} title={`${route.access.reason}${at?.path ? `\n${at.path}:${at.line}` : ''}`}>
+        {label}
+      </span>
+    );
+  }
   const guard = route.guards[0];
   // The verdict map is exhaustive over OpenKind, so an open door can never fall
   // through to the vocabulary of a guarded one — which is how a door nothing checks

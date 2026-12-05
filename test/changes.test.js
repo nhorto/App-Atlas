@@ -115,23 +115,27 @@ test('a second run with nothing edited says nothing changed', async () => {
 // ---------------------------------------------------------------------------
 // Doors, which are the only part of the diff worth interrupting somebody for.
 
-test('a new route with no auth check is named, and leads the summary', async () => {
+test('a new route nothing checks is named, and leads the summary', async () => {
   const dir = scratch('sample', 'newdoor');
   const before = await analyze(dir);
   addOpenRoute(dir);
   const changes = diffAtlas(before, await analyze(dir));
 
+  // An inline handler with nothing in front of it: App Atlas can't follow the handler on
+  // its own, so the door is "couldn't tell" rather than red (WP2) — and it is still
+  // named first, because a new door nobody can vouch for is the news.
   assert.equal(changes.doors.newTotal, 1);
-  assert.equal(changes.doors.newOpen.length, 1);
-  assert.equal(changes.doors.newOpen[0].name, 'POST /wipe');
-  assert.equal(changes.doors.newOpen[0].path, 'src/api/routes.ts');
-  assert.equal(changes.doors.newOpen[0].line, 6);
+  assert.equal(changes.doors.newOpen.length, 0);
+  assert.equal(changes.doors.newUnclear.length, 1);
+  assert.equal(changes.doors.newUnclear[0].name, 'POST /wipe');
+  assert.equal(changes.doors.newUnclear[0].path, 'src/api/routes.ts');
+  assert.equal(changes.doors.newUnclear[0].line, 6);
   // The two doors that were already open are not new, and must not be reported as such.
   assert.equal(changes.byKind.endpoint.added, 1);
 
   const report = describeChanges(changes);
-  assert.equal(report.tone, 'warn');
-  assert.match(report.headline.text, /1 new door since the last run, with no auth check/);
+  assert.match(report.headline.text, /1 new door since the last run, and App Atlas couldn't tell who can use it/);
+  assert.doesNotMatch(report.headline.text, /nothing about it is left unexplained/);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -271,7 +275,8 @@ test('ATLAS.md leads with the new open doors once there is a baseline', async ()
   atlas.meta.changes = diffAtlas(before, atlas);
 
   const markdown = renderAtlasMarkdown(new AtlasGraph(atlas));
-  assert.match(markdown, /\*\*1 new door since the last run, with no auth check[^*]*\.\*\*/);
+  // Not bold: a door App Atlas couldn't tell about is news, not a warning.
+  assert.match(markdown, /^1 new door since the last run, and App Atlas couldn't tell who can use it.$/m);
   assert.match(markdown, /- `POST \/wipe` — writes data — `src\/api\/routes\.ts:6`/);
   // Above the counts, which is the whole claim the placement makes.
   assert.ok(
@@ -352,10 +357,10 @@ test('the CLI reads the last run as its baseline before overwriting it', async (
 
   assert.equal(written.meta.changes.baseline, 'compared', 'the atlas on disk was found and used');
   assert.deepEqual(
-    written.meta.changes.doors.newOpen.map((door) => door.name),
+    written.meta.changes.doors.newUnclear.map((door) => door.name),
     ['POST /wipe'],
   );
-  assert.match(result.stdout, /1 new door since the last run, with no auth check/);
+  assert.match(result.stdout, /1 new door since the last run, and App Atlas couldn't tell who can use it/);
   assert.match(result.stdout, /POST \/wipe/);
   fs.rmSync(dir, { recursive: true, force: true });
 });
