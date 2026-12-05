@@ -209,7 +209,10 @@ test('middleware matches concrete URLs without lending a refusal to excluded or 
   assert.equal(all.get('/excluded').access.verdict, 'intended-open');
   assert.equal(all.get('GET /conditional').access.verdict, 'unknown');
   assert.equal(all.get('GET /other/:id').access.verdict, 'unknown');
-  assert.equal(all.get('action').access.verdict, 'unknown');
+  const action = all.get('action');
+  assert.equal(action.access.verdict, 'unknown');
+  assert.deepEqual(action.guards, []);
+  assert.equal(action.gateUnclear, undefined);
 });
 
 test('reserved metadata modules and static files get receipts, while personalized metadata stays unknown', async (t) => {

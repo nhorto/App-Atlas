@@ -1190,7 +1190,8 @@ function applyGuards(
     const nextCoverage = (guard: GuardFinding) => guard.matchers.map((matcher) => nextMatcherCoverage(matcher, route));
     const covers = (guard: GuardFinding): boolean => {
       if (guard.nextMiddleware) {
-        return endpoint.meta.framework === 'Next.js' && nextCoverage(guard).some((coverage) => coverage !== 'none');
+        return (endpoint.kind === 'http-route' || endpoint.kind === 'webhook') &&
+          endpoint.meta.framework === 'Next.js' && nextCoverage(guard).some((coverage) => coverage !== 'none');
       }
       return onRouter(endpoint, guard) && (addressable
         ? guard.matchers.some((matcher) => matcherMatches(matcher, route as string) || isCatchAllMatcher(matcher))
