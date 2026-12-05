@@ -83,7 +83,10 @@ test('scores named infrastructure and requires evidence for a table or service p
     { kind: 'type', name: 'accounts', meta: { typeKind: 'table', rls: { enabled: false } } },
     { kind: 'type', name: 'profiles', meta: { typeKind: 'table', rls: { enabled: true } } },
     { kind: 'endpoint', meta: { endpointKind: 'env', vars: [{ name: 'API_KEY' }, { name: 'OTHERKEY' }] } },
-  ], [{ fromId: 'POST /send', toId: 'resend', kind: 'writes-to' }]);
+  ], [
+    { fromId: 'POST /send', toId: 'handler', kind: 'exposed-by' },
+    { fromId: 'handler', toId: 'resend', kind: 'writes-to' },
+  ]);
   assert.equal(result.stores.found, 1);
   assert.equal(result.env.found, 1);
   assert.deepEqual(result.env.missed, ['OTHER_KEY']);

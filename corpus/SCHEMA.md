@@ -111,7 +111,8 @@ Private corpus: `APP_ATLAS_PRIVATE_CORPUS=<folder>` adds that folder's `manifest
   exact subject. Without a door or table key the score uses an exact `where`
   match against the corresponding label or table declaration. Question 1 gets
   credit for a matched open-problem door reported open. Question 4 also requires
-  a data-flow edge to the named service, and question 5 requires a recognized
+  a data-flow edge from the door or its recorded handler to the named service,
+  and question 5 requires a recognized
   webhook. Question 2 gets credit for a table-rule problem when Atlas explicitly
   reports row security off for that table. The current export has no comparable
   evidence for broad RLS predicates, cross-user access through an application

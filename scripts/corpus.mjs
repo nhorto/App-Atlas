@@ -145,8 +145,12 @@ function problemEvidence(problem, matches, atlas) {
   if (question === 4 && service) {
     const ids = new Set(atlas.nodes.filter((node) => node.kind === 'service' && nameKey(node.name) === nameKey(service))
       .map(({ id }) => id));
-    return atDoor.some(({ found }) => found.nodes.some(({ id }) => atlas.edges.some((edge) =>
-      edge.fromId === id && ids.has(edge.toId) && ['reads-from', 'writes-to'].includes(edge.kind))));
+    const callers = new Set(atlas.edges.filter((edge) =>
+      ids.has(edge.toId) && ['reads-from', 'writes-to'].includes(edge.kind)).map(({ fromId }) => fromId));
+    for (const edge of atlas.edges) {
+      if (edge.kind === 'exposed-by' && callers.has(edge.toId)) callers.add(edge.fromId);
+    }
+    return atDoor.some(({ found }) => found.nodes.some(({ id }) => callers.has(id)));
   }
   if (question === 2 && kind === 'table-rule') {
     return atlas.nodes.some((node) => node.kind === 'type' && node.meta?.typeKind === 'table'
