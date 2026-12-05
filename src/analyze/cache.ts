@@ -51,6 +51,9 @@ export function fingerprintProject(project: ProjectInfo, toolVersion: string, op
     : {};
   return hashParts(
     toolVersion,
+    // Cloudflare Access is recognizable even without Wrangler config, so scripts
+    // with unchanged config signals also need their outbound calls read again.
+    'worker-boundaries',
     String(options.followReferences),
     String(options.detectBoundaries),
     // Excluding a file this run does not just remove it — it can silently remove an

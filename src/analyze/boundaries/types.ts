@@ -186,6 +186,8 @@ export interface EnvFinding {
    * which file — settings or `.env.example` — documents it.
    */
   config?: boolean;
+  /** The read uses the environment Cloudflare passes to a Worker handler. */
+  worker?: boolean;
   site: CodeSite;
 }
 

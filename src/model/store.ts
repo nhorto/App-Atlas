@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { gunzipSync, gzipSync } from 'node:zlib';
+import { ignoreAtlasDirectory } from '../util/git.js';
 import type { CachedExplanation } from '../enrich/types.js';
 import type { Atlas, AtlasEdge, AtlasMeta, AtlasNode } from './types.js';
 
@@ -110,25 +111,10 @@ export function atlasDir(root: string): string {
   return path.join(root, '.app-atlas');
 }
 
-/**
- * Creates the atlas directory, and keeps it out of the project's version control.
- *
- * The atlas is a derived artifact — a few megabytes rebuilt from source on demand — so
- * it has no business showing up in someone's `git status` the first time they try the
- * tool. Ignoring from the inside means never editing a `.gitignore` the project owns;
- * the `*` covers this file too, so the directory disappears completely.
- *
- * Written only when absent, so deleting it is a durable way to say "I want to commit
- * this after all".
- */
+/** Creates the atlas directory with local ignore rules for the generated files. */
 export function ensureAtlasDir(dir: string): void {
   fs.mkdirSync(dir, { recursive: true });
-  const ignoreFile = path.join(dir, '.gitignore');
-  try {
-    if (!fs.existsSync(ignoreFile)) fs.writeFileSync(ignoreFile, '*\n', 'utf8');
-  } catch {
-    // A read-only checkout is not a reason to fail the analysis.
-  }
+  if (path.basename(dir) === '.app-atlas') ignoreAtlasDirectory(path.dirname(dir));
 }
 
 export function atlasDbPath(root: string): string {

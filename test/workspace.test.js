@@ -6,6 +6,7 @@
  * that nothing from one app leaks into another's map.
  */
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -153,4 +154,77 @@ test('the manifest survives a round trip', () => {
   // A project that has never been analyzed answers with an empty list, not an error.
   assert.deepEqual(readScopes(path.join(dir, 'nowhere')), []);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+const CLI = path.resolve(here, '../dist/node/cli.js');
+
+function tempWorkspace(t, fixture) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-workspace-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.cpSync(fixture, dir, { recursive: true });
+  return dir;
+}
+
+function cli(root, ...args) {
+  const result = spawnSync(process.execPath, [CLI, ...args], { cwd: root, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  return result.stdout;
+}
+
+test('workspace export indexes all packages and the repository files outside them', (t) => {
+  const root = tempWorkspace(t, path.join(here, 'fixtures', 'composemono'));
+  fs.writeFileSync(path.join(root, 'shared.ts'), '/** @fileoverview Provides shared code. */\nexport function shared() {}\n');
+
+  cli(root, 'analyze', '--no-ai', '--json', 'out/map.json', '.');
+  const json = JSON.parse(fs.readFileSync(path.join(root, 'out', 'map.json'), 'utf8'));
+  assert.equal(json.kind, 'workspace');
+  assert.deepEqual(json.scopes.map(({ scope }) => scope.dir).sort(), ['.', 'packages/api', 'packages/web']);
+  for (const { scope, atlas } of json.scopes) {
+    assert.equal(atlas.meta.root, path.join(root, scope.dir));
+    assert.equal(atlas.meta.coverage.wholeRepo, false);
+    const files = atlas.nodes.filter((node) => node.kind === 'file').map((node) => node.path);
+    if (scope.dir === '.') assert.deepEqual(files, ['shared.ts']);
+    else assert.ok(files.length > 0 && files.every((file) => file.startsWith('src/')));
+    assert.equal(atlas.nodes.some((node) => node.meta?.endpointKind === 'port'), scope.dir === '.');
+  }
+
+  cli(root, 'export', '.');
+  const markdown = fs.readFileSync(path.join(root, 'ATLAS.md'), 'utf8');
+  assert.match(markdown, /workspace map/);
+  assert.match(markdown, /## api · `packages\/api`/);
+  assert.match(markdown, /## web · `packages\/web`/);
+  assert.match(markdown, /## Repository root · `\.`/);
+  assert.match(markdown, /docker-compose\.yml publishes 5432/);
+  assert.equal(cli(root, 'export', '.', '--stdout'), markdown);
+  assert.match(cli(root, 'export', '.', '--scope', 'api', '--stdout'), /^# api — map\n/);
+});
+
+test('workspace JSON on stdout contains every scope and scoped JSON keeps the atlas shape', (t) => {
+  const root = tempWorkspace(t, MONO);
+  const json = JSON.parse(cli(root, 'analyze', '.', '--no-ai', '--json'));
+  assert.equal(json.kind, 'workspace');
+  assert.deepEqual(json.scopes.map(({ scope }) => scope.name).sort(), ['api', 'ui', 'web']);
+  assert.ok(json.scopes.every(({ atlas }) => atlas.nodes.length > 0));
+
+  const scoped = JSON.parse(cli(root, 'analyze', '.', '--no-ai', '--scope', 'api', '--json'));
+  assert.equal(scoped.meta.root, path.join(root, 'apps/api'));
+  assert.ok(scoped.nodes.some((node) => node.kind === 'endpoint'));
+  assert.equal(scoped.scopes, undefined);
+});
+
+test('workspace export records a missing scope even if an app already has a saved map', (t) => {
+  const root = tempWorkspace(t, MONO);
+  cli(root, 'analyze', '.', '--no-ai', '--scope', 'api');
+  const markdown = cli(root, 'export', '.', '--stdout');
+  assert.match(markdown, /## api · `apps\/api`\n\n- /);
+  assert.match(markdown, /## web · `apps\/web`\n\nNo saved analysis for this scope/);
+});
+
+test('a single app keeps its JSON and Markdown export formats', (t) => {
+  const root = tempWorkspace(t, SAMPLE);
+  const json = JSON.parse(cli(root, 'analyze', '.', '--no-ai', '--json'));
+  assert.equal(json.meta.root, root);
+  assert.ok(Array.isArray(json.nodes));
+  assert.equal(json.scopes, undefined);
+  assert.match(cli(root, 'export', '.', '--stdout'), /^# sample[^\n]* — map\n/);
 });

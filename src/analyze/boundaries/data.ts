@@ -7,12 +7,14 @@
  * app with no database would produce a table that does not exist, and a made-up box
  * on the map is worse than a missing one.
  */
-import { Node } from 'ts-morph';
+import { Node, VariableDeclarationKind } from 'ts-morph';
 import type { CallExpression, NewExpression } from 'ts-morph';
 import type { StoreKind } from '../../model/types.js';
+import { isWorker, type WorkerBinding, type WorkerSignal } from '../wrangler.js';
 import { readSqlStatement } from '../sql.js';
 import { prismaProviderName, storeForPackage } from './catalog.js';
-import { dottedName, literalString } from './ast.js';
+import { dottedName, literalString, literalPrefix } from './ast.js';
+import { workerEnvAccess, workerForFile } from './env.js';
 import type { BoundaryDetector, DetectorContext, StoreFinding } from './types.js';
 
 const PRISMA_READS = new Set(['findMany', 'findUnique', 'findFirst', 'findUniqueOrThrow', 'findFirstOrThrow', 'count', 'aggregate', 'groupBy']);
@@ -45,6 +47,7 @@ const FS_WRITES = new Set([
  */
 const FS_READS = new Set(['readFile', 'readFileSync', 'createReadStream', 'readdir', 'readdirSync', 'readJson', 'readJSON']);
 
+/** Discovers stores and the code that reads or changes them. */
 export const storeDetector: BoundaryDetector = {
   id: 'stores',
   // Browser storage needs no dependency at all, so this one always runs; every
@@ -54,6 +57,7 @@ export const storeDetector: BoundaryDetector = {
     if (Node.isNewExpression(node)) return s3Client(node, ctx);
     if (!Node.isCallExpression(node)) return;
 
+    if (workerStore(node, ctx)) return;
     const dotted = dottedName(node.getExpression());
     if (!dotted) return;
 
@@ -69,6 +73,112 @@ export const storeDetector: BoundaryDetector = {
       fileAccess(node, dotted, ctx);
   },
 };
+
+const WORKER_STORES: Record<string, { client: string; storeKind: StoreKind }> = {
+  d1: { client: 'Cloudflare D1', storeKind: 'sql' },
+  kv: { client: 'Cloudflare KV', storeKind: 'kv' },
+  r2: { client: 'Cloudflare R2', storeKind: 'blob' },
+  'durable-object': { client: 'Durable Objects', storeKind: 'kv' },
+  hyperdrive: { client: 'Cloudflare Hyperdrive', storeKind: 'sql' },
+  vectorize: { client: 'Cloudflare Vectorize', storeKind: 'nosql' },
+};
+
+function workerStoreShape(worker: WorkerSignal, binding: WorkerBinding): StoreInput | null {
+  const shape = WORKER_STORES[binding.kind];
+  if (!shape) return null;
+  return {
+    ...shape,
+    key: `cloudflare:${worker.configPath}:${binding.kind}:${binding.name}`,
+    name: ['d1', 'kv', 'r2'].includes(binding.kind) ? binding.name : binding.target ?? binding.name,
+    table: null,
+    operation: null,
+  };
+}
+
+/** Lists stores Wrangler declares, even before the code uses their bindings. */
+export function declaredWorkerStores(workers: WorkerSignal[]): StoreFinding[] {
+  return workers.filter(isWorker).flatMap((worker) => worker.bindings.flatMap((binding) => {
+    const shape = workerStoreShape(worker, binding);
+    if (!shape) return [];
+    return [{
+      ...shape,
+      type: 'store' as const,
+      site: {
+        path: worker.configPath, line: 1, nodeId: null,
+        snippet: `env.${binding.name} → ${binding.target ?? binding.id ?? shape.client}`,
+      },
+    }];
+  }));
+}
+
+function workerStore(call: CallExpression, ctx: DetectorContext): boolean {
+  const worker = workerForFile(ctx.signals.workers, ctx.ref.relPath);
+  if (!worker) return false;
+  const expr = call.getExpression();
+  if (isDrizzleFactory(call, ctx)) {
+    const binding = workerBinding(call.getArguments()[0], worker);
+    const shape = binding?.kind === 'd1' ? workerStoreShape(worker, binding) : null;
+    if (!shape) return false;
+    emit(ctx, call, shape);
+    return true;
+  }
+  if (!Node.isPropertyAccessExpression(expr)) return false;
+  const receiver = constInitializer(expr.getExpression());
+  const method = expr.getName();
+
+  if (receiver && Node.isCallExpression(receiver) && isDrizzleFactory(receiver, ctx)) {
+    const binding = workerBinding(receiver.getArguments()[0], worker);
+    const shape = binding?.kind === 'd1' ? workerStoreShape(worker, binding) : null;
+    if (!shape) return false;
+    const operation = ['insert', 'update', 'delete'].includes(method) ? 'write'
+      : ['select', 'query'].includes(method) ? 'read' : null;
+    if (!operation) return true;
+    emit(ctx, call, { ...shape, operation, table: tableFromArgOrChain(call, method) });
+    return true;
+  }
+
+  const binding = workerBinding(receiver, worker);
+  if (!binding) return false;
+  const shape = workerStoreShape(worker, binding);
+  if (!shape) return false;
+  if (binding.kind === 'd1' && (method === 'prepare' || method === 'exec')) {
+    const arg = call.getArguments()[0];
+    const sql = literalPrefix(arg);
+    // WITH can precede a write. Leave the direction unset when it could be either.
+    const statement = sql && !/^\s*(?:--[^\n]*\n\s*)*with\b/i.test(sql)
+      ? readSqlStatement(sql, literalString(arg) !== null)
+      : null;
+    emit(ctx, call, { ...shape, ...statement });
+  } else if (binding.kind === 'kv' || binding.kind === 'r2') {
+    const operation = ['get', 'getWithMetadata', 'head', 'list'].includes(method) ? 'read'
+      : ['put', 'delete', 'createMultipartUpload'].includes(method) ? 'write' : null;
+    if (operation) emit(ctx, call, { ...shape, operation });
+  }
+  return true;
+}
+
+function workerBinding(node: Node | undefined, worker: WorkerSignal): WorkerBinding | undefined {
+  const access = workerEnvAccess(constInitializer(node));
+  return access ? worker.bindings.find((binding) => binding.name === access.name) : undefined;
+}
+
+function constInitializer(node: Node | undefined): Node | undefined {
+  if (!node || !Node.isIdentifier(node)) return node;
+  for (const definition of node.getDefinitionNodes()) {
+    if (Node.isVariableDeclaration(definition) &&
+        definition.getVariableStatement()?.getDeclarationKind() === VariableDeclarationKind.Const) {
+      return definition.getInitializer() ?? node;
+    }
+  }
+  return node;
+}
+
+function isDrizzleFactory(call: CallExpression, ctx: DetectorContext): boolean {
+  const name = dottedName(call.getExpression());
+  if (!name) return false;
+  const imported = ctx.imports.get(name);
+  return name === 'drizzle' || (imported?.module === 'drizzle-orm/d1' && imported.imported === 'drizzle');
+}
 
 // ---------------------------------------------------------------------------
 // Prisma
@@ -476,7 +586,7 @@ interface StoreInput {
   client: string;
   storeKind: StoreKind;
   table: string | null;
-  operation: 'read' | 'write';
+  operation: 'read' | 'write' | null;
 }
 
 function emit(ctx: DetectorContext, at: Node, input: StoreInput): void {

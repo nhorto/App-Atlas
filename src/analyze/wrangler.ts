@@ -1,33 +1,19 @@
 /**
- * @fileoverview Cloudflare Workers, read out of `wrangler.toml`.
- *
- * A Worker is a door that no amount of AST walking would find, because nothing in the
- * repo calls it: the platform does. The config file is the only place that says "this
- * script answers requests on the internet", and until we read it App Atlas would state,
- * in writing, that an app deployed to the edge had no network surface at all.
- *
- * Two deploy shapes share the one file name and are not the same thing:
- *
- *   main = "index.ts"              a Worker — a fetch handler, and code that runs
- *   pages_build_output_dir = "…"   Pages — a static site, no handler of its own
- *
- * Both answer URLs, so both matter, but only the first is code in this repo that runs
- * on a request. Conflating them would put a door on a folder of HTML.
- *
- * The TOML here is deliberately a small hand-rolled reader rather than a dependency:
- * we need six keys out of a config file, the grammar those keys use is flat, and a
- * parser we control fails softly on the parts we do not understand. Anything it cannot
- * make sense of is skipped, never guessed at.
+ * @fileoverview Reads Cloudflare deployment settings so the map can show what reaches
+ * a Worker, what the platform supplies, and what starts it on a schedule.
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { Node, ts, type SourceFile } from 'ts-morph';
+import type { BoundaryDetector, EndpointFinding } from './boundaries/types.js';
 import { toPosix } from '../util/paths.js';
 import { buildIgnoreMatcher, type IgnoreMatcher } from './ignores.js';
 
+/** A named Cloudflare resource the platform makes available to the Worker. */
 export interface WorkerBinding {
   /** The name the code sees on `env` — `LIVE`, `MY_KV`. */
   name: string;
-  /** `durable-object` | `kv` | `r2` | `d1` | `queue` | `ai` | `vectorize`. */
+  /** The kind of resource Wrangler supplies, such as D1, R2, or Workers AI. */
   kind: string;
   /**
    * The class, namespace or bucket on the other end, when the config *names* one.
@@ -42,6 +28,13 @@ export interface WorkerBinding {
   id: string | null;
 }
 
+/** A URL pattern or custom hostname Cloudflare sends to the Worker. */
+export interface WorkerRoute {
+  pattern: string;
+  customDomain: boolean;
+}
+
+/** The deployment and settings read from one Wrangler file, with names only for secrets. */
 export interface WorkerSignal {
   /** The Worker's name in the config — what it is called in the dashboard. */
   name: string | null;
@@ -64,9 +57,19 @@ export interface WorkerSignal {
   /** Cron expressions from `[triggers] crons`. */
   crons: string[];
   bindings: WorkerBinding[];
+  routes: WorkerRoute[];
+  workersDev: boolean | null;
+  /** Queue names that deliver messages to this Worker. */
+  queueConsumers: string[];
+  vars: string[];
+  secrets: string[];
+  /** Example files near the config and the setting names they document. */
+  examples: { path: string; names: string[] }[];
   /** Pages, not a Worker: a static site with no fetch handler of its own. */
   isPages: boolean;
 }
+
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 const CONFIG_NAMES = ['wrangler.toml', 'wrangler.json', 'wrangler.jsonc'];
 
@@ -78,6 +81,85 @@ const CONFIG_NAMES = ['wrangler.toml', 'wrangler.json', 'wrangler.jsonc'];
  */
 export function isWorker(signal: WorkerSignal): boolean {
   return !signal.isPages && signal.declaredEntry !== null;
+}
+
+/** Finds the object a module Worker exports for Cloudflare to call. */
+export function workerExportObject(source: SourceFile) {
+  const assignment = source.getExportAssignments().find((item) => !item.isExportEquals());
+  let expression: Node | undefined = assignment?.getExpression();
+  if (expression && Node.isIdentifier(expression)) {
+    const declaration = expression.getDefinitionNodes().find(Node.isVariableDeclaration);
+    expression = declaration?.getInitializer();
+  }
+  while (expression && (Node.isAsExpression(expression) || Node.isSatisfiesExpression(expression)
+    || Node.isParenthesizedExpression(expression))) {
+    expression = expression.getExpression();
+  }
+  return expression && Node.isObjectLiteralExpression(expression) ? expression : undefined;
+}
+
+/** Creates the same schedule door from the config and from the handler when both are readable. */
+export function workerCronFinding(worker: WorkerSignal, schedule: string): EndpointFinding {
+  return {
+    type: 'endpoint',
+    endpointKind: 'cron',
+    key: `worker-cron ${worker.configPath} ${schedule}`,
+    name: `${schedule} (${worker.name ?? worker.declaredEntry})`,
+    method: 'CRON',
+    route: null,
+    framework: 'Cloudflare Workers',
+    writes: false,
+    guards: [],
+    schedule,
+    site: {
+      path: worker.configPath,
+      line: 1,
+      nodeId: null,
+      snippet: `crons = ["${schedule}"]`,
+    },
+    handlerId: null,
+  };
+}
+
+/** Connects configured cron triggers to the exported scheduled handler in the entry script. */
+export const workerCronDetector: BoundaryDetector = {
+  id: 'worker-cron',
+  enabled: (ctx) => ctx.signals.workers.some((worker) => isWorker(worker) &&
+    worker.entry === ctx.ref.relPath && worker.crons.length > 0),
+  fileScan(ctx) {
+    const receiver = workerExportObject(ctx.sf);
+    const property = receiver?.getProperty('scheduled');
+    const localFunction = (node: Node): boolean =>
+      node.getSourceFile() === ctx.sf && (Node.isFunctionDeclaration(node) ||
+        (Node.isVariableDeclaration(node) && isFunctionValue(node.getInitializer())));
+    let handler: Node | undefined;
+    if (Node.isMethodDeclaration(property)) {
+      handler = property;
+    } else if (Node.isShorthandPropertyAssignment(property)) {
+      handler = property.getValueSymbol()?.getDeclarations().find(localFunction);
+    } else if (Node.isPropertyAssignment(property)) {
+      const value = property.getInitializer();
+      if (isFunctionValue(value)) handler = property;
+      else if (Node.isIdentifier(value)) handler = value.getDefinitionNodes().find(localFunction);
+    } else if (!receiver) {
+      handler = ctx.sf.getExportedDeclarations().get('scheduled')?.find(localFunction);
+    }
+    if (!handler) return;
+    for (const worker of ctx.signals.workers) {
+      if (!isWorker(worker) || worker.entry !== ctx.ref.relPath) continue;
+      for (const schedule of worker.crons) {
+        ctx.emit({
+          ...workerCronFinding(worker, schedule),
+          site: ctx.site(handler, 'scheduled()'),
+          handlerId: ctx.enclosing(handler),
+        });
+      }
+    }
+  },
+};
+
+function isFunctionValue(node: Node | undefined): boolean {
+  return Node.isArrowFunction(node) || Node.isFunctionExpression(node);
 }
 
 /** Directories that never hold a config worth reading. */
@@ -127,7 +209,7 @@ export function readWorkers(
         if (depth >= maxDepth || SKIP_DIRS.has(entry.name) || entry.name.startsWith('.')) continue;
         walk(full, depth + 1);
       } else if (CONFIG_NAMES.includes(entry.name)) {
-        const signal = readOne(root, full);
+        const signal = readOne(root, full, ignores);
         if (signal) out.push(signal);
       }
     }
@@ -137,7 +219,7 @@ export function readWorkers(
   return out.sort((a, b) => a.configPath.localeCompare(b.configPath));
 }
 
-function readOne(root: string, absPath: string): WorkerSignal | null {
+function readOne(root: string, absPath: string, ignores: IgnoreMatcher): WorkerSignal | null {
   let text: string;
   try {
     text = fs.readFileSync(absPath, 'utf8');
@@ -160,8 +242,14 @@ function readOne(root: string, absPath: string): WorkerSignal | null {
     configPath,
     declaredEntry: main,
     entry: main ? resolveEntry(root, absPath, main) : null,
-    crons: parsed.crons ?? [],
-    bindings: parsed.bindings ?? [],
+    crons: parsed.crons,
+    bindings: parsed.bindings,
+    routes: parsed.routes,
+    workersDev: parsed.workersDev,
+    queueConsumers: parsed.queueConsumers,
+    vars: parsed.vars,
+    secrets: [...new Set(parsed.secrets)],
+    examples: readWorkerExamples(root, path.dirname(absPath), ignores),
     isPages,
   };
 }
@@ -190,162 +278,222 @@ interface ParsedConfig {
   main?: string;
   name?: string;
   pages_build_output_dir?: string;
-  crons?: string[];
-  bindings?: WorkerBinding[];
+  crons: string[];
+  bindings: WorkerBinding[];
+  routes: WorkerRoute[];
+  workersDev: boolean | null;
+  queueConsumers: string[];
+  vars: string[];
+  secrets: string[];
 }
 
-/** Which `[[...]]` table array means which kind of store. */
-const BINDING_TABLES: Record<string, string> = {
-  'durable_objects.bindings': 'durable-object',
-  kv_namespaces: 'kv',
-  r2_buckets: 'r2',
-  d1_databases: 'd1',
-  'queues.producers': 'queue',
-  vectorize: 'vectorize',
-  hyperdrive: 'hyperdrive',
-};
+function emptyConfig(): ParsedConfig {
+  return {
+    crons: [], bindings: [], routes: [], workersDev: null, queueConsumers: [], vars: [], secrets: [],
+  };
+}
 
-/**
- * Enough TOML for a wrangler config: top-level `key = "value"`, `[section]` headers,
- * `[[section]]` table arrays, and single-line string arrays. Multi-line arrays and
- * inline tables are skipped rather than half-read.
- */
+/** Which Wrangler table or array declares each named binding. */
+const BINDING_TABLES: [string, string][] = [
+  ['durable_objects.bindings', 'durable-object'],
+  ['kv_namespaces', 'kv'],
+  ['r2_buckets', 'r2'],
+  ['d1_databases', 'd1'],
+  ['queues.producers', 'queue'],
+  ['vectorize', 'vectorize'],
+  ['hyperdrive', 'hyperdrive'],
+  ['ai', 'ai'],
+  ['assets', 'assets'],
+  ['services', 'service'],
+  ['workflows', 'workflow'],
+  ['analytics_engine_datasets', 'analytics-engine'],
+  ['browser', 'browser'],
+  ['images', 'images'],
+  ['version_metadata', 'version-metadata'],
+  ['mtls_certificates', 'mtls-certificate'],
+  ['dispatch_namespaces', 'dispatch-namespace'],
+  ['pipelines', 'pipeline'],
+];
+
+/** Reads Wrangler's TOML sections and arrays while keeping comment markers inside strings. */
 function readToml(text: string): ParsedConfig {
-  const out: ParsedConfig = { crons: [], bindings: [] };
+  const out = emptyConfig();
   let section = '';
-  let current: Record<string, string> | null = null;
-  let currentTable = '';
-
+  let current: Record<string, unknown> = {};
   const flush = () => {
-    if (!current || !currentTable) return;
-    const kind = BINDING_TABLES[currentTable];
-    // `durable_objects.bindings` spells the env name `name`, everything else spells
-    // it `binding`. Same idea, two conventions, both in the same file.
-    const envName = current.binding ?? current.name;
-    if (kind && envName !== undefined) {
-      out.bindings!.push({ name: envName, kind, target: bindingTarget(current), id: current.id ?? null });
+    const kind = BINDING_TABLES.find(([table]) => table === section)?.[1];
+    if (kind) collectBinding(current, kind, out);
+    if (section === 'routes') collectRoute(current, out);
+    if (section === 'queues.consumers' && typeof current.queue === 'string') {
+      out.queueConsumers.push(current.queue);
     }
-    current = null;
+    current = {};
   };
 
+  let pending = '';
   for (const raw of text.split(/\r?\n/)) {
-    const line = raw.replace(/(^|\s)#.*$/, '').trim();
-    if (!line) continue;
-
-    const tableArray = /^\[\[([^\]]+)\]\]$/.exec(line);
-    if (tableArray) {
-      flush();
-      currentTable = tableArray[1].trim();
-      section = currentTable;
-      current = {};
-      continue;
+    const comment = /"(?:\\.|[^"\\])*"|'[^']*'|(#.*$)/g;
+    let line = raw;
+    for (const match of raw.matchAll(comment)) {
+      if (!match[1]) continue;
+      out.secrets.push(...secretNames(match[1].slice(1)));
+      line = raw.slice(0, match.index);
     }
-
-    const header = /^\[([^\]]+)\]$/.exec(line);
+    line = (pending + ' ' + line).trim();
+    if (!line) continue;
+    const header = /^\[\[?([^\]]+)\]\]?$/.exec(line);
     if (header) {
       flush();
       section = header[1].trim();
-      currentTable = '';
       continue;
     }
 
-    const pair = /^([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*(.+)$/.exec(line);
+    const pair = /^([A-Za-z0-9_.-]+|"[^"]+"|'[^']+')\s*=\s*(.*)$/.exec(line);
     if (!pair) continue;
-    const key = pair[1];
-    const value = pair[2].trim();
-
-    if (current) {
-      const str = readTomlString(value);
-      if (str !== null) current[key] = str;
+    const key = readTomlString(pair[1]) ?? pair[1];
+    const rawValue = pair[2].trim();
+    if (rawValue.startsWith('[') && !rawValue.endsWith(']')) {
+      pending = line;
       continue;
     }
+    pending = '';
+    const value = readTomlString(rawValue) ?? (rawValue === 'true' ? true : rawValue === 'false' ? false : null);
+    current[key] = value;
 
-    if (section === 'triggers' && key === 'crons') {
-      out.crons!.push(...readTomlStringArray(value));
-      continue;
+    if (section === 'vars' && ENV_NAME.test(key)) out.vars.push(key);
+    if (section === 'triggers' && key === 'crons') out.crons.push(...tomlStrings(rawValue));
+    if (section !== '') continue;
+    if ((key === 'main' || key === 'name' || key === 'pages_build_output_dir') && typeof value === 'string') {
+      out[key] = value;
+    } else if (key === 'workers_dev' && typeof value === 'boolean') {
+      out.workersDev = value;
+    } else if (key === 'route' || key === 'routes') {
+      for (const item of tomlEntries(rawValue)) collectRoute(item, out);
+    } else if (key === 'vars' && rawValue.startsWith('{')) {
+      for (const [, name] of tomlInlinePairs(rawValue)) if (ENV_NAME.test(name)) out.vars.push(name);
+    } else {
+      const kind = BINDING_TABLES.find(([table]) => table === key)?.[1];
+      if (kind) for (const item of tomlEntries(rawValue)) collectBinding(item, kind, out);
     }
-
-    if (section !== '') continue; // top-level keys only
-    const str = readTomlString(value);
-    if (str === null) continue;
-    if (key === 'main') out.main = str;
-    else if (key === 'name') out.name = str;
-    else if (key === 'pages_build_output_dir') out.pages_build_output_dir = str;
   }
   flush();
   return out;
 }
 
-function bindingTarget(entry: Record<string, string>): string | null {
-  return entry.class_name ?? entry.database_name ?? entry.bucket_name ?? entry.queue ?? null;
-}
-
 function readTomlString(value: string): string | null {
-  const match = /^["']([^"']*)["']$/.exec(value);
-  return match ? match[1] : null;
-}
-
-function readTomlStringArray(value: string): string[] {
-  if (!value.startsWith('[') || !value.endsWith(']')) return [];
-  const out: string[] = [];
-  for (const part of value.slice(1, -1).split(',')) {
-    const str = readTomlString(part.trim());
-    if (str) out.push(str);
-  }
-  return out;
-}
-
-/** `wrangler.json` / `.jsonc` — the same keys, in a format we can hand to JSON.parse. */
-function readJsonish(text: string): ParsedConfig | null {
-  const stripped = text
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/(^|[^:])\/\/.*$/gm, '$1')
-    .replace(/,(\s*[}\]])/g, '$1');
-  let json: Record<string, unknown>;
+  if (/^'[^']*'$/.test(value)) return value.slice(1, -1);
+  if (!/^"(?:\\.|[^"\\])*"$/.test(value)) return null;
   try {
-    json = JSON.parse(stripped) as Record<string, unknown>;
+    return JSON.parse(value) as string;
   } catch {
     return null;
   }
+}
 
-  const out: ParsedConfig = { crons: [], bindings: [] };
-  if (typeof json.main === 'string') out.main = json.main;
-  if (typeof json.name === 'string') out.name = json.name;
-  if (typeof json.pages_build_output_dir === 'string') {
-    out.pages_build_output_dir = json.pages_build_output_dir;
+function tomlStrings(value: string): string[] {
+  return [...value.matchAll(/"(?:\\.|[^"\\])*"|'[^']*'/g)]
+    .flatMap(([part]) => readTomlString(part) ?? []);
+}
+
+function tomlInlinePairs(value: string): RegExpStringIterator<RegExpExecArray> {
+  // Values may contain commas and equals signs inside a quoted string.
+  return value.matchAll(/(?:\{|,)\s*([A-Za-z0-9_-]+)\s*=\s*("(?:\\.|[^"\\])*"|'[^']*'|[^,}]+)/g);
+}
+
+function tomlEntries(value: string): unknown[] {
+  // Routes mix simple strings and inline records. Bindings use inline records only.
+  return [...value.matchAll(/\{(?:[^{}"']|"(?:\\.|[^"\\])*"|'[^']*')*\}|"(?:\\.|[^"\\])*"|'[^']*'/g)].map(([item]) => {
+    if (!item.startsWith('{')) return readTomlString(item);
+    return Object.fromEntries([...tomlInlinePairs(item)].map(([, key, raw]) => {
+      const field = raw.trim();
+      return [key, readTomlString(field) ?? (field === 'true' ? true : field === 'false' ? false : null)];
+    }));
+  });
+}
+
+/** Reads JSONC without treating comment markers or dangling commas inside strings as syntax. */
+function readJsonish(text: string): ParsedConfig | null {
+  const parsed = ts.parseConfigFileTextToJson('wrangler.jsonc', text);
+  const json = parsed.error ? null : record(parsed.config);
+  if (!json) return null;
+
+  const out = emptyConfig();
+  for (const key of ['main', 'name', 'pages_build_output_dir'] as const) {
+    if (typeof json[key] === 'string') out[key] = json[key];
   }
-
-  const triggers = json.triggers as { crons?: unknown } | undefined;
-  if (triggers && Array.isArray(triggers.crons)) {
-    out.crons!.push(...triggers.crons.filter((c): c is string => typeof c === 'string'));
+  if (typeof json.workers_dev === 'boolean') out.workersDev = json.workers_dev;
+  const triggers = record(json.triggers);
+  if (Array.isArray(triggers?.crons)) {
+    out.crons = triggers.crons.filter((cron): cron is string => typeof cron === 'string');
   }
+  for (const [table, kind] of BINDING_TABLES) {
+    const [group, key] = table.split('.');
+    const entries = key ? record(json[group])?.[key] : json[group];
+    for (const entry of Array.isArray(entries) ? entries : [entries]) collectBinding(entry, kind, out);
+  }
+  const consumers = record(json.queues)?.consumers;
+  if (Array.isArray(consumers)) {
+    out.queueConsumers = consumers.flatMap((item: unknown) => {
+      const queue = record(item)?.queue;
+      return typeof queue === 'string' ? [queue] : [];
+    });
+  }
+  for (const route of [json.route, ...(Array.isArray(json.routes) ? json.routes : [])]) {
+    collectRoute(route, out);
+  }
+  out.vars = Object.keys(record(json.vars) ?? {}).filter((name) => ENV_NAME.test(name));
 
-  const durable = json.durable_objects as { bindings?: unknown } | undefined;
-  collectJsonBindings(durable?.bindings, 'durable-object', out);
-  collectJsonBindings(json.kv_namespaces, 'kv', out);
-  collectJsonBindings(json.r2_buckets, 'r2', out);
-  collectJsonBindings(json.d1_databases, 'd1', out);
-  const queues = json.queues as { producers?: unknown } | undefined;
-  collectJsonBindings(queues?.producers, 'queue', out);
-
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, text);
+  for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
+    if (token === ts.SyntaxKind.SingleLineCommentTrivia || token === ts.SyntaxKind.MultiLineCommentTrivia) {
+      out.secrets.push(...secretNames(scanner.getTokenText().slice(2)));
+    }
+  }
   return out;
 }
 
-function collectJsonBindings(value: unknown, kind: string, out: ParsedConfig): void {
-  if (!Array.isArray(value)) return;
-  for (const raw of value) {
-    if (!raw || typeof raw !== 'object') continue;
-    const entry = raw as Record<string, unknown>;
-    const name = typeof entry.binding === 'string' ? entry.binding : typeof entry.name === 'string' ? entry.name : null;
-    if (!name) continue;
-    const target = ['class_name', 'database_name', 'bucket_name', 'queue'].find(
-      (key) => typeof entry[key] === 'string',
-    );
-    out.bindings!.push({
-      name,
-      kind,
-      target: target ? (entry[target] as string) : null,
-      id: typeof entry.id === 'string' ? entry.id : null,
-    });
-  }
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function collectBinding(value: unknown, kind: string, out: ParsedConfig): void {
+  const entry = record(value);
+  if (!entry) return;
+  const name = kind === 'durable-object' ? entry.name ?? entry.binding : entry.binding;
+  if (typeof name !== 'string' || !name) return;
+  const target = [entry.class_name, entry.database_name, entry.bucket_name, entry.queue]
+    .find((item): item is string => typeof item === 'string') ?? null;
+  const id = [entry.database_id, entry.id].find((item): item is string => typeof item === 'string') ?? null;
+  out.bindings.push({ name, kind, target, id });
+}
+
+function collectRoute(value: unknown, out: ParsedConfig): void {
+  const route = record(value);
+  const pattern = typeof value === 'string' ? value : route?.pattern;
+  if (typeof pattern !== 'string' || !pattern) return;
+  out.routes.push({ pattern, customDomain: route?.custom_domain === true });
+}
+
+function secretNames(comment: string): string[] {
+  return comment.split(/\r?\n/).flatMap((line) => {
+    const list = /^\s*\*?\s*(?:required\s+)?secrets?(?:\s*\(wrangler secret put\))?\s*:\s*(.*)/i.exec(line)?.[1];
+    const command = /\bwrangler\s+secret\s+put\s+[`"']?([A-Z_][A-Z0-9_]*)\b/.exec(line)?.[1];
+    const names = list?.replace(/\*\/$/, '').split(/\s*,\s*|\s+and\s+/i) ?? [];
+    return [...names.map((name) => name.trim().replace(/^[`"']|[`"']$/g, '')), ...(command ? [command] : [])]
+      .filter((name) => /^[A-Z_][A-Z0-9_]*$/.test(name));
+  });
+}
+
+function readWorkerExamples(root: string, directory: string, ignores: IgnoreMatcher): WorkerSignal['examples'] {
+  return ['.dev.vars.example', '.env.example'].flatMap((example) => {
+    const file = path.join(directory, example);
+    if (ignores.ignores(file)) return [];
+    try {
+      const names = [...fs.readFileSync(file, 'utf8').matchAll(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/gm)]
+        .map(([, name]) => name);
+      return [{ path: toPosix(path.relative(root, file)), names: [...new Set(names)] }];
+    } catch {
+      return [];
+    }
+  });
 }

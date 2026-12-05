@@ -40,6 +40,7 @@ import { makeEdgeId, makeFileId, makeFunctionId, makeTypeId } from '../../model/
 import { hashParts, hashText } from '../../util/hash.js';
 import { extOf, toPosix } from '../../util/paths.js';
 import { detectBoundaries } from '../boundaries/index.js';
+import { workerExportObject } from '../wrangler.js';
 import type { BoundaryFinding } from '../boundaries/types.js';
 import type { FileSlice, LanguagePlugin, PluginContext, PluginResult } from '../plugin.js';
 import type { SourceFileRef } from '../project.js';
@@ -152,7 +153,9 @@ export function analyzeTypeScript(ctx: PluginContext): PluginResult {
   for (const bucket of buckets) {
     const declared: Declared = { positions: [], names: [] };
     try {
-      bucket.fileNode = extractFile(bucket.ref, bucket.sf, bucket.nodes, declared);
+      const workerEntryHasCron = project.signals.workers.some((worker) =>
+        worker.entry === bucket.ref.relPath && worker.crons.length > 0);
+      bucket.fileNode = extractFile(bucket.ref, bucket.sf, bucket.nodes, declared, workerEntryHasCron);
     } catch (err) {
       warnings.push(`Failed to analyze ${bucket.ref.relPath}: ${(err as Error).message}`);
     }
@@ -307,7 +310,9 @@ function unreadFileNode(ref: SourceFileRef, because: string): AtlasNode {
   };
 }
 
-function extractFile(ref: SourceFileRef, sf: SourceFile, nodes: AtlasNode[], declared: Declared): AtlasNode {
+function extractFile(
+  ref: SourceFileRef, sf: SourceFile, nodes: AtlasNode[], declared: Declared, workerEntryHasCron: boolean,
+): AtlasNode {
   const fileId = makeFileId(ref.relPath);
   const text = sf.getFullText();
   const doc = extractFileDoc(text);
@@ -408,18 +413,30 @@ function extractFile(ref: SourceFileRef, sf: SourceFile, nodes: AtlasNode[], dec
   // of real app code — especially agent-written code — organizes its data layer.
   // The object is not a class, but its methods are functions all the same, and a
   // map that skips them has a hole where the heart of the app should be.
-  for (const decl of sf.getVariableDeclarations()) {
+  const objects = sf.getVariableDeclarations().flatMap((decl) => {
     let init = decl.getInitializer();
     while (init && (Node.isAsExpression(init) || Node.isSatisfiesExpression(init) || Node.isParenthesizedExpression(init))) {
       init = init.getExpression();
     }
-    if (!init || !Node.isObjectLiteralExpression(init)) continue;
-    const objName = decl.getName();
-    const statement = decl.getVariableStatement();
-    const isExported = statement?.isExported() ?? false;
+    if (!init || !Node.isObjectLiteralExpression(init)) return [];
+    return [{
+      objName: decl.getName(), init, isExported: decl.getVariableStatement()?.isExported() ?? false, scheduledOnly: false,
+    }];
+  });
+  if (workerEntryHasCron) {
+    const init = workerExportObject(sf);
+    if (init && Node.isExportAssignment(init.getFirstAncestor((node) =>
+      Node.isExportAssignment(node) || Node.isVariableDeclaration(node)))) {
+      objects.push({ objName: 'default', init, isExported: false, scheduledOnly: true });
+    }
+  }
+
+  for (const { objName, init, isExported, scheduledOnly } of objects) {
     let sawFunction = false;
 
-    for (const prop of init.getProperties()) {
+    const properties = scheduledOnly ? [init.getProperty('scheduled')] : init.getProperties();
+    for (const prop of properties) {
+      if (!prop) continue;
       if (Node.isMethodDeclaration(prop)) {
         const methodName = prop.getName();
         const id = uniqueId(makeFunctionId(ref.relPath, `${objName}.${methodName}`), usedIds);

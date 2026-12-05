@@ -142,85 +142,71 @@ test('the directory you are already in is named, not left blank', () => {
 // The map does not clutter somebody's repo (#113)
 // ---------------------------------------------------------------------------
 
-/** A throwaway directory, optionally a git repo, optionally with a .gitignore. */
-function repo({ git = true, gitignore = null } = {}) {
+/** Makes a throwaway project with optional Git metadata. */
+async function cacheFixture(t, git = true) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-ign-'));
-  if (git) fs.mkdirSync(path.join(dir, '.git'));
-  if (gitignore !== null) fs.writeFileSync(path.join(dir, '.gitignore'), gitignore);
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  if (git) await run('git', ['init', '-q', dir]);
   return dir;
 }
 
-test('the first run ignores its own directory, and says it did', () => {
-  // Before this, `analyze` wrote .app-atlas/ into somebody's project and nothing
-  // mentioned it — one more mystery folder for a reader already uneasy about what
-  // their agent did to the repo.
-  const dir = repo();
-  try {
-    assert.equal(ignoreAtlasDirectory(dir), true);
-    assert.match(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8'), /^\.app-atlas\/$/m);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+test('the cache ignore file keeps the project ignore file byte for byte', async (t) => {
+  const dir = await cacheFixture(t);
+  const projectIgnore = path.join(dir, '.gitignore');
+  fs.writeFileSync(projectIgnore, 'dist');
+  assert.equal(ignoreAtlasDirectory(dir), true);
+  assert.equal(ignoreAtlasDirectory(dir), false);
+  assert.equal(fs.readFileSync(projectIgnore, 'utf8'), 'dist');
+  assert.equal(fs.readFileSync(path.join(dir, '.app-atlas/.gitignore'), 'utf8'), '*\n');
 });
 
-test('the second run changes nothing', () => {
-  const dir = repo();
-  try {
-    ignoreAtlasDirectory(dir);
-    const after = fs.readFileSync(path.join(dir, '.gitignore'), 'utf8');
-    assert.equal(ignoreAtlasDirectory(dir), false, 'and it says it did nothing, so nothing is printed');
-    assert.equal(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8'), after);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+test('an existing cache ignore file can opt into tracking particular files', async (t) => {
+  const dir = await cacheFixture(t);
+  const localIgnore = path.join(dir, '.app-atlas/.gitignore');
+  fs.mkdirSync(path.dirname(localIgnore));
+  fs.writeFileSync(localIgnore, '*\n!atlas.json\n');
+  assert.equal(ignoreAtlasDirectory(dir), false);
+  assert.equal(fs.readFileSync(localIgnore, 'utf8'), '*\n!atlas.json\n');
+  assert.equal(fs.existsSync(path.join(dir, '.gitignore')), false);
 });
 
-test('an entry the user already wrote is left alone, however they spelled it', () => {
-  for (const spelling of ['.app-atlas', '/.app-atlas/', '.app-atlas/']) {
-    const dir = repo({ gitignore: `node_modules\n${spelling}\n` });
-    try {
-      assert.equal(ignoreAtlasDirectory(dir), false, spelling);
-      assert.equal(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8'), `node_modules\n${spelling}\n`);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  }
+test('a tracked ignore file deliberately removed from the cache stays removed', async (t) => {
+  const dir = await cacheFixture(t);
+  const localIgnore = path.join(dir, '.app-atlas/.gitignore');
+  fs.mkdirSync(path.dirname(localIgnore));
+  fs.writeFileSync(localIgnore, '!atlas.json\n');
+  await run('git', ['-C', dir, 'add', '-f', '.app-atlas/.gitignore']);
+  fs.unlinkSync(localIgnore);
+  assert.equal(ignoreAtlasDirectory(dir), false);
+  assert.equal(fs.existsSync(localIgnore), false);
 });
 
-test('somebody who deliberately tracks it is not overruled', () => {
-  // `!.app-atlas` means they want it committed. A tool that argued with that would be
-  // worse than one that never wrote anything.
-  const dir = repo({ gitignore: '!.app-atlas\n' });
-  try {
-    assert.equal(ignoreAtlasDirectory(dir), false);
-    assert.equal(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8'), '!.app-atlas\n');
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+test('a plain folder gets its cache ignore file inside the cache', async (t) => {
+  const dir = await cacheFixture(t, false);
+  assert.equal(ignoreAtlasDirectory(dir), true);
+  assert.equal(fs.existsSync(path.join(dir, '.gitignore')), false);
+  assert.equal(fs.readFileSync(path.join(dir, '.app-atlas/.gitignore'), 'utf8'), '*\n');
 });
 
-test('an existing file keeps its last line', () => {
-  // Appending to a file with no trailing newline would otherwise glue the entry onto
-  // whatever somebody wrote last, silently changing a rule they rely on.
-  const dir = repo({ gitignore: 'dist' });
-  try {
-    ignoreAtlasDirectory(dir);
-    const lines = fs.readFileSync(path.join(dir, '.gitignore'), 'utf8').split('\n');
-    assert.equal(lines[0], 'dist');
-    assert.ok(lines.includes('.app-atlas/'));
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+test('analysis keeps workspace caches out of git status without editing tracked files', async (t) => {
+  const dir = await cacheFixture(t);
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'dist');
+  fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"workspace","workspaces":["apps/*"]}\n');
+  for (const name of ['api', 'web']) {
+    const app = path.join(dir, 'apps', name);
+    fs.mkdirSync(app, { recursive: true });
+    fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify({ name }));
+    fs.writeFileSync(path.join(app, 'index.ts'), '/** @fileoverview Provides an example app. */\nexport const up = true;\n');
   }
-});
-
-test('a plain folder gets no .gitignore it never had', () => {
-  // Not every directory somebody points this at is a repo, and leaving a `.gitignore`
-  // in one that is not would be litter.
-  const dir = repo({ git: false });
-  try {
-    assert.equal(ignoreAtlasDirectory(dir), false);
-    assert.equal(fs.existsSync(path.join(dir, '.gitignore')), false);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+  await run('git', ['-C', dir, 'add', '.']);
+  const status = () => run('git', ['-C', dir, 'status', '--porcelain=v1', '--untracked-files=all']);
+  const before = (await status()).stdout;
+  const { stdout } = await run(process.execPath, [CLI, 'analyze', dir, '--no-ai']);
+  assert.equal((await status()).stdout, before);
+  for (const scope of ['.', 'apps/api', 'apps/web']) {
+    assert.equal(fs.readFileSync(path.join(dir, scope, '.app-atlas/.gitignore'), 'utf8'), '*\n');
   }
+  assert.equal(fs.existsSync(path.join(dir, 'apps/api/.gitignore')), false);
+  assert.equal(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8'), 'dist');
+  assert.equal(stdout.match(/\.app-atlas\/ has its own \.gitignore/g)?.length, 1);
 });
