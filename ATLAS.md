@@ -17,7 +17,7 @@
 | – n/a | 5. Do payment and webhook doors check who is calling? | App Atlas found no webhooks. |
 | · | 6. Where does your users’ data go? | 1 place: Files on disk. |
 
-Run `app-atlas check` for the problems, their receipts and fix prompts — left out of a committed file on purpose.
+Run `npx @app-atlas/cli check` for the problems, their receipts and fix prompts — left out of a committed file on purpose.
 
 ## What changed since the last run
 
@@ -25,7 +25,7 @@ Not recorded here. This file is committed, and what changed since the last run i
 
 ## By the numbers
 
-- 280 files · 85,309 lines · 21 folders · 1,946 functions · 540 types
+- 285 files · 86,736 lines · 21 folders · 1,994 functions · 545 types
 - 1 ways in · 0 outside services · 2 data stores · 11 env vars
 - Built with React, Vite
 - 99% of files carry a docstring App Atlas reads verbatim
@@ -43,7 +43,7 @@ Not recorded here. This file is committed, and what changed since the last run i
 
 - `scripts` (5 files, logic)
 - `src` (131 files, logic)
-- `test` (120 files, test)
+- `test` (125 files, test)
 - `web/src` (22 files, ui)
 
 ## Files nothing else imports
@@ -52,22 +52,22 @@ Every one of the 141 source files here is imported by something else in the app,
 
 ## Key types
 
-- **AtlasNode** (interface, `src/model/types.ts`) — used in 318 places — id, kind, name, label, parentId, language, path, startLine, endLine, zone, summary, summarySource
-- **CodeSite** (interface, `src/model/types.ts`) — used in 130 places — path, line, nodeId, snippet?
+- **AtlasNode** (interface, `src/model/types.ts`) — used in 320 places — id, kind, name, label, parentId, language, path, startLine, endLine, zone, summary, summarySource
+- **CodeSite** (interface, `src/model/types.ts`) — used in 132 places — path, line, nodeId, snippet?
 - **DetectorContext** (interface, `src/analyze/boundaries/types.ts`) — used in 127 places — ref, sf, fileId, project, signals, imports, packages, locals
 - **GuardInfo** (interface, `src/model/types.ts`) — used in 103 places — name, how, provider, path, line, confidence, basis?, refusal?
 - **AtlasEdge** (interface, `src/model/types.ts`) — used in 98 places — id, kind, fromId, toId, weight, confidence, provenance, meta
 - **AtlasGraph** (class, `src/model/graph.ts`) — used in 98 places — meta, rootId, nodes, children, relations, incoming, outgoing, pathCache, fileVisibility, mapFacts, pathIndex
+- **EndpointMeta** (interface, `src/model/types.ts`) — used in 95 places — supabaseFunction?, supabaseLegacyPublicJwt?, endpointKind, method, route, framework, guards, writes, sites, open?, signInCall?, verified?
 - **BoundaryFinding** (type-alias, `src/analyze/boundaries/types.ts`) — used in 97 places — | EndpointFinding | ServiceFinding | StoreFinding | EnvFinding | GuardFinding | SignInCallFinding | WebhookFinding | ClientExportFinding | WrapperCallFinding | UrlSinkFinding | Ur…
-- **EndpointMeta** (interface, `src/model/types.ts`) — used in 89 places — supabaseFunction?, supabaseLegacyPublicJwt?, endpointKind, method, route, framework, guards, writes, sites, open?, signInCall?, verified?
 - **Atlas** (interface, `src/model/types.ts`) — used in 58 places — meta, nodes, edges
+- **ReportItem** (interface, `src/model/report.ts`) — used in 53 places — id, question, also?, kind, title, sentence, receipt, fixPrompt?, intent?, nodeId, effect?, weight
 - **GCall** (interface, `src/analyze/generic/ir.ts`) — used in 51 places — callee, method, receiver, args, line, scope, startIndex, endIndex
 - **Zone** (type-alias, `src/model/types.ts`) — used in 53 places — 'ui' | 'api' | 'logic' | 'data' | 'config' | 'test' | 'unknown'
 - **GenericFile** (interface, `src/analyze/generic/ir.ts`) — used in 48 places — path, language, ok, error, doc, loc, namespace, imports, defs, calls, bindings, constants
-- **ReportItem** (interface, `src/model/report.ts`) — used in 46 places — id, question, also?, kind, title, sentence, receipt, fixPrompt?, intent?, nodeId, weight
 - **AtlasNode** (interface, `web/src/types.ts`) — used in 44 places — id, kind, name, label, parentId, language, path, startLine, endLine, zone, summary, summarySource
 - **SourceFileRef** (interface, `src/analyze/project.ts`) — used in 41 places — absPath, relPath, zone
-- **Report** (interface, `src/model/report.ts`) — used in 37 places — format, app, root, generatedAt, toolVersion, commit, headline, gate, doors, questions, coverage?, lookAtThis
+- **Report** (interface, `src/model/report.ts`) — used in 38 places — format, app, root, generatedAt, toolVersion, commit, headline, gate, doors, questions, coverage?, lookAtThis
 - **AtlasApp** (interface, `src/mcp/atlas.ts`) — used in 35 places — id, name, dir
 - **BoundaryDetector** (interface, `src/analyze/boundaries/types.ts`) — used in 31 places — id
 - **EndpointFinding** (interface, `src/analyze/boundaries/types.ts`) — used in 30 places — type, endpointKind, key, name, method, route, framework, writes, guards, schedule?, generatedEntry?, handlerUnlinked?
@@ -76,7 +76,7 @@ Every one of the 141 source files here is imported by something else in the app,
 - **EnrichBackend** (interface, `src/enrich/types.ts`) — used in 27 places — id, label, billing, pricing?, model?, concurrency
 - **Scope** (interface, `src/analyze/workspace.ts`) — used in 27 places — id, name, dir, kind
 - **ServiceMeta** (interface, `src/model/types.ts`) — used in 25 places — category, packages, hosts, sites, external
-- …and 516 more types.
+- …and 521 more types.
 
 ## Environment variables
 

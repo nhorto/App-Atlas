@@ -68,7 +68,7 @@ export function appendReport(out: string[], report: Report, shared: boolean): vo
   }
   out.push('');
   if (shared) {
-    out.push('Run `app-atlas check` for the problems, their receipts and fix prompts — left out of a committed file on purpose.');
+    out.push('Run `npx @app-atlas/cli check` for the problems, their receipts and fix prompts — left out of a committed file on purpose.');
     out.push('');
     return;
   }
