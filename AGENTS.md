@@ -1,8 +1,16 @@
 # Working on App Atlas
 
-Read [ATLAS.md](ATLAS.md) before changing code. It is the map of this app — every way
-in, where data goes, the folder map and the key types — regenerated with
-`node dist/node/cli.js export .` after a build.
+Read [ATLAS.md](ATLAS.md) before changing code. It maps the ways in, where data
+goes, the folders and the key types. After a build, regenerate it from the repo root.
+The analysis excludes the synthetic demo and test fixtures.
+
+```bash
+node dist/node/cli.js analyze . --no-ai --ignore 'examples/demo-app/**' 'test/fixtures/**'
+node dist/node/cli.js export .
+```
+
+After changing the sample app or the report, run `node scripts/demo-report.mjs --write-readme`
+to refresh the terminal example in [README.md](README.md).
 
 `SPEC.md` is the source of truth for what this product is; section 13 is the build log.
 Split work into several focused commits along real seams rather than one large one.
