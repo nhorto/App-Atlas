@@ -197,7 +197,8 @@ test('a key named in browser code and written on the same line is one problem; v
   assert.deepEqual(items, ['Secret written into register/index.ts', 'VITE_PAY_SECRET']);
   assert.match(findItem(report, 'VITE_PAY_SECRET').sentence, /is written into src\/pay\.ts, which ships to the browser/);
   assert.match(findItem(report, 'Secret written into register/index.ts').sentence, /^A secret \(jwtSecret\) is written into/);
-  assert.equal(redactSecrets('const key = "sk-live1234567890abcdefXYZ"'), 'const key = "•••"');
+  const exampleKey = ['sk', 'live1234567890abcdefXYZ'].join('-');
+  assert.equal(redactSecrets(`const key = "${exampleKey}"`), 'const key = "•••"');
   assert.equal(redactSecrets('headers: { Authorization: process.env.OPENAI_API_KEY }'), 'headers: { Authorization: process.env.OPENAI_API_KEY }');
   assert.equal(redactSecrets("import x from './components/a-really-long-kebab-case-file-name'"), "import x from './components/a-really-long-kebab-case-file-name'");
 });

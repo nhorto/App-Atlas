@@ -110,18 +110,13 @@ test('saving intent rejects other origins, even on the same machine', async (t) 
 });
 
 
-test('a declaration containing a flagged location and a changed receipt both hide their code', async (t) => {
+test('a declaration containing a flagged location is hidden before clipping the declaration', async (t) => {
   const { atlas, server } = await setup(t);
-  const dir = atlas.meta.root;
-  const file = path.join(dir, 'app.ts');
+  const file = path.join(atlas.meta.root, 'app.ts');
   const lines = fs.readFileSync(file, 'utf8').split('\n');
-  const token = 'abcdefghijklmnopqrstuvwxyzabcdefghi';
   const flagged = 'shortfakevalue';
   const node = { ...atlas.nodes.find((entry) => entry.path === 'app.ts'), startLine: 2, endLine: 80 };
-  const evidence = buildReport(atlas).questions.flatMap((question) => question.items).find((item) => item.title === 'POST /shared-board');
-  const index = evidence.receipt.findIndex((line) => line.path === 'app.ts');
-  const receipt = evidence.receipt[index];
-  lines[receipt.line - 1] += ` // api_key = "${token}"`;
+  lines[3] += ` const data = "${flagged}";`;
   while (lines.length < 70) lines.push('');
   lines[69] = `const data = "${flagged}";`;
   fs.writeFileSync(file, lines.join('\n'));
@@ -129,13 +124,27 @@ test('a declaration containing a flagged location and a changed receipt both hid
     ...atlas, nodes: [...atlas.nodes.filter((entry) => entry.id !== node.id), node],
     meta: { ...atlas.meta, secretFindings: [{ name: 'data', kind: 'source-literal', path: 'app.ts', line: 70 }] },
   });
-  for (const query of [`id=${encodeURIComponent(node.id)}`, `item=${encodeURIComponent(evidence.id)}&receipt=${index}`]) {
-    const result = await fetch(`${server.url}/api/source?${query}`);
-    assert.equal(result.status, 200);
-    const { code } = await result.json();
-    assert.ok(!code.includes(token) && !code.includes(flagged), 'source must hide the value');
-    assert.equal(code, '(line hidden: it contains a secret)');
-  }
+  const result = await fetch(`${server.url}/api/source?id=${encodeURIComponent(node.id)}`);
+  assert.equal(result.status, 200);
+  const { code } = await result.json();
+  assert.ok(!code.includes(flagged), 'the flagged declaration must hide the value');
+  assert.equal(code, '(line hidden: it contains a secret)');
+});
+
+test('a receipt edited after analysis hides a newly added lowercase credential', async (t) => {
+  const { atlas, server } = await setup(t);
+  const file = path.join(atlas.meta.root, 'app.ts');
+  const lines = fs.readFileSync(file, 'utf8').split('\n');
+  const token = 'abcdefghijklmnopqrstuvwxyzabcdefghi';
+  const evidence = buildReport(atlas).questions.flatMap((question) => question.items).find((item) => item.title === 'POST /shared-board');
+  const index = evidence.receipt.findIndex((line) => line.path === 'app.ts');
+  lines[evidence.receipt[index].line - 1] += ` // api_key = "${token}"`;
+  fs.writeFileSync(file, lines.join('\n'));
+  const result = await fetch(`${server.url}/api/source?item=${encodeURIComponent(evidence.id)}&receipt=${index}`);
+  assert.equal(result.status, 200);
+  const { code } = await result.json();
+  assert.ok(!code.includes(token), 'the edited receipt must hide the value');
+  assert.equal(code, '(line hidden: it contains a secret)');
 });
 
 test('every browser API read requires a loopback Host header', async (t) => {

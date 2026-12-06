@@ -24,7 +24,7 @@ This output comes from the [synthetic community board demo](examples/demo-app).
 
 <!-- demo-report:start -->
 ```text
-App Atlas check · community-board · d2d4ef0
+App Atlas check · community-board · 8bdeb20
 
 2 problems to look at
 
