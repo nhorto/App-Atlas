@@ -96,3 +96,11 @@ export function backbonePhrase(backbone: UnreadBackbone): string {
   const named = backbone.languages.slice(0, 2).join(' and ');
   return `${backbone.total.toLocaleString('en-US')} ${named} ${backbone.total === 1 ? 'file' : 'files'}`;
 }
+
+/** Explains the same skipped-language limit in the terminal, browser and first report answer. */
+export function skippedLanguagesNote(coverage?: { skippedLanguages?: readonly string[] }): string | null {
+  const skipped = coverage?.skippedLanguages;
+  if (!skipped?.length) return null;
+  const languages = new Intl.ListFormat('en').format(skipped);
+  return `App Atlas read the TypeScript and JavaScript it found. It skipped ${languages} in this app (add --all-languages).`;
+}

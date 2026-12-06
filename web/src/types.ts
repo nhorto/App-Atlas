@@ -1034,6 +1034,8 @@ export interface Report {
   doors: AccessCounts | null;
   /** Always six, in order. */
   questions: ReportQuestion[];
+  /** Languages skipped unless the user asks to include them. */
+  coverage?: { skippedLanguages: string[] };
   /** Ids of the problems to look at first: at most five, most serious first. */
   lookAtThis: string[];
   /** How many problems there are in all, so a surface can say "and 3 more". */

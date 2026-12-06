@@ -133,12 +133,11 @@ export function experimentalLanguage(file: string): string | undefined {
   return EXPERIMENTAL_LANGUAGES[extOf(file)];
 }
 
-/** Gives CLI users one line for skipped source, using the same exclusions as discovery. */
-export async function experimentalLanguageNotice(root: string, extraIgnores: string[] = []): Promise<string | null> {
+/** Lists experimental languages present in a project, using the same exclusions as discovery. */
+export async function experimentalLanguagesPresent(root: string, extraIgnores: string[] = []): Promise<string[]> {
   const files = await scanRepoFiles(root, EXPERIMENTAL_SOURCE_GLOB, buildIgnoreMatcher(root, extraIgnores).patterns);
   const found = new Set(files.map(experimentalLanguage));
-  const names = [...new Set(Object.values(EXPERIMENTAL_LANGUAGES))].filter((language) => found.has(language));
-  return names.length ? `Skipped ${names.join(', ')} files. Use --all-languages to include them.` : null;
+  return [...new Set(Object.values(EXPERIMENTAL_LANGUAGES))].filter((language) => found.has(language));
 }
 
 /**

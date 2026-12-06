@@ -26,6 +26,7 @@
  * report. If a sentence here would need a fact the analyzer doesn't have, it belongs in
  * the analyzer, not here — which is why no sentence is ever parsed for meaning.
  */
+import { skippedLanguagesNote } from './coverage.js';
 import { redactCredentialValues } from './credentials.js';
 import { TABLE_OPERATIONS } from './tables.js';
 import type { TableOperation, TableRuleKind, TableRules, WritableEntitlement } from './tables.js';
@@ -152,6 +153,7 @@ export interface Report {
   doors: AccessCounts | null;
   /** Always six, in order. */
   questions: ReportQuestion[];
+  coverage?: { skippedLanguages: string[] };
   /** Ids of the problems to look at first: at most five, most serious first. */
   lookAtThis: string[];
   /** How many distinct problems there are in all, so a surface can say "and 3 more". */
@@ -222,6 +224,8 @@ export function buildReport(atlas: Atlas): Report {
     return { id, number: i + 1, question, status, answer: answerFor(id, status, list, gate, doors), items: list };
   });
 
+  if (meta.coverage?.skippedLanguages?.length) questions[0].answer += ` ${skippedLanguagesNote(meta.coverage)}`;
+
   const problems = unique.filter((it) => it.kind === 'problem');
   const gaps = unique.filter((it) => it.kind === 'couldnt-tell');
   const lookAtThis = [...problems]
@@ -240,6 +244,7 @@ export function buildReport(atlas: Atlas): Report {
     gate,
     doors: meta.stats.access ?? null,
     questions,
+    ...(meta.coverage?.skippedLanguages?.length ? { coverage: { skippedLanguages: meta.coverage.skippedLanguages } } : {}),
     lookAtThis,
     problemCount: problems.length,
     couldntTellCount: gaps.length,

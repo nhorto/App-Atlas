@@ -2,6 +2,7 @@
  * @fileoverview Answers the six launch questions, with the evidence and next action
  * beside each finding. Records the owner's intent without interrupting their reading.
  */
+import { skippedLanguagesNote } from '../../../src/model/coverage.js';
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { fetchReceiptSource, saveIntent } from '../api';
 import type { QuestionStatus, ReceiptLine, Report, ReportItem, SourceSlice } from '../types';
@@ -97,6 +98,7 @@ export function ReportScreen({ report: liveReport, noDoors, onReport, onShow }: 
     );
   }
 
+  const coverage = skippedLanguagesNote(report.coverage);
   const checked = new Date(report.generatedAt);
   const [headline, ...headlineDetails] = report.headline.split(' · ');
   return (
@@ -111,6 +113,7 @@ export function ReportScreen({ report: liveReport, noDoors, onReport, onShow }: 
             <span key={part} className="report-headline-detail"><span className="report-headline-divider"> · </span>{part}</span>
           ))}
         </h1>
+        {coverage ? <p>{coverage}</p> : null}
         {noDoors && report.questions[0]?.status !== 'not-applicable' ? <p>App Atlas didn’t find any ways into this app.</p> : null}
       </header>
 
