@@ -151,7 +151,9 @@ test('a table any signed-in user can change is question 2, said once per audienc
 test('a table anyone can write to is question 1 and 2; payment records are question 5 too', () => {
   const report = buildReport(atlas([
     table('notes', { select: 'owner-only', insert: 'public-write', update: 'owner-only', delete: 'owner-only' }),
-    table('ticket_purchases', { select: 'owner-only', insert: 'public-write', update: 'service-only', delete: 'service-only' }),
+    // A payment needs a payment noun in the name *and* a column that holds a payment fact.
+    table('ticket_purchases', { select: 'owner-only', insert: 'public-write', update: 'service-only', delete: 'service-only' },
+      { fields: [{ name: 'id' }, { name: 'amount_cents' }] }),
   ]));
   assert.deepEqual(findItem(report, 'notes table').also, ['other-users']);
   const purchases = findItem(report, 'ticket_purchases table');

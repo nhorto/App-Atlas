@@ -210,8 +210,9 @@ export interface TypeMeta {
   /**
    * The project's `atlas.json` says this table is shared on purpose (`"tables": { "menu":
    * "the menu is public" }`), with the owner's reason and where the file is. Set by the
-   * analyzer on every run from the file; the report then stops raising the table's broad
-   * row rules and shows the reason instead. The rules themselves are still read and kept.
+   * analyzer on every run from the file; the report then stops raising that everyone can
+   * read the table. It approves reading only — a broad write is still raised. The rules
+   * themselves are still read and kept.
    */
   sharedOnPurpose?: { reason: string; file: string };
   /**
