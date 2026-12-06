@@ -624,6 +624,12 @@ export interface EndpointMeta {
    */
   firstCalls?: string[];
   /**
+   * The first calls whose function is in this project and was read, with no refusal
+   * found in it. An `atlas.json` guard naming one of these is not counted: the owner's
+   * word stands for code App Atlas can't read (a package), not over code it did read.
+   */
+  firstCallsNotRefusing?: string[];
+  /**
    * The code answering this door was only pinned down to the scope that registered it
    * (the file or setup function), not to a function of its own. Since Week 2 an inline
    * handler gets a box of its own and a named one is found wherever it is declared, so
