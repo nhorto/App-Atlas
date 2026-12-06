@@ -3,6 +3,7 @@
  * beside each finding. Records the owner's intent without interrupting their reading.
  */
 import { skippedLanguagesNote } from '../../../src/model/coverage.js';
+import { TABLE_READ_LABEL } from '../../../src/model/tables.js';
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { fetchReceiptSource, saveIntent } from '../api';
 import type { QuestionStatus, ReceiptLine, Report, ReportItem, SourceSlice } from '../types';
@@ -115,6 +116,10 @@ export function ReportScreen({ report: liveReport, noDoors, onReport, onShow }: 
         </h1>
         {coverage ? <p>{coverage}</p> : null}
         {noDoors && report.questions[0]?.status !== 'not-applicable' ? <p>App Atlas didn’t find any ways into this app.</p> : null}
+        {report.intentWarnings.length ? <details>
+          <summary>Notes about atlas.json</summary>
+          <ul>{report.intentWarnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
+        </details> : null}
       </header>
 
       <section aria-labelledby="report-look">
@@ -159,7 +164,7 @@ export function ReportScreen({ report: liveReport, noDoors, onReport, onShow }: 
                     {question.id === 'data-goes' ? (
                       <ul className="report-destinations">
                         {question.items.map((item) => (
-                          <li key={item.id}><p>{item.sentence}</p><Receipts item={item} /></li>
+                          <li key={item.id}><p>{item.sentence}</p><Receipts receipt={item.receipt} load={(index) => fetchReceiptSource(item.id, index)} /></li>
                         ))}
                       </ul>
                     ) : (
@@ -190,7 +195,8 @@ function RecordedNotice({ height, focus }: { height: number | undefined; focus: 
   );
 }
 
-function ReportCard({ item, label, location, saving, recorded, onRecord, onShow }: {
+/** Shows a finding and its available actions wherever the reader opens it. */
+export function ReportCard({ item, label, location, saving, recorded, onRecord, onShow, hideEvidence, allowIntent = true }: {
   item: ReportItem;
   label?: string;
   location: string;
@@ -198,6 +204,8 @@ function ReportCard({ item, label, location, saving, recorded, onRecord, onShow 
   recorded: boolean;
   onRecord: (item: ReportItem, reason: string) => Promise<void>;
   onShow: (id: string) => Promise<void>;
+  hideEvidence?: boolean;
+  allowIntent?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [reason, setReason] = useState('');
@@ -253,14 +261,14 @@ function ReportCard({ item, label, location, saving, recorded, onRecord, onShow 
     <article className="report-card" data-report-item={item.id} data-report-slot={location}>
       {label ? <p className="report-card-label">{label}</p> : null}
       <p className="report-sentence">{item.sentence}</p>
-      <Receipts item={item} />
+      {hideEvidence ? null : <Receipts receipt={item.receipt} load={(index) => fetchReceiptSource(item.id, index)} hidePreview={item.question === 'secrets'} />}
       <div className="report-actions">
         {item.fixPrompt ? (
           <button type="button" className="report-primary" onClick={() => void copy()}>
             {item.kind === 'problem' ? 'Copy fix prompt' : 'Copy prompt'}
           </button>
         ) : null}
-        {item.intent ? (
+        {item.intent && allowIntent ? (
           <button type="button" ref={intentButton} aria-expanded={editing} onClick={() => { setError(''); setEditing(!editing); }}>
             This is intended
           </button>
@@ -269,7 +277,7 @@ function ReportCard({ item, label, location, saving, recorded, onRecord, onShow 
       </div>
       {editing ? (
         <form className="report-intent" onSubmit={(event) => void save(event)}>
-          <label>Why is this intended?
+          <label>{item.intent?.read ? `Why should ${TABLE_READ_LABEL[item.intent.read].toLowerCase()} be able to read these rows?` : 'Why is this intended?'}
             <input ref={input} required value={reason} onChange={(event) => setReason(event.target.value)} />
           </label>
           <button type="submit" className="report-primary" disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
@@ -289,14 +297,14 @@ const RECEIPTS_SHOWN = 2;
  * and four identical-looking boxes push the buttons off the card, so after the first two
  * the rest wait behind a toggle.
  */
-function Receipts({ item }: { item: ReportItem }) {
+export function Receipts({ receipt, load, hidePreview }: { receipt: ReceiptLine[]; load: (index: number) => Promise<SourceSlice>; hidePreview?: boolean }) {
   const [all, setAll] = useState(false);
-  if (item.receipt.length === 0) return <p className="report-unavailable">App Atlas didn’t record a line of code for this.</p>;
-  const hidden = item.receipt.length - RECEIPTS_SHOWN;
-  const shown = all || hidden <= 0 ? item.receipt : item.receipt.slice(0, RECEIPTS_SHOWN);
+  if (receipt.length === 0) return <p className="report-unavailable">App Atlas didn’t record a line of code for this.</p>;
+  const hidden = receipt.length - RECEIPTS_SHOWN;
+  const shown = all || hidden <= 0 ? receipt : receipt.slice(0, RECEIPTS_SHOWN);
   return (
     <div className="report-receipts">
-      {shown.map((receipt, index) => <Receipt key={`${receipt.path}:${receipt.line}`} item={item} receipt={receipt} index={index} />)}
+      {shown.map((line, index) => <Receipt key={`${line.path}:${line.line}`} receipt={line} load={() => load(index)} hidePreview={hidePreview} />)}
       {hidden > 0 ? (
         <button type="button" className="report-more-lines" aria-expanded={all} onClick={() => setAll(!all)}>
           {all ? 'Show fewer lines' : `Show ${hidden} more ${hidden === 1 ? 'line' : 'lines'}`}
@@ -306,7 +314,7 @@ function Receipts({ item }: { item: ReportItem }) {
   );
 }
 
-function Receipt({ item, receipt, index }: { item: ReportItem; receipt: ReceiptLine; index: number }) {
+function Receipt({ receipt, load, hidePreview }: { receipt: ReceiptLine; load: () => Promise<SourceSlice>; hidePreview?: boolean }) {
   const [source, setSource] = useState<SourceSlice | null>(null);
   const [error, setError] = useState('');
   const [open, setOpen] = useState(false);
@@ -316,7 +324,7 @@ function Receipt({ item, receipt, index }: { item: ReportItem; receipt: ReceiptL
     if (open || source) return;
     setError('');
     try {
-      setSource(await fetchReceiptSource(item.id, index));
+      setSource(await load());
     } catch {
       setError('App Atlas couldn’t open this line of code.');
     }
@@ -327,7 +335,7 @@ function Receipt({ item, receipt, index }: { item: ReportItem; receipt: ReceiptL
       <button type="button" aria-expanded={open} onClick={() => void toggle()}>
         <span className="report-receipt-path">{receipt.path}:{receipt.line}</span>
         <span className="report-receipt-toggle">{open ? 'Hide code' : 'Show code'}</span>
-        {item.question !== 'secrets' && receipt.code ? <code>{receipt.code}</code> : null}
+        {!hidePreview && receipt.code ? <code>{receipt.code}</code> : null}
       </button>
       {open ? (
         source ? <pre><code>{source.code}{source.truncated ? '…' : ''}</code></pre>

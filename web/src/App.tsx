@@ -63,6 +63,7 @@ import { InsightsScreen } from './components/InsightsScreen';
 import { MapKey } from './components/MapKey';
 import { ChangesScreen, OverviewScreen } from './components/OverviewScreen';
 import { ReportScreen } from './components/ReportScreen';
+import { TablesScreen } from './components/TablesScreen';
 import { SearchPalette } from './components/SearchPalette';
 import { TraceScreen } from './components/TraceScreen';
 import { TypeScreen } from './components/TypeScreen';
@@ -73,10 +74,10 @@ const nodeTypes = { atlas: AtlasNodeCard, membrane: MembraneNode };
 
 const MAP_VIEWS = ['boundaries', 'map', 'trace'] as const;
 type MapView = typeof MAP_VIEWS[number];
-type ViewName = MapView | 'report' | 'changes' | 'overview' | 'types' | 'insights';
+type ViewName = MapView | 'report' | 'tables' | 'changes' | 'overview' | 'types' | 'insights';
 
 /**
- * The top tabs are Report · Map · Changes (synthesis §4). The views a first-time reader
+ * The top tabs are Report · Map · Tables (when available) · Changes. The views a first-time reader
  * doesn't need stay one click away under More, so shared links and habits keep working.
  * Within the Map, the app picture, Files and Trace are linked from the strip under the tabs.
  */
@@ -105,7 +106,7 @@ function isMapView(view: ViewName): view is MapView {
  * the Data model is the data you keep.** One is files you would open; the other is the
  * records that are still there after the process exits.
  */
-const LEDES: Record<Exclude<ViewName, 'report' | 'changes'>, string> = {
+const LEDES: Partial<Record<ViewName, string>> = {
   boundaries: 'What gets into your app, and where it ends up.',
   overview: 'What this app is, and where to start reading.',
   map: 'Who can get in, and where your data goes.',
@@ -258,7 +259,6 @@ function AtlasApp() {
 
   // The first screen only waits on the Report, never on the map or walkthroughs.
   useEffect(() => {
-    if (view !== 'report') return;
     let current = true;
     setReportError(false);
     fetchReport()
@@ -267,7 +267,7 @@ function AtlasApp() {
       })
       .catch(() => { if (current) setReportError(true); });
     return () => { current = false; };
-  }, [view, revision, scopeId]);
+  }, [revision, scopeId]);
 
   // --- load the atlas ---
   useEffect(() => {
@@ -430,7 +430,7 @@ function AtlasApp() {
   const go = useCallback((next: ViewName) => {
     setView(next);
     setTraceDoorId(null);
-    if (next === 'report' || next === 'changes') setSelectedId(null);
+    if (next === 'report' || next === 'tables' || next === 'changes') setSelectedId(null);
     if (moreMenu.current) moreMenu.current.open = false;
     if (next === 'map') {
       setFilesMode(false);
@@ -856,7 +856,7 @@ function AtlasApp() {
     return drawn;
   }, [shown, arrows, selectedId]);
 
-  if (error && view !== 'report') {
+  if (error && view !== 'report' && view !== 'tables') {
     return (
       <div className="fatal">
         <h1>App Atlas couldn't load the map</h1>
@@ -872,9 +872,9 @@ function AtlasApp() {
   const inFiles = view === 'map' && filesMode;
   const inPicture = view === 'boundaries' || (view === 'map' && !filesMode);
 
-  // The app picture opens its own evidence in place, and the Report and Changes are
+  // The app picture opens its own evidence in place, and the Report, Tables and Changes are
   // pages to read. Files only needs the side panel while a reader is looking at a card.
-  const reading = view === 'report' || view === 'changes';
+  const reading = view === 'report' || view === 'tables' || view === 'changes';
   const showPanel = !reading && !inPicture && (inFiles ? detail?.node.id === selectedId : Boolean(detail) || view !== 'overview');
 
   return (
@@ -888,6 +888,9 @@ function AtlasApp() {
         <nav className="tabs" aria-label="Views">
           <button className={`tab${view === 'report' ? ' is-current' : ''}`} aria-current={view === 'report' ? 'page' : undefined} onClick={() => go('report')}>Report</button>
           <button ref={mapTab} className={`tab${mapView ? ' is-current' : ''}`} aria-current={mapView ? 'page' : undefined} onClick={() => go('map')}>Map</button>
+          {report?.tables?.length ? (
+            <button className={`tab${view === 'tables' ? ' is-current' : ''}`} aria-current={view === 'tables' ? 'page' : undefined} onClick={() => go('tables')}>Tables</button>
+          ) : null}
           <button className={`tab${view === 'changes' ? ' is-current' : ''}`} aria-current={view === 'changes' ? 'page' : undefined} onClick={() => go('changes')}>Changes</button>
         </nav>
         <details className="atlas-more" ref={moreMenu}
@@ -986,6 +989,15 @@ function AtlasApp() {
                 onShow={(id) => reveal(id, true)} />
             </>
           ) : <div className="loading" role="status">{reportError ? 'App Atlas couldn’t load the report. Try reloading the page.' : 'Reading your check…'}</div>
+        ) : null}
+
+        {view === 'tables' ? (
+          report ? <>
+            {reportError ? <p className="report-load-error" role="alert">App Atlas couldn’t refresh this check. The previous table rules are shown below.</p> : null}
+            <TablesScreen key={scopeId} report={report}
+              onReport={(next) => { if (activeScope.current === scopeId) setReport(next); }} onShow={(id) => reveal(id, true)} />
+          </>
+            : <div className="loading" role="status">{reportError ? 'App Atlas couldn’t load the table rules. Try reloading the page.' : 'Reading table rules…'}</div>
         ) : null}
 
         {view === 'changes' ? (
@@ -1210,7 +1222,7 @@ function readHash(): { view: ViewName; levelId: string | null; focusNodeId?: str
   const rest = { levelId: null, doorId: null };
   if (!raw) return { view: 'report', ...rest };
   switch (raw) {
-    case 'report': case 'changes': case 'boundaries': case 'overview':
+    case 'report': case 'tables': case 'changes': case 'boundaries': case 'overview':
     case 'types': case 'insights': case 'trace': case 'map':
       return { view: raw, ...rest };
   }
