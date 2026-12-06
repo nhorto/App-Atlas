@@ -11,7 +11,7 @@
  *   app-atlas serve [dir]    open the map from a previous analysis
  *   app-atlas export [dir]   write ATLAS.md for a coding agent
  *   app-atlas mcp [dir]      answer a coding agent over the Model Context Protocol
- *   app-atlas init [dir]     teach the user's agent to write docstrings
+ *   app-atlas init [dir]     teach the user's agent to write docstrings or run a check
  *
  * A monorepo runs the same pipeline once per app; `--watch` runs it again on every
  * save. Both go through `produceAtlas`, so a rebuild can never disagree with a first
@@ -19,7 +19,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import pc from 'picocolors';
 import open from 'open';
 import { backbonePhrase, unreadBackbone } from './model/coverage.js';
@@ -35,7 +35,7 @@ import type { EnrichReport } from './enrich/index.js';
 import { describeRun, writeTheWords } from './enrich/session.js';
 import { renderAtlasMarkdown } from './export/markdown.js';
 import { renderWorkspaceMarkdown, type WorkspaceAtlas } from './export/workspace.js';
-import { initConventions } from './init.js';
+import { initConventions, initSkill } from './init.js';
 import { describeChanges, diffAtlas } from './model/changes.js';
 import type { ChangeNote } from './model/changes.js';
 import { authHeadline } from './model/exposure.js';
@@ -244,21 +244,32 @@ program
 
 program
   .command('init')
-  .description("write App Atlas's docstring conventions into your agent instructions")
+  .description('add App Atlas docstring conventions or install the Atlas check skill')
   .argument('[dir]', 'project directory', '.')
   .option('--file <name>', 'write to one specific file instead of the ones found')
-  .action((dir: string, options: { file?: string }) => {
+  .addOption(new Option('--skill', 'install the Atlas check skill for Claude Code and Codex').conflicts('file'))
+  .option('--force', 'replace changed Atlas skill files when installing')
+  .action((dir: string, options: { file?: string; skill?: boolean; force?: boolean }) => {
     const root = path.resolve(dir);
-    const results = initConventions(root, options.file);
+    const results = options.skill ? initSkill(root, options.force) : initConventions(root, options.file);
+    const verbs = {
+      created: pc.green('created'),
+      updated: pc.cyan('updated'),
+      unchanged: pc.dim('already up to date'),
+      kept: pc.yellow('kept your copy (use --force to replace it)'),
+    };
 
     console.log('');
     for (const result of results) {
       const relative = displayPath(result.path, root);
-      const verb =
-        result.action === 'created' ? pc.green('created') : result.action === 'updated' ? pc.cyan('updated') : pc.dim('already up to date');
-      console.log(`  ${verb}  ${relative}`);
+      console.log(`  ${verbs[result.action]}  ${relative}`);
     }
     console.log('');
+    if (options.skill) {
+      console.log('  Ask your agent to run an atlas check.');
+      console.log('');
+      return;
+    }
     console.log(pc.dim('  Your coding agent will now document as it builds, and App Atlas'));
     console.log(pc.dim('  reads those docstrings verbatim — free, and better than a guess.'));
     console.log('');

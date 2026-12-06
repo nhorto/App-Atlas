@@ -25,6 +25,7 @@
   "files": [
     "dist",
     "README.md",
+    "skills/",
     "!dist/**/__pycache__"
   ],
   "keywords": [
