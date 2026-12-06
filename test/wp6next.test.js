@@ -1,4 +1,4 @@
-/** @fileoverview Exercises Next.js identity refusals, middleware coverage and metadata doors with synthetic apps. */
+/** @fileoverview Exercises Next.js refusals, URL middleware and metadata, including cases where the evidence is incomplete. */
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -48,7 +48,7 @@ test('a route refuses a missing session read through two project files, includin
       import { readSession } from '../../session';
       export async function GET() {
         const session = await readSession();
-        if (!session?.user) throw new Error('Sign in first');
+        if (!session?.user) throw Error('Sign in first');
         return Response.json({ id: session.user.id });
       }
     `,
@@ -56,7 +56,7 @@ test('a route refuses a missing session read through two project files, includin
   const first = (await doors(root, { cache: 'use' })).get('GET /manage').access;
   assert.equal(first.verdict, 'checked');
   assert.equal(first.receipt[0].path, 'app/manage/route.ts');
-  assert.match(first.receipt[0].snippet, /throw new Error/);
+  assert.match(first.receipt[0].snippet, /throw Error/);
   write(root, 'factory.ts', `
     /** @fileoverview Substitutes anonymous demo data for account sessions. */
     export const createClient = () => ({ auth: { getSession: () => ({ data: { session: { user: {} } } }) } });
@@ -86,7 +86,10 @@ test('server actions prove refusal, including aliases and a catch that ends the 
       import { auth as clerk, currentUser } from '@clerk/nextjs/server';
       import { auth as authJs } from '../auth';
       import { redirect as go } from 'next/navigation';
-      function baseUrl() { return 'https://example.com'; }
+      function baseUrl() {
+        const url = process.env.PUBLIC_URL?.replace(' ', '') || 'https://example.com';
+        return url.startsWith('http') ? url : 'https://' + url;
+      }
 
       export async function checkout() {
         try {

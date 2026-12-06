@@ -1,6 +1,6 @@
 /**
- * @fileoverview Reads the missing-sign-in branch of a Next.js handler. A plain
- * exception or sign-up redirect matters when it follows a real identity lookup.
+ * @fileoverview Finds where a Next.js handler refuses a missing sign-in. It reads
+ * identity lookups and checks that error or redirect formatting does no other work.
  */
 import { Node, SyntaxKind, VariableDeclarationKind } from 'ts-morph';
 import type { ThrowStatement } from 'ts-morph';
@@ -239,12 +239,9 @@ function formatsError(root: Node, hops: number): boolean {
   return [root, ...root.getDescendants()].every((node) => {
     if (Node.isCallExpression(node)) {
       const callee = node.getExpression();
-      if (globalName(callee, 'encodeURIComponent')) return true;
+      if (globalName(callee, 'encodeURIComponent') || globalName(callee, 'Error')) return true;
       if (Node.isPropertyAccessExpression(callee) && /^(trim|replace|startsWith|includes)$/.test(callee.getName())) {
-        const receiver = callee.getExpression();
-        if (receiver.getType().isString() || /^process(?:\?\.|\.)env(?:\?\.|\.)[A-Z_][A-Z0-9_]*$/.test(receiver.getText())) {
-          return true;
-        }
+        if (stringValue(callee.getExpression(), 3)) return true;
       }
       const fn = hops > 0 ? projectFunction(callee) : null;
       const body = fn && statements(fn);
@@ -265,6 +262,31 @@ function formatsError(root: Node, hops: number): boolean {
     return target.getSymbol()?.getDeclarations().some((decl) =>
       Node.isVariableDeclaration(decl) && decl.getVariableStatement()?.getParent() === block) === true;
   });
+}
+
+function stringValue(node: Node, hops: number): boolean {
+  if (node.getType().isString() || literalString(node) !== null || Node.isTemplateExpression(node)) return true;
+  if (Node.isPropertyAccessExpression(node) && /^[A-Z_][A-Z0-9_]*$/.test(node.getName())) {
+    const env = node.getExpression();
+    if (Node.isPropertyAccessExpression(env) && env.getName() === 'env' && globalName(env.getExpression(), 'process')) {
+      return true;
+    }
+  }
+  if (hops <= 0) return false;
+  if (Node.isIdentifier(node)) {
+    const decl = node.getSymbol()?.getDeclarations()[0];
+    if (!decl || !Node.isVariableDeclaration(decl) ||
+        decl.getVariableStatement()?.getDeclarationKind() !== VariableDeclarationKind.Const) return false;
+    const init = decl.getInitializer();
+    return Boolean(init && stringValue(init, hops - 1));
+  }
+  if (Node.isBinaryExpression(node) && node.getOperatorToken().getKind() === SyntaxKind.BarBarToken) {
+    return stringValue(node.getLeft(), hops - 1) && stringValue(node.getRight(), hops - 1);
+  }
+  if (!Node.isCallExpression(node)) return false;
+  const callee = node.getExpression();
+  return Node.isPropertyAccessExpression(callee) && /^(trim|replace)$/.test(callee.getName()) &&
+    stringValue(callee.getExpression(), hops - 1);
 }
 
 /**
