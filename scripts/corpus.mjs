@@ -173,6 +173,14 @@ function problemEvidence(problem, matches, atlas) {
       .map(({ id }) => id));
     const callers = new Set(atlas.edges.filter((edge) =>
       ids.has(edge.toId) && ['reads-from', 'writes-to'].includes(edge.kind)).map(({ fromId }) => fromId));
+    // A handler that reaches the service through the project's own functions calls it as
+    // surely as one that calls it directly: walked back two calls, the same distance the
+    // access verdict follows a handler forward.
+    for (let hop = 0; hop < 2; hop++) {
+      for (const edge of atlas.edges) {
+        if (edge.kind === 'references' && callers.has(edge.toId)) callers.add(edge.fromId);
+      }
+    }
     for (const edge of atlas.edges) {
       if (edge.kind === 'exposed-by' && callers.has(edge.toId)) callers.add(edge.fromId);
     }
