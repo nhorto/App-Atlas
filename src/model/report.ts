@@ -6,8 +6,8 @@
  * learning whether anything was wrong ("no so-what"). The council settled on a report in
  * words as the home screen, with the map as the proof behind each line (synthesis §3.6,
  * §4). This file is that report's single source: `app-atlas check` prints it, the browser
- * opens on it, the `/atlas` skill and MCP hand it to an agent. One builder, so the four
- * never disagree about what is wrong.
+ * opens on it, the `/atlas` skill and MCP hand it to an agent, and ATLAS.md leads with it.
+ * One builder, so the surfaces never disagree about what is wrong.
  *
  * The six questions are fixed, in a fixed order, because a reader learns them once and
  * then reads any app the same way (Fable's argument): strangers, other users' data,
@@ -15,13 +15,19 @@
  * items behind it. "Couldn't tell" has its own honest home under each question and is
  * never shown as a problem.
  *
+ * One problem can answer more than one question, and is listed under each so that every
+ * question's answer is true on its own: a door anyone can use to spend your AI credits is
+ * a place a stranger gets in (question 1) *and* a way to run up your bill (question 4).
+ * It is still one problem — one id, counted once, shown once under "look at this".
+ *
  * Nothing here decides anything new. Every item restates a verdict the analyzer reached
- * (a door's `access`, a table's rules, a secret finding), so the zero-false-red gate the
- * corpus enforces on those verdicts is also the gate on this report. If a sentence here
- * would need a fact the analyzer doesn't have, it belongs in the analyzer, not here.
+ * (a door's `access` and its structured `effect`, a table's rules, a secret finding), so
+ * the zero-false-red gate the corpus enforces on those verdicts is also the gate on this
+ * report. If a sentence here would need a fact the analyzer doesn't have, it belongs in
+ * the analyzer, not here — which is why no sentence is ever parsed for meaning.
  */
-import { broadTableWrite, TABLE_OPERATIONS, writableEntitlementLine } from './tables.js';
-import type { TableRules, WritableEntitlement } from './tables.js';
+import { TABLE_OPERATIONS } from './tables.js';
+import type { TableOperation, TableRuleKind, TableRules, WritableEntitlement } from './tables.js';
 import type {
   AccessCounts,
   AccessGate,
@@ -67,29 +73,38 @@ export interface ReceiptLine {
 
 /**
  * What pressing "This is intended" writes to the project's `atlas.json`. The analyzer
- * reads it on the next run (see `IntentFile`), so the item stops being raised and the
- * door shows as open on purpose, with the reason the owner gave.
+ * reads it on the next run (see `IntentFile`), so the item stops being raised and shows
+ * the reason the owner gave instead.
  *
  * - `intended`: one door, `"POST /api/demo": "<reason>"`.
  * - `guards`: a function name that is the project's own check (for "calls requireX, which
  *   is named like a check, but App Atlas couldn't read it").
  * - `public`: a route pattern that is open on purpose.
+ * - `tables`: a table whose rows are shared on purpose, `"menu": "<reason>"` — the answer
+ *   to "anyone can read every row in menu; couldn't tell whether that is meant".
  */
 export interface IntentAction {
-  key: 'intended' | 'guards' | 'public';
-  /** The door (`POST /api/demo`), the function name, or the pattern. */
+  key: 'intended' | 'guards' | 'public' | 'tables';
+  /** The door (`POST /api/demo`), the function name, the pattern, or the table. */
   value: string;
-  /** A starting reason for `intended`, for the person or agent to edit. */
+  /** A starting reason for `intended` and `tables`, for the person or agent to edit. */
   reason?: string;
 }
 
 /** One line under a question. */
 export interface ReportItem {
-  /** Stable across runs while the thing it is about exists: `strangers:POST /api/favorite`. */
+  /** Stable across runs while the thing it is about exists: `strangers:POST /api/notes`. */
   id: string;
+  /** The question this item is mainly about; its id starts with it. */
   question: QuestionId;
+  /**
+   * Other questions this problem also answers, and is also listed under — an open door
+   * that calls a paid API is filed under the bill and also under strangers. Absent when
+   * there are none. The item is still one problem: count and show it once, by `id`.
+   */
+  also?: QuestionId[];
   kind: ItemKind;
-  /** What it is about, short: `POST /api/favorite`, `tasks table`, `STRIPE_SECRET_KEY`. */
+  /** What it is about, short: `POST /api/notes`, `tasks table`, `STRIPE_SECRET_KEY`. */
   title: string;
   /** The finding in one or two plain sentences — the stranger sentence, a table rule, a gap. */
   sentence: string;
@@ -115,7 +130,7 @@ export interface ReportQuestion {
   status: QuestionStatus;
   /** The answer in one line: "2 doors let anyone change data", "No secret keys reach the browser". */
   answer: string;
-  /** Every item, problems first, then gaps, then info. */
+  /** Every item, problems first, then gaps, then info. A problem may also be under another question (`also`). */
   items: ReportItem[];
 }
 
@@ -138,9 +153,16 @@ export interface Report {
   questions: ReportQuestion[];
   /** Ids of the problems to look at first: at most five, most serious first. */
   lookAtThis: string[];
-  /** How many problems there are in all, so a surface can say "and 3 more". */
+  /** How many distinct problems there are in all, so a surface can say "and 3 more". */
   problemCount: number;
   couldntTellCount: number;
+  /**
+   * What `atlas.json` says that matched nothing in this run, and anything wrong with the
+   * file — an entry that went stale is said out loud rather than trusted.
+   */
+  intentWarnings: string[];
+  /** Present only on `app-atlas check --since <ref>`: what changed against that commit. */
+  since?: ReportDiff;
 }
 
 /** The questions' words, in order. One table so the CLI, browser, skill and MCP say the same thing. */
@@ -156,9 +178,6 @@ export const QUESTIONS: { id: QuestionId; question: string }[] = [
 /** The most problems "look at this" shows. More than five and nobody reads the sixth (GPT's restraint). */
 export const LOOK_AT_THIS_MAX = 5;
 
-/** Service categories that cost money or act in the owner's name when called. Matches `access.ts`. */
-const PAID = new Set(['ai', 'payments', 'email', 'sms']);
-
 /** How serious each question's problems are, for ordering "look at this". */
 const QUESTION_WEIGHT: Record<QuestionId, number> = {
   secrets: 60,
@@ -169,6 +188,9 @@ const QUESTION_WEIGHT: Record<QuestionId, number> = {
   'data-goes': 0,
 };
 
+/** Store clients that keep data on the visitor's own device: not a place data *goes*. */
+const ON_DEVICE = new Set(['localStorage', 'sessionStorage', 'IndexedDB', 'AsyncStorage']);
+
 /**
  * Builds the report from an atlas. Pure: everything it says comes from `atlas`, so the
  * same atlas always gives the same report — the "same answer every run" the council
@@ -178,29 +200,29 @@ export function buildReport(atlas: Atlas): Report {
   const { meta, nodes } = atlas;
   const gate: AccessGate = meta.stats.accessGate ?? { readable: true, reason: null };
   const doors = doorNodes(nodes);
-  const paidServices = new Set(
-    nodes
-      .filter((n) => n.kind === 'service' && PAID.has((n.meta as unknown as ServiceMeta).category))
-      .map((n) => n.name.toLowerCase()),
-  );
+  const paidServices = nodes.some((n) => n.kind === 'service' && PAID.has((n.meta as unknown as ServiceMeta).category));
 
   const items: ReportItem[] = [];
-  for (const { node, meta: door } of doors) items.push(...doorItems(node, door, paidServices));
+  for (const { node, meta: door } of doors) items.push(...doorItems(node, door));
   for (const node of nodes) items.push(...tableItems(node));
   items.push(...secretItems(meta.secretFindings ?? []));
   items.push(...dataGoesItems(nodes));
 
+  const unique = dedupe(items);
   const byQuestion = new Map<QuestionId, ReportItem[]>(QUESTIONS.map(({ id }) => [id, []]));
-  for (const item of dedupe(items)) byQuestion.get(item.question)!.push(item);
+  for (const item of unique) {
+    byQuestion.get(item.question)!.push(item);
+    for (const other of item.also ?? []) byQuestion.get(other)!.push(item);
+  }
 
   const questions: ReportQuestion[] = QUESTIONS.map(({ id, question }, i) => {
     const list = sortItems(byQuestion.get(id)!);
     const status = statusFor(id, list, gate, doors, paidServices);
-    return { id, number: i + 1, question, status, answer: answerFor(id, status, list, gate), items: list };
+    return { id, number: i + 1, question, status, answer: answerFor(id, status, list, gate, doors), items: list };
   });
 
-  const problems = questions.flatMap((q) => q.items.filter((it) => it.kind === 'problem'));
-  const gaps = questions.flatMap((q) => q.items.filter((it) => it.kind === 'couldnt-tell'));
+  const problems = unique.filter((it) => it.kind === 'problem');
+  const gaps = unique.filter((it) => it.kind === 'couldnt-tell');
   const lookAtThis = [...problems]
     .sort((a, b) => b.weight - a.weight || a.id.localeCompare(b.id))
     .slice(0, LOOK_AT_THIS_MAX)
@@ -220,79 +242,172 @@ export function buildReport(atlas: Atlas): Report {
     lookAtThis,
     problemCount: problems.length,
     couldntTellCount: gaps.length,
+    intentWarnings: meta.intentFile?.problems ?? [],
   };
+}
+
+// ---------------------------------------------------------------------------
+// Reading a report: every item once, and the numbers a reader types
+// ---------------------------------------------------------------------------
+
+/** Every item in the report once, in question order (a problem listed under two questions appears once). */
+export function reportItems(report: Report): ReportItem[] {
+  const seen = new Map<string, ReportItem>();
+  for (const question of report.questions) {
+    for (const item of question.items) if (!seen.has(item.id)) seen.set(item.id, item);
+  }
+  return [...seen.values()];
+}
+
+/**
+ * The items a reader can ask for by number, in the order every surface numbers them:
+ * "look at this" first (1–5), then the remaining problems, then the couldn't-tells in
+ * question order. `app-atlas check --prompt 2` and the MCP tool both read this, so "2"
+ * always means the same item.
+ */
+export function numberedItems(report: Report): ReportItem[] {
+  const all = reportItems(report);
+  const byId = new Map(all.map((item) => [item.id, item]));
+  const first = report.lookAtThis.map((id) => byId.get(id)!).filter(Boolean);
+  const shown = new Set(report.lookAtThis);
+  const rest = all
+    .filter((item) => item.kind === 'problem' && !shown.has(item.id))
+    .sort((a, b) => b.weight - a.weight || a.id.localeCompare(b.id));
+  const gaps = all.filter((item) => item.kind === 'couldnt-tell');
+  return [...first, ...rest, ...gaps];
+}
+
+/**
+ * Finds one item by what a person or agent typed: its number from `numberedItems`, its
+ * exact id, or — when only one item is about it — a door or table as written
+ * (`POST /api/x`, `tasks table`). Null when nothing, or more than one thing, matches.
+ */
+export function findItem(report: Report, wanted: string): ReportItem | null {
+  const text = wanted.trim();
+  const numbered = numberedItems(report);
+  if (/^\d+$/.test(text)) return numbered[Number(text) - 1] ?? null;
+  const all = reportItems(report);
+  const exact = all.find((item) => item.id === text);
+  if (exact) return exact;
+  const loose = text.toLowerCase();
+  const titled = all.filter((item) => item.kind !== 'info' && item.title.toLowerCase() === loose);
+  return titled.length === 1 ? titled[0] : null;
 }
 
 // ---------------------------------------------------------------------------
 // Doors (questions 1, 2, 4, 5)
 // ---------------------------------------------------------------------------
 
+/** Service categories that cost money or act in the owner's name when called. Matches `access.ts`. */
+const PAID = new Set(['ai', 'payments', 'email', 'sms']);
+
 interface Door {
   node: AtlasNode;
   meta: EndpointMeta;
 }
 
-/** Doors with an access verdict, leaving out the ones only tests declare (as `tallyAccess` does). */
+/**
+ * Doors with an access verdict, leaving out three that would only repeat something:
+ *
+ * - the ones only tests declare (as `tallyAccess` does);
+ * - the table addresses Supabase publishes for every table (`/rest/v1/tasks`), which say
+ *   the same thing as the table's own row rules — the report gives those once, per table;
+ * - a Cloudflare Worker's catch-all entry (`/*`) when the routes behind it were read:
+ *   those routes *are* its doors, each with its own verdict, and "couldn't tell" about the
+ *   entry would be a second, vaguer line about the same requests.
+ */
 function doorNodes(nodes: AtlasNode[]): Door[] {
   const out: Door[] = [];
-  for (const node of nodes) {
-    if (node.kind !== 'endpoint') continue;
-    const meta = node.meta as unknown as EndpointMeta;
-    if (!meta.access || node.zone === 'test') continue;
+  const all = nodes.filter((node) => node.kind === 'endpoint').map((node) => ({ node, meta: node.meta as unknown as EndpointMeta }));
+  const routed = all.some(({ meta }) => meta.endpointKind === 'http-route' && meta.framework !== 'Cloudflare Workers' && meta.route?.startsWith('/'));
+  for (const { node, meta } of all) {
+    if (!meta.access || node.zone === 'test' || meta.declaredInTest) continue;
+    if (meta.framework === 'Supabase PostgREST') continue;
+    if (routed && meta.framework === 'Cloudflare Workers' && /^\/\*?$/.test(meta.route ?? '')) continue;
     out.push({ node, meta });
   }
   return out;
 }
 
-/** How a door is read aloud: `POST /api/users`, or its route or name when it has no method. */
+/**
+ * The `atlas.json` entry that names this door — `POST /api/demo`, or the bare address
+ * when the door answers every method — or null when it has no address to name.
+ */
+function doorPattern(meta: EndpointMeta): string | null {
+  if (!meta.route || !meta.route.startsWith('/')) return null;
+  return meta.method && /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(meta.method) ? `${meta.method} ${meta.route}` : meta.route;
+}
+
+/**
+ * How a door is read aloud: `POST /api/users`; a page as `/pricing page` (`home page (/)`);
+ * a Supabase function by its name, `answer function`, which is how its owner knows it;
+ * a server action as `updateEmail (server action)`. Also the door's part of the item id.
+ */
 export function doorTitle(meta: EndpointMeta, node: AtlasNode): string {
-  if (meta.method && meta.route && meta.method !== 'PAGE' && meta.method !== 'ACTION') return `${meta.method} ${meta.route}`;
+  if (meta.framework === 'Supabase Edge Function' && meta.route) {
+    return `${meta.route.split('/').filter(Boolean).pop()} function`;
+  }
+  if (meta.method === 'PAGE' && meta.route) return meta.route === '/' ? 'home page (/)' : `${meta.route} page`;
+  if (meta.method === 'ACTION' || meta.endpointKind === 'server-action') return `${node.name.replace(/\(\)$/, '')} (server action)`;
+  if (meta.method && meta.route && meta.method !== 'ANY') return `${meta.method} ${meta.route}`;
   return meta.route ?? node.name;
 }
 
 /**
- * Which question a door's verdict answers. The reason text is the analyzer's stranger
- * sentence, so the shape it names decides: a user id the caller chooses is another
- * user's data (2); a paid service is the bill (4); a webhook is question 5; anything
- * else a stranger can do is question 1.
+ * Which questions a door's verdict answers, read from the structured effect the analyzer
+ * set (`DoorAccess.effect`) — never from the wording of its sentence.
+ *
+ * The main question is the most specific harm: a webhook is question 5, a paid service is
+ * the bill (4), a user id the caller picks is another user's data (2), anything else is
+ * question 1. An open door is also always a place a stranger gets in, so a red door filed
+ * under 2, 4 or 5 is listed under 1 as well — question 1 must never answer "no" while a
+ * stranger can use a door.
  */
-function doorQuestion(meta: EndpointMeta, access: DoorAccess, paid: Set<string>): QuestionId {
-  if (meta.endpointKind === 'webhook') return 'webhooks';
-  const reason = access.reason;
-  if (/for any user id they choose|takes a user id from the request/.test(reason)) return 'other-users';
-  if (meta.supabaseFunction?.effects.some((e) => e.kind === 'paid')) return 'bill';
-  const called = /(?:will|make it) call ([^.(,]+?)(?:[.(,]| —|$)/.exec(reason)?.[1]?.trim().toLowerCase();
-  if (called && (paid.has(called) || [...paid].some((p) => called.includes(p)))) return 'bill';
-  return 'strangers';
+export function doorQuestions(meta: EndpointMeta, access: DoorAccess): { question: QuestionId; also: QuestionId[] } {
+  const effect = access.effect ?? (meta.supabaseFunction?.effects[0] ? { kind: meta.supabaseFunction.effects[0].kind, target: '' } : undefined);
+  const question: QuestionId =
+    meta.endpointKind === 'webhook' ? 'webhooks'
+      : effect?.kind === 'paid' ? 'bill'
+        : effect?.anyUserId ? 'other-users'
+          : 'strangers';
+  const also: QuestionId[] = [];
+  if (access.verdict === 'open') {
+    if (question !== 'other-users' && effect?.anyUserId) also.push('other-users');
+    if (question !== 'strangers') also.push('strangers');
+  }
+  return { question, also };
 }
 
-function doorItems(node: AtlasNode, meta: EndpointMeta, paid: Set<string>): ReportItem[] {
+function doorItems(node: AtlasNode, meta: EndpointMeta): ReportItem[] {
   const access = meta.access!;
   if (access.verdict !== 'open' && access.verdict !== 'unknown') return [];
-  const question = doorQuestion(meta, access, paid);
+  const { question, also } = doorQuestions(meta, access);
   const title = doorTitle(meta, node);
   const receipt = receiptOf(access.receipt);
-  const sentence = capitalize(access.reason) + (access.reason.endsWith('.') ? '' : '.');
+  const sentence = sentenceOf(access.reason);
+  const pattern = doorPattern(meta);
+  const intended: IntentAction | undefined = pattern ? { key: 'intended', value: pattern, reason: 'open on purpose: <say why>' } : undefined;
   if (access.verdict === 'open') {
+    const changes = access.effect?.kind === 'write';
     return [
       {
         id: `${question}:${title}`,
         question,
+        ...(also.length ? { also } : {}),
         kind: 'problem',
         title,
         sentence,
         receipt,
-        fixPrompt: doorFixPrompt(title, sentence, receipt, question),
-        intent: { key: 'intended', value: title, reason: 'open on purpose: <say why>' },
+        fixPrompt: doorFixPrompt(title, sentence, receipt, question, pattern),
+        ...(intended ? { intent: intended } : {}),
         nodeId: node.id,
-        weight: QUESTION_WEIGHT[question] + (/write|change|delete/.test(access.reason) ? 5 : 0),
+        weight: QUESTION_WEIGHT[question] + (changes ? 5 : 0) + (access.effect?.anyUserId ? 3 : 0),
       },
     ];
   }
   // "Calls requireX, which is named like a check, but App Atlas couldn't read it" is the
   // gap an agent closes best: it reads requireX and, if it refuses, proposes the guard.
-  const named = /calls (\w[\w.]*), which is named like a check|calls (\w[\w.]*) first/.exec(access.reason);
-  const guard = named?.[1] ?? named?.[2];
+  const guard = access.unreadCheck;
   return [
     {
       id: `${question}:${title}`,
@@ -301,10 +416,8 @@ function doorItems(node: AtlasNode, meta: EndpointMeta, paid: Set<string>): Repo
       title,
       sentence,
       receipt,
-      fixPrompt: gapPrompt(title, sentence, receipt, guard),
-      intent: guard
-        ? { key: 'guards', value: guard.split('.').pop()! }
-        : { key: 'intended', value: title, reason: 'open on purpose: <say why>' },
+      fixPrompt: gapPrompt(title, sentence, receipt, guard, pattern),
+      ...(guard ? { intent: { key: 'guards' as const, value: guard.split('.').pop()! } } : intended ? { intent: intended } : {}),
       nodeId: node.id,
       weight: 0,
     },
@@ -315,83 +428,160 @@ function doorItems(node: AtlasNode, meta: EndpointMeta, paid: Set<string>): Repo
 // Tables (questions 1 and 2)
 // ---------------------------------------------------------------------------
 
+/** The name a reader knows a table by: `tasks`, not `app.tasks` — the schema is plumbing. */
+export function tableName(name: string): string {
+  return name.slice(name.lastIndexOf('.') + 1);
+}
+
+/** Table names that hold payment records: a purchase, a payment, a subscription, an invoice. */
+const PAYMENT_RECORDS = /purchase|payment|subscription|invoice|billing|checkout|entitlement/i;
+
+/** Who a broad rule lets in, in words. The public key ships in every copy of the app. */
+const AUDIENCE: Partial<Record<TableRuleKind, string>> = {
+  'public-write': 'Anyone who opens your app',
+  'public-read': 'Anyone who opens your app',
+  'signed-in-all-rows': 'Any signed-in user',
+};
+
+/** What each operation lets that audience do, as a verb a reader uses. */
+const VERB: Record<TableOperation, string> = { select: 'read', insert: 'add rows', update: 'change', delete: 'delete' };
+
+/**
+ * A table's broad rules in one sentence per audience, said the way Fable framed them:
+ * "Any signed-in user can read, change and delete every row in tasks, and add rows."
+ * Each operation is named once; nothing is repeated per policy.
+ */
+function tableSentence(table: string, rules: TableRules, kinds: TableRuleKind[]): string {
+  const clauses: string[] = [];
+  for (const kind of kinds) {
+    const ops = TABLE_OPERATIONS.filter((op) => {
+      const rule = rules[op].kind;
+      // A public write rule also lets signed-in users in; it is said once, under "anyone".
+      return rule === kind || (kind === 'public-write' && op === 'select' && rule === 'public-read');
+    });
+    if (!ops.length || !AUDIENCE[kind]) continue;
+    const everyRow = ops.filter((op) => op !== 'insert').map((op) => VERB[op]);
+    const adds = ops.includes('insert');
+    const parts = [
+      everyRow.length ? `${joinAnd(everyRow)} every row in ${table}` : '',
+      adds ? (everyRow.length ? 'add rows' : `add rows to ${table}`) : '',
+    ].filter(Boolean);
+    const who = clauses.length ? AUDIENCE[kind]!.toLowerCase() : AUDIENCE[kind]!;
+    clauses.push(`${who} can ${parts.join(', and ')}`);
+  }
+  return clauses.join('; ') + '.';
+}
+
 /**
  * A table's row rules, said the way Fable framed them: one line per table, "tasks: any
- * signed-in user can change every row". A broad write is a problem — strangers when the
- * public key is enough, other users when signing in is. A broad read is couldn't tell
- * (a product list is meant to be read; a read alone is not red, as with doors). A column
- * a user can change that the database trusts for access is question 2.
+ * signed-in user can change every row". A broad write is a problem — question 1 when
+ * anyone who opens the app is enough (and 2 as well: those rows are other users' too),
+ * question 2 when signing in is. A broad read is couldn't tell (a product list is meant to
+ * be read; a read alone is not red, as with doors). A column a user can change that the
+ * database trusts for access is question 2. A table the owner says is shared on purpose
+ * (`atlas.json` "tables") raises nothing.
  */
 function tableItems(node: AtlasNode): ReportItem[] {
   if (node.kind !== 'type') return [];
-  const meta = node.meta as { typeKind?: string; tableRules?: TableRules; writableEntitlements?: WritableEntitlement[] };
+  const meta = node.meta as {
+    typeKind?: string;
+    tableRules?: TableRules;
+    writableEntitlements?: WritableEntitlement[];
+    sharedOnPurpose?: { reason: string; file: string };
+    fields?: { name: string }[];
+  };
   if (meta.typeKind !== 'table') return [];
+  // What the table holds, so a reader can judge "meant to be shared?" without opening it.
+  const columns = (meta.fields ?? []).map((f) => f.name);
+  const holds = columns.length
+    ? ` It holds ${columns.slice(0, 6).join(', ')}${columns.length > 6 ? ` and ${columns.length - 6} more` : ''}.`
+    : '';
   const out: ReportItem[] = [];
   const rules = meta.tableRules;
-  if (rules) {
-    const writes = TABLE_OPERATIONS.flatMap((op) => {
-      const line = broadTableWrite(node.name, op, rules[op].kind);
-      return line ? [{ op, line, rule: rules[op] }] : [];
-    });
+  const short = tableName(node.name);
+  const title = `${short} table`;
+  const intent: IntentAction = { key: 'tables', value: short, reason: 'shared on purpose: <say why>' };
+  if (rules && !meta.sharedOnPurpose) {
+    const writes = TABLE_OPERATIONS.filter((op) => op !== 'select' && (rules[op].kind === 'public-write' || rules[op].kind === 'signed-in-all-rows'));
+    const noRls = rules.select.kind === 'no-rls';
     if (writes.length) {
-      const strangers = writes.some((w) => w.rule.kind === 'public-write');
+      const strangers = writes.some((op) => rules[op].kind === 'public-write');
       const question: QuestionId = strangers ? 'strangers' : 'other-users';
-      const sentence = capitalize(joinAnd(writes.map((w) => w.line))) + '.';
-      const receipt = receiptOf(writes.flatMap((w) => w.rule.receipt));
+      const kinds: TableRuleKind[] = ['public-write', 'signed-in-all-rows'];
+      // The read rule rides along when it is as broad: it makes the write worse, not different.
+      const shown = [...writes, ...(['public-read', 'public-write', 'signed-in-all-rows'].includes(rules.select.kind) ? ['select' as const] : [])];
+      // A table of payment records anyone can add to is a payment nobody checked: someone can
+      // record a purchase they never made. That is question 5's worry as much as 1's.
+      const payments = PAYMENT_RECORDS.test(short) && writes.includes('insert');
+      const sentence = tableSentence(short, rules, kinds) + (payments ? ' That includes recording a payment that never happened.' : '');
+      const receipt = receiptOf(shown.flatMap((op) => rules[op].receipt));
+      const also: QuestionId[] = [...(strangers ? ['other-users' as const] : []), ...(payments ? ['webhooks' as const] : [])];
       out.push({
         id: `${question}:table ${node.name}`,
         question,
+        ...(also.length ? { also } : {}),
         kind: 'problem',
-        title: `${node.name} table`,
+        title,
         sentence,
         receipt,
-        fixPrompt: tableFixPrompt(node.name, sentence, receipt),
+        fixPrompt: tableFixPrompt(short, sentence, receipt),
+        intent,
         nodeId: node.id,
         weight: QUESTION_WEIGHT[question] + 8,
       });
-    } else if (rules.select.kind === 'no-rls') {
+    } else if (noRls) {
       const receipt = receiptOf(rules.select.receipt);
-      const sentence = `Row security is off on ${node.name}, so anyone with your app's public key can read and change every row.`;
+      const sentence = `Row security is off on ${short}, so anyone who opens your app can read and change every row.`;
       out.push({
         id: `strangers:table ${node.name}`,
         question: 'strangers',
+        also: ['other-users'],
         kind: 'problem',
-        title: `${node.name} table`,
+        title,
         sentence,
         receipt,
-        fixPrompt: tableFixPrompt(node.name, sentence, receipt),
+        fixPrompt: tableFixPrompt(short, sentence, receipt),
+        intent,
         nodeId: node.id,
         weight: QUESTION_WEIGHT.strangers + 8,
       });
     } else if (rules.select.kind === 'public-read' || rules.select.kind === 'signed-in-all-rows') {
       const question: QuestionId = rules.select.kind === 'public-read' ? 'strangers' : 'other-users';
       const receipt = receiptOf(rules.select.receipt);
-      const who = rules.select.kind === 'public-read' ? "Anyone with your app's public key" : 'Any signed-in user';
-      const readLine = `${who} can read every row in ${node.name}.`;
+      const readLine = tableSentence(short, rules, [rules.select.kind]);
       out.push({
         id: `${question}:table ${node.name}`,
         question,
         kind: 'couldnt-tell',
-        title: `${node.name} table`,
-        sentence: `${readLine} Couldn't tell whether that data is meant to be shared.`,
+        title,
+        sentence: `${readLine}${holds} Couldn't tell whether that is meant to be shared.`,
         receipt,
-        fixPrompt: tableFixPrompt(node.name, readLine, receipt),
+        fixPrompt: tableGapPrompt(short, readLine, receipt),
+        intent,
         nodeId: node.id,
         weight: 0,
       });
     }
   }
   for (const finding of meta.writableEntitlements ?? []) {
-    const sentence = writableEntitlementLine(node.name, finding) + ', so a user can give themselves more access.';
+    const sentence =
+      `Signed-in users can change their own ${finding.column} in ${short}, and the database trusts that column to decide ` +
+      `who may see or change other data (${finding.check}), so a user can give themselves more access.`;
     const receipt = receiptOf(finding.receipt);
     out.push({
       id: `other-users:column ${node.name}.${finding.column}`,
       question: 'other-users',
       kind: 'problem',
-      title: `${node.name}.${finding.column}`,
+      title: `${finding.column} in the ${short} table`,
       sentence,
       receipt,
-      fixPrompt: tableFixPrompt(node.name, sentence, receipt),
+      fixPrompt: prompt([
+        `App Atlas found a problem with the ${short} table: ${sentence}`,
+        `Evidence: ${receiptText(receipt)}`,
+        `Write a new migration so users can no longer change ${finding.column} on their own rows (limit the update policy's columns, ` +
+          'or move the column somewhere only the server can write). Don’t edit old migrations.',
+        'Then run `npx @app-atlas/cli check` and confirm this item is gone.',
+      ]),
       nodeId: node.id,
       weight: QUESTION_WEIGHT['other-users'] + 10,
     });
@@ -405,17 +595,27 @@ function tableItems(node: AtlasNode): ReportItem[] {
 
 /** Each place a secret is exposed. The value is never in the report, only where it is. */
 function secretItems(findings: SecretFinding[]): ReportItem[] {
-  return findings.map((f) => {
-    const sentence =
-      f.kind === 'browser-secret-reference'
-        ? `${f.name} is used in code that ships to the browser, so anyone who opens your site can copy it.`
-        : `A ${f.name.replace(/ literal$/, '')} is written into ${f.path} and committed, so anyone who can see the code has it.`;
+  // A key named in browser code and also written out on the same line is one problem, not
+  // two: said once, as the browser problem, with the fact that its value is in the code.
+  const literalAt = new Set(findings.filter((f) => f.kind === 'source-literal').map((f) => `${f.path}:${f.line}`));
+  const browserAt = new Set(findings.filter((f) => f.kind === 'browser-secret-reference').map((f) => `${f.path}:${f.line}`));
+  return findings.filter((f) => f.kind === 'browser-secret-reference' || !browserAt.has(`${f.path}:${f.line}`)).map((f) => {
+    const browser = f.kind === 'browser-secret-reference';
+    const what = f.name.replace(/ literal$/, '');
+    // "Signing secret" is a description, "jwtSecret" is a name from the code.
+    const described = /^[A-Z][a-z]+(?: [a-z]+)*$/.test(what) ? `A ${what.toLowerCase()}` : `A secret (${what})`;
+    const file = f.path.split('/').slice(-2).join('/');
+    const sentence = browser
+      ? literalAt.has(`${f.path}:${f.line}`)
+        ? `${f.name} is written into ${f.path}, which ships to the browser, so anyone who opens your site or reads the code can copy it.`
+        : `${f.name} is used in code that ships to the browser, so anyone who opens your site can copy it.`
+      : `${described} is written into ${f.path} and committed, so anyone who can see the code has it.`;
     const receipt = [{ path: f.path, line: f.line }];
     return {
       id: `secrets:${f.name}@${f.path}:${f.line}`,
       question: 'secrets' as const,
       kind: 'problem' as const,
-      title: f.kind === 'browser-secret-reference' ? f.name : `${f.path}:${f.line}`,
+      title: browser ? f.name : `Secret written into ${file}`,
       sentence,
       receipt,
       fixPrompt: prompt([
@@ -434,22 +634,42 @@ function secretItems(findings: SecretFinding[]): ReportItem[] {
 // Where data goes (question 6)
 // ---------------------------------------------------------------------------
 
-/** The outside services and stores the app talks to: a description, never a judgement. */
+/**
+ * The outside services and stores the app sends data to: a description, never a
+ * judgement. Storage on the visitor's own device (browser storage, IndexedDB) is left
+ * out — the question is where users' data *goes*, and that data stays with them.
+ */
 function dataGoesItems(nodes: AtlasNode[]): ReportItem[] {
   const out: ReportItem[] = [];
   for (const node of nodes) {
     if (node.kind === 'service') {
       const meta = node.meta as unknown as ServiceMeta;
       if (!meta.external) continue;
-      out.push(info(node, `${node.name} (${meta.category})`, `Your app sends data to ${node.name}.`, meta.sites));
+      const what = CATEGORY_WORDS[meta.category];
+      out.push(info(node, node.name, `Your app sends data to ${node.name}${what ? ` (${what})` : ''}.`, meta.sites));
     } else if (node.kind === 'store') {
       const meta = node.meta as unknown as StoreMeta;
-      const tables = meta.tables.length ? `: ${meta.tables.slice(0, 6).join(', ')}${meta.tables.length > 6 ? '…' : ''}` : '';
+      if (ON_DEVICE.has(meta.client)) continue;
+      const tables = meta.tables.length
+        ? `: ${meta.tables.slice(0, 6).map(tableName).join(', ')}${meta.tables.length > 6 ? ` and ${meta.tables.length - 6} more` : ''}`
+        : '';
       out.push(info(node, node.name, `Your app keeps data in ${node.name}${tables}.`, meta.sites));
     }
   }
   return out;
 }
+
+/** Service categories in a reader's words. */
+const CATEGORY_WORDS: Record<string, string> = {
+  ai: 'an AI service',
+  payments: 'payments',
+  email: 'email',
+  sms: 'text messages',
+  auth: 'sign-in',
+  analytics: 'analytics',
+  monitoring: 'error tracking',
+  storage: 'file storage',
+};
 
 function info(node: AtlasNode, title: string, sentence: string, sites: CodeSite[]): ReportItem {
   return {
@@ -468,20 +688,14 @@ function info(node: AtlasNode, title: string, sentence: string, sites: CodeSite[
 // Status, answers, headline
 // ---------------------------------------------------------------------------
 
-function statusFor(
-  id: QuestionId,
-  items: ReportItem[],
-  gate: AccessGate,
-  doors: Door[],
-  paid: Set<string>,
-): QuestionStatus {
+function statusFor(id: QuestionId, items: ReportItem[], gate: AccessGate, doors: Door[], paid: boolean): QuestionStatus {
   if (id === 'data-goes') return 'info';
   if (items.some((it) => it.kind === 'problem')) return 'problem';
   const doorQuestion = id === 'strangers' || id === 'other-users' || id === 'bill' || id === 'webhooks';
   if (doorQuestion && !gate.readable) return 'no-verdict';
   if (items.some((it) => it.kind === 'couldnt-tell')) return 'couldnt-tell';
   if (id === 'webhooks' && !doors.some((d) => d.meta.endpointKind === 'webhook')) return 'not-applicable';
-  if (id === 'bill' && paid.size === 0) return 'not-applicable';
+  if (id === 'bill' && !paid) return 'not-applicable';
   if (id === 'strangers' && doors.length === 0) return 'not-applicable';
   return 'fine';
 }
@@ -491,7 +705,7 @@ const NOUNS: Record<QuestionId, [string, string]> = {
   'other-users': ['way one user can reach another’s data', 'ways one user can reach another’s data'],
   secrets: ['secret exposed', 'secrets exposed'],
   bill: ['door anyone can use to spend your money', 'doors anyone can use to spend your money'],
-  webhooks: ['webhook that doesn’t check its sender', 'webhooks that don’t check their sender'],
+  webhooks: ['place a payment or webhook isn’t checked', 'places payments or webhooks aren’t checked'],
   'data-goes': ['place', 'places'],
 };
 
@@ -508,38 +722,59 @@ const NOT_APPLICABLE: Record<QuestionId, string> = {
   strangers: 'App Atlas found no doors into this app.',
   'other-users': '',
   secrets: '',
-  bill: 'App Atlas found no paid services (AI, payments, email, SMS).',
+  bill: 'App Atlas found no paid services (AI, payments, email, text messages).',
   webhooks: 'App Atlas found no webhooks.',
   'data-goes': '',
 };
 
-function answerFor(id: QuestionId, status: QuestionStatus, items: ReportItem[], gate: AccessGate): string {
-  const problems = items.filter((it) => it.kind === 'problem').length;
+function answerFor(id: QuestionId, status: QuestionStatus, items: ReportItem[], gate: AccessGate, doors: Door[]): string {
+  const problems = items.filter((it) => it.kind === 'problem');
   const gaps = items.filter((it) => it.kind === 'couldnt-tell').length;
-  const gapNote = gaps ? ` (and ${gaps} App Atlas couldn’t tell about)` : '';
+  const gapNote = gaps ? `, and ${gaps} App Atlas couldn’t tell about` : '';
   switch (status) {
-    case 'problem':
-      return `${problems} ${NOUNS[id][problems === 1 ? 0 : 1]}${gapNote}.`;
+    case 'problem': {
+      // A problem filed mainly under another question is named there; say where, so the
+      // same door counted here and there reads as one thing seen twice, not two things.
+      const elsewhere = [...new Set(problems.filter((it) => it.question !== id).map((it) => it.question))]
+        .map((q) => QUESTIONS.findIndex((x) => x.id === q) + 1)
+        .sort();
+      const shared = problems.filter((it) => it.question !== id).length;
+      const see = shared
+        ? ` (${shared === problems.length ? (shared === 1 ? 'it is' : 'all are') : `${shared} are`} also under ${elsewhere.length === 1 ? 'question' : 'questions'} ${joinAnd(elsewhere.map(String))})`
+        : '';
+      return `${problems.length} ${NOUNS[id][problems.length === 1 ? 0 : 1]}${see}${gapNote}.`;
+    }
     case 'couldnt-tell':
       return `Nothing proven, but App Atlas couldn’t tell about ${gaps} ${gaps === 1 ? 'thing' : 'things'}.`;
     case 'no-verdict':
-      return gate.reason ?? 'App Atlas can’t read how this app takes requests, so it won’t guess.';
+      // The reason is said once, under the headline; four copies of it would bury the rest.
+      return 'Not answered: App Atlas can’t read how this app takes requests, so it won’t guess.';
     case 'not-applicable':
       return NOT_APPLICABLE[id];
-    case 'info':
-      return items.length
-        ? `${items.length} ${items.length === 1 ? 'place' : 'places'}: ${items.map((it) => it.title.replace(/ \(.*\)$/, '')).slice(0, 5).join(', ')}${items.length > 5 ? '…' : ''}.`
-        : 'App Atlas found no outside services or stores.';
+    case 'info': {
+      if (!items.length) return 'App Atlas found no outside services or stores.';
+      const names = items.map((it) => it.title);
+      return `${items.length} ${items.length === 1 ? 'place' : 'places'}: ${names.slice(0, 5).join(', ')}${items.length > 5 ? ` and ${items.length - 5} more` : ''}.`;
+    }
     default:
+      if (id === 'strangers' && doors.length) {
+        const n = doors.length;
+        return `No — all ${n} ${n === 1 ? 'door' : 'doors'} App Atlas found ${n === 1 ? 'is' : 'are'} checked or open on purpose.`;
+      }
       return FINE[id];
   }
 }
 
+/**
+ * The one line every surface leads with. When the door questions could not be answered,
+ * it never says "No problems found" — that would round "didn't look" up to "fine".
+ */
 function headlineFor(problems: number, gaps: number, gate: AccessGate): string {
   const parts: string[] = [];
-  parts.push(problems ? `${problems} ${problems === 1 ? 'problem' : 'problems'} to look at` : 'No problems found');
+  if (problems) parts.push(`${problems} ${problems === 1 ? 'problem' : 'problems'} to look at`);
+  else parts.push(gate.readable ? 'No problems found' : 'No problems found in what App Atlas could read');
   if (gaps) parts.push(`${gaps} ${gaps === 1 ? 'thing' : 'things'} App Atlas couldn’t tell`);
-  if (!gate.readable) parts.push('door questions not answered (see why)');
+  if (!gate.readable) parts.push('the door questions are not answered');
   return parts.join(' · ');
 }
 
@@ -547,10 +782,10 @@ function headlineFor(problems: number, gaps: number, gate: AccessGate): string {
 // Fix prompts — written to be pasted into a coding agent as they are
 // ---------------------------------------------------------------------------
 
-function doorFixPrompt(title: string, sentence: string, receipt: ReceiptLine[], question: QuestionId): string {
+function doorFixPrompt(title: string, sentence: string, receipt: ReceiptLine[], question: QuestionId, pattern: string | null): string {
   const goal: Record<QuestionId, string> = {
     strangers: 'Make this door turn away callers who are not signed in (or not allowed), before it does any work, using the check the rest of the app already uses.',
-    'other-users': 'Make this door use the signed-in caller’s own id (from the session), not an id sent in the request, or refuse when they differ.',
+    'other-users': 'Make this door use the signed-in caller’s own id (from the session), not an id sent in the request, or refuse when they differ. If it has no sign-in check at all, add one first, using the check the rest of the app already uses.',
     bill: 'Make this door require a signed-in caller before it calls the paid service, or put a strict per-user limit in front of it.',
     webhooks: 'Verify the sender’s signature with the provider’s SDK and the signing secret before doing anything with the request.',
     secrets: '',
@@ -560,18 +795,21 @@ function doorFixPrompt(title: string, sentence: string, receipt: ReceiptLine[], 
     `App Atlas found a problem at ${title}: ${sentence}`,
     `Evidence: ${receiptText(receipt)}`,
     goal[question],
-    'If this door is meant to be open to everyone, don’t change the code: tell me, and add it to atlas.json under "intended" with the reason.',
+    pattern
+      ? `If this door is meant to be open to everyone, don’t change the code: tell me, and run \`npx @app-atlas/cli intend "${pattern}" --reason "<why>"\`.`
+      : 'If this door is meant to be open to everyone, don’t change the code: tell me why.',
     'Then run `npx @app-atlas/cli check` and confirm this item is gone.',
   ]);
 }
 
-function gapPrompt(title: string, sentence: string, receipt: ReceiptLine[], guard: string | undefined): string {
+function gapPrompt(title: string, sentence: string, receipt: ReceiptLine[], guard: string | undefined, pattern: string | null): string {
+  const name = guard?.split('.').pop();
   return prompt([
     `App Atlas couldn’t tell whether ${title} is protected: ${sentence}`,
     `Evidence: ${receiptText(receipt)}`,
     guard
-      ? `Read ${guard}. If it really turns away callers who aren’t allowed (throws, returns 401/403, or redirects to sign-in), propose adding "${guard.split('.').pop()}" to "guards" in atlas.json. If it doesn’t, tell me what it does.`
-      : 'Read the code behind this door and tell me who can use it. If it should be protected and isn’t, propose a fix. If it is open on purpose, propose an "intended" entry in atlas.json with the reason.',
+      ? `Read ${guard}. If it really turns away callers who aren’t allowed (throws, returns 401/403, or redirects to sign-in), propose recording it with \`npx @app-atlas/cli intend --guard ${name} --reason "<what it checks>"\`. If it doesn’t, tell me what it does.`
+      : `Read the code behind this door and tell me who can use it. If it should be protected and isn’t, propose a fix.${pattern ? ` If it is open on purpose, propose \`npx @app-atlas/cli intend "${pattern}" --reason "<why>"\`.` : ''}`,
     'Don’t change anything until I agree. Then run `npx @app-atlas/cli check` again.',
   ]);
 }
@@ -581,12 +819,127 @@ function tableFixPrompt(table: string, sentence: string, receipt: ReceiptLine[])
     `App Atlas found a problem with the ${table} table’s row rules: ${sentence}`,
     `Evidence: ${receiptText(receipt)}`,
     'Write a new migration that limits these policies to the rows the signed-in user owns (for example `auth.uid() = user_id`), keeping anything that must stay public read-only. Don’t edit old migrations.',
+    `If everyone is meant to share these rows, don’t change anything: tell me, and run \`npx @app-atlas/cli intend "${table} table" --reason "<why>"\`.`,
     'Then run `npx @app-atlas/cli check` and confirm this item is gone.',
+  ]);
+}
+
+function tableGapPrompt(table: string, sentence: string, receipt: ReceiptLine[]): string {
+  return prompt([
+    `App Atlas couldn’t tell whether the ${table} table is meant to be shared: ${sentence}`,
+    `Evidence: ${receiptText(receipt)}`,
+    `Look at what ${table} holds and tell me whether every visitor (or every signed-in user) should be able to read all of it. ` +
+      'If it holds anything personal or private, propose a new migration that limits reading to the rows a user owns. ' +
+      `If it is meant to be shared, propose \`npx @app-atlas/cli intend "${table} table" --reason "<why>"\`.`,
+    'Don’t change anything until I agree. Then run `npx @app-atlas/cli check` again.',
   ]);
 }
 
 function prompt(lines: string[]): string {
   return lines.filter(Boolean).join('\n\n');
+}
+
+// ---------------------------------------------------------------------------
+// Monorepos: one report per app, one headline over them
+// ---------------------------------------------------------------------------
+
+/** One app of a monorepo in a workspace report: its report, or why there isn't one. */
+export interface WorkspaceReportApp {
+  /** The scope id `--scope` takes. */
+  id: string;
+  name: string;
+  /** The app's folder, relative to the repo root. */
+  dir: string;
+  report: Report | null;
+  /** Why the app has no report (it could not be analyzed). */
+  reason?: string;
+}
+
+/**
+ * The report for a monorepo root: each app's own report, and one headline over all of
+ * them. `analyze --json` at a monorepo root writes a workspace of per-app atlases, and a
+ * report of "the repo" would mix one app's doors with another's tables — so each app is
+ * reported on its own and only the headline adds them up.
+ */
+export interface WorkspaceReport {
+  format: typeof REPORT_FORMAT;
+  kind: 'workspace';
+  name: string;
+  root: string;
+  headline: string;
+  problemCount: number;
+  couldntTellCount: number;
+  apps: WorkspaceReportApp[];
+  /** Present only on `check --since`: the change, app by app (by app id). */
+  since?: { ref: string; commit: string | null; apps: Record<string, ReportDiff> };
+}
+
+/** Puts per-app reports under one headline: "3 problems to look at in 2 of 4 apps · …". */
+export function buildWorkspaceReport(name: string, root: string, apps: WorkspaceReportApp[]): WorkspaceReport {
+  const reports = apps.map((app) => app.report).filter((r): r is Report => r !== null);
+  const problems = reports.reduce((n, r) => n + r.problemCount, 0);
+  const gaps = reports.reduce((n, r) => n + r.couldntTellCount, 0);
+  const withProblems = reports.filter((r) => r.problemCount > 0).length;
+  const parts = [
+    problems
+      ? `${problems} ${problems === 1 ? 'problem' : 'problems'} to look at in ${withProblems} of ${apps.length} apps`
+      : `No problems found in ${apps.length} ${apps.length === 1 ? 'app' : 'apps'}`,
+  ];
+  if (gaps) parts.push(`${gaps} ${gaps === 1 ? 'thing' : 'things'} App Atlas couldn’t tell`);
+  const unread = reports.filter((r) => !r.gate.readable).length;
+  if (unread) parts.push(`door questions not answered in ${unread} ${unread === 1 ? 'app' : 'apps'}`);
+  const failed = apps.filter((app) => !app.report).length;
+  if (failed) parts.push(`${failed} ${failed === 1 ? 'app' : 'apps'} could not be read`);
+  return { format: REPORT_FORMAT, kind: 'workspace', name, root, headline: parts.join(' · '), problemCount: problems, couldntTellCount: gaps, apps };
+}
+
+// ---------------------------------------------------------------------------
+// What changed: two reports compared by item id
+// ---------------------------------------------------------------------------
+
+/**
+ * What changed between two reports of the same app, by item id — "what did my agent just
+ * change". Ids are stable while the thing they are about exists, so a door that is
+ * still open is neither new nor fixed, however its sentence was reworded.
+ */
+export interface ReportDiff {
+  /** The ref the comparison was made against, as typed (`HEAD~1`, `main`). */
+  ref: string;
+  /** The commit that ref named, when it could be read. */
+  commit: string | null;
+  /** Problems now that were not problems then. */
+  newProblems: ReportItem[];
+  /** Problems then that are gone now (fixed, declared intended, or the door was removed). */
+  fixed: ReportItem[];
+  /** Couldn't-tells now that were not there then. */
+  newCouldntTell: ReportItem[];
+  /** Couldn't-tells then that are gone now. */
+  clearedCouldntTell: ReportItem[];
+}
+
+/**
+ * Compares a report from an earlier commit with the current one. Pure; the caller
+ * analyzes both. A thing that was a couldn't-tell and is now a problem is new as a
+ * problem (it got worse), and the reverse is fixed as a problem (it got better).
+ */
+export function diffReports(before: Report | null, after: Report, ref: string, commit: string | null): ReportDiff {
+  const then = new Map((before ? reportItems(before) : []).map((item) => [item.id, item]));
+  const now = new Map(reportItems(after).map((item) => [item.id, item]));
+  // Ids lead with the question, and a door that moved question (it started calling a
+  // paid API) is the same door: compare by what follows the question as well.
+  const key = (item: ReportItem) => `${item.kind}|${item.id.slice(item.id.indexOf(':') + 1)}`;
+  const thenKeys = new Set([...then.values()].map(key));
+  const nowKeys = new Set([...now.values()].map(key));
+  const added = [...now.values()].filter((item) => !thenKeys.has(key(item)));
+  const gone = [...then.values()].filter((item) => !nowKeys.has(key(item)));
+  return {
+    ref,
+    commit,
+    newProblems: added.filter((item) => item.kind === 'problem'),
+    fixed: gone.filter((item) => item.kind === 'problem'),
+    newCouldntTell: added.filter((item) => item.kind === 'couldnt-tell'),
+    clearedCouldntTell: gone.filter((item) => item.kind === 'couldnt-tell'),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -597,16 +950,47 @@ function receiptOf(sites: CodeSite[]): ReceiptLine[] {
   const seen = new Set<string>();
   const out: ReceiptLine[] = [];
   for (const site of sites) {
+    if (!site?.path) continue;
     const key = `${site.path}:${site.line}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push(site.snippet ? { path: site.path, line: site.line, code: site.snippet } : { path: site.path, line: site.line });
+    out.push(site.snippet ? { path: site.path, line: site.line, code: redactSecrets(site.snippet) } : { path: site.path, line: site.line });
   }
   return out;
 }
 
+/** Things that look like a key's value: known prefixes, a JWT, or a long run of key-like characters. */
+const SECRET_LOOKING = /\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{8,}|\bsk-[A-Za-z0-9_-]{12,}|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}|\b(?:AKIA|ghp_|gho_|xox[bp]-|AIza)[A-Za-z0-9_-]{10,}|(?<![\w/.])[A-Za-z0-9+/_-]{32,}={0,2}(?![\w/.])/g;
+
+/**
+ * A line of code with anything that looks like a key's value blanked out. Receipts show
+ * the line a reader should open, and the report must never print a secret, so every code
+ * line it carries goes through this — even ones about doors, because a door's line can
+ * hold a hard-coded token too. Names of keys (`OPENAI_API_KEY`) are kept: they say where,
+ * not what.
+ */
+export function redactSecrets(code: string): string {
+  return code.replace(SECRET_LOOKING, (match) => (keyLike(match) ? '•••' : match));
+}
+
+/**
+ * Whether a run of characters is a key's value rather than a name: a known prefix, or a
+ * long run that mixes upper case, lower case and digits the way generated keys do (a
+ * kebab-case path or an UPPER_SNAKE name does not).
+ */
+function keyLike(match: string): boolean {
+  if (/^(?:sk|pk|rk)_|^sk-|^eyJ|^(?:AKIA|ghp_|gho_|xox[bp]-|AIza)/.test(match)) return true;
+  return /[A-Z]/.test(match) && /[a-z]/.test(match) && /\d/.test(match);
+}
+
 function receiptText(receipt: ReceiptLine[]): string {
   return receipt.map((r) => `${r.path}:${r.line}${r.code ? ` (\`${r.code}\`)` : ''}`).join(', ') || 'none recorded';
+}
+
+/** The analyzer's reason as a sentence: capitalised, one full stop. */
+function sentenceOf(reason: string): string {
+  const text = capitalize(reason.trim());
+  return /[.!?]$/.test(text) ? text : `${text}.`;
 }
 
 /** Two doors with the same title (a route declared twice) are one line to a reader. */

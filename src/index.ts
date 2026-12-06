@@ -30,8 +30,16 @@ export { AtlasGraph } from './model/graph.js';
 export type { LevelView, NodeView, OverviewView } from './model/graph.js';
 export { buildGroups } from './model/groups.js';
 export { buildBoundaryView } from './model/boundary.js';
-export { buildReport, QUESTIONS, LOOK_AT_THIS_MAX, REPORT_FORMAT } from './model/report.js';
-export type { Report, ReportItem, ReportQuestion, QuestionId, QuestionStatus, ItemKind, IntentAction, ReceiptLine } from './model/report.js';
+export {
+  buildReport, buildWorkspaceReport, diffReports, doorQuestions, findItem, numberedItems, reportItems, tableName,
+  QUESTIONS, LOOK_AT_THIS_MAX, REPORT_FORMAT,
+} from './model/report.js';
+export type {
+  Report, ReportDiff, ReportItem, ReportQuestion, QuestionId, QuestionStatus, ItemKind, IntentAction, ReceiptLine,
+  WorkspaceReport, WorkspaceReportApp,
+} from './model/report.js';
+export { renderReport, renderWorkspaceReport, renderDiff, renderPrompt } from './check/render.js';
+export { writeIntent, loadIntent, parseIntent, verifyIntent } from './analyze/intent.js';
 export type { BoundaryCard, BoundaryFlow, BoundaryView, BoundaryZone } from './model/boundary.js';
 export { classifyArchetype } from './analyze/archetype.js';
 export { buildSchemaNodes } from './analyze/schema.js';
