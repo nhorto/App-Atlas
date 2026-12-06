@@ -149,7 +149,7 @@ export class Explainer {
       kind: node.kind === 'function' ? (meta.isMethod ? 'method' : 'function') : String(node.meta.typeKind ?? node.kind),
       path: node.path ?? '',
       signature: meta.signature,
-      source: readSource(graph.meta.root, node)?.code,
+      source: readSource(graph.meta.root, node, undefined, graph.meta.secretFindings)?.code,
       uses: (view?.outgoing ?? []).slice(0, 12).map((link) => link.other.name),
       usedBy: (view?.incoming ?? []).slice(0, 12).map((link) => link.other.name),
     };

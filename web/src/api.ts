@@ -58,9 +58,9 @@ export function fetchReport(): Promise<Report> {
   return get<Report>('/api/report');
 }
 
-/** Records the owner's reason and returns the report from the completed recheck. */
-export function saveIntent(action: IntentAction): Promise<Report> {
-  return post<Report>('/api/intent', { action });
+/** Records the owner's reason and says whether it took effect in the rechecked report. */
+export function saveIntent(action: IntentAction): Promise<{ report: Report; applied: boolean; warning?: string }> {
+  return post('/api/intent', { action });
 }
 
 /** Opens the code at a cited location, which can differ from the thing shown on the Map. */

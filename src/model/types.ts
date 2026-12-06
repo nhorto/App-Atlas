@@ -1020,6 +1020,8 @@ export interface AtlasCoverage {
    * most repos, and its emptiness is the claim: every module in this project was read.
    */
   unreadFormats: { ext: string; count: number }[];
+  /** Experimental languages present but left unread unless the user asks to include them. */
+  skippedLanguages?: string[];
 }
 
 /** The name and location of a credential reference that needs review. */

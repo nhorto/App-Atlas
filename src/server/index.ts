@@ -13,7 +13,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyzeProject } from '../analyze/index.js';
 import { writeIntent } from '../analyze/intent.js';
-import { buildReport, type IntentAction, type Report } from '../model/report.js';
+import { buildReport, reportItems, type IntentAction, type Report } from '../model/report.js';
+import { protectAtlasSource } from '../model/source-disclosure.js';
 import type { Atlas } from '../model/types.js';
 import type { ScopeRecord } from '../model/store.js';
 import { buildBoundaryView } from '../model/boundary.js';
@@ -96,10 +97,12 @@ export function webRootPath(): string {
 /** A graph and its report are replaced together whenever a fresh atlas arrives. */
 class Snapshot {
   readonly graph: AtlasGraph;
+  private readonly atlas: Atlas;
   private cachedReport?: Report;
 
-  constructor(private readonly atlas: Atlas) {
-    this.graph = new AtlasGraph(atlas);
+  constructor(atlas: Atlas) {
+    this.atlas = protectAtlasSource(atlas);
+    this.graph = new AtlasGraph(this.atlas);
   }
 
   get report(): Report {
@@ -123,9 +126,12 @@ export async function startServer(options: ServeOptions): Promise<ServerHandle> 
   const explainer = new Explainer(options.ai ?? { enabled: true });
   const errorHelper = new ErrorHelper(options.ai ?? { enabled: true });
 
+  const publish = (atlas: Atlas, scopeId = DEFAULT_SCOPE) => {
+    listeners.broadcast({ scope: scopeId, name: atlas.meta.name, generatedAt: atlas.meta.generatedAt, stats: atlas.meta.stats });
+  };
   const update = (atlas: Atlas, scopeId = DEFAULT_SCOPE) => {
     snapshots.set(scopeId, new Snapshot(atlas));
-    listeners.broadcast({ scope: scopeId, name: atlas.meta.name, generatedAt: atlas.meta.generatedAt, stats: atlas.meta.stats });
+    publish(atlas, scopeId);
   };
 
   // Serialize browser saves and watch rebuilds. Otherwise a slower, older analysis
@@ -137,7 +143,7 @@ export async function startServer(options: ServeOptions): Promise<ServerHandle> 
     return next;
   };
 
-  const refresh = async (): Promise<Atlas> => {
+  const refresh = async (announce = true): Promise<Atlas> => {
     const analyze = async (root: string) => (await analyzeProject(root, { repoRoot: options.repoRoot })).atlas;
     const result = options.reanalyze ? await options.reanalyze() : {
       atlas: await analyze(snapshotFor(null).graph.meta.root),
@@ -149,26 +155,40 @@ export async function startServer(options: ServeOptions): Promise<ServerHandle> 
     // Replace the whole workspace before any browser can fetch again.
     snapshots.clear();
     for (const entry of result.scopes) snapshots.set(entry.scope.id, new Snapshot(entry.atlas));
-    update(result.atlas);
+    snapshots.set(DEFAULT_SCOPE, new Snapshot(result.atlas));
+    if (announce) publish(result.atlas);
     return result.atlas;
   };
 
-  const recordIntent = (scopeId: string | null, action: IntentAction) => enqueue(async () => {
+  const recordIntent: RecordIntent = (scopeId, action) => enqueue(async () => {
     const snapshot = snapshots.get(scopeId ?? DEFAULT_SCOPE);
     if (!snapshot) return { status: 404, error: 'That app has moved. Reload the page and pick it again.' };
     try {
       writeIntent(snapshot.graph.meta.root, action, options.repoRoot);
     } catch (err) {
-      return { status: 400, error: err instanceof SyntaxError
-        ? "App Atlas couldn't read atlas.json as JSON, so it left the file alone."
-        : (err as Error).message };
+      return { status: 400, error: (err as Error).message };
     }
+    let rechecked: Atlas;
     try {
-      await refresh();
+      rechecked = await refresh(false);
     } catch {
       return { status: 500, error: 'Recorded in atlas.json, but App Atlas couldn’t check the app again. Try saving again.' };
     }
-    return { status: 200, report: snapshotFor(scopeId).report };
+    const updated = snapshots.get(scopeId ?? DEFAULT_SCOPE);
+    if (!updated) return { status: 409, error: 'Recorded in atlas.json, but App Atlas couldn’t read this app again.' };
+    const { report, graph } = updated;
+    const entry = action.value.trim();
+    const intent = graph.meta.intentFile;
+    const loaded = action.key === 'guards' || action.key === 'public'
+      ? intent?.[action.key].includes(entry)
+      : Object.hasOwn(intent?.[action.key] ?? {}, entry) && intent?.[action.key]?.[entry] === action.reason?.trim();
+    const verification = intentWarning(report.intentWarnings, entry);
+    const stillReported = reportItems(report).some((item) => item.intent?.key === action.key && item.intent.value === entry);
+    const warning = verification ?? (!loaded || stillReported ? 'The entry was recorded, but it did not change what App Atlas found.' : undefined);
+    // A failed save can coincide with the door moving. Keep its form in the browser
+    // so the person still has their reason and can read the warning.
+    if (!warning) publish(rechecked);
+    return { status: 200, result: { report, applied: !warning, warning } };
   });
 
   const server = http.createServer((req, res) => {
@@ -270,6 +290,17 @@ function listen(server: http.Server, host: string, preferred: number): Promise<n
   });
 }
 
+function intentWarning(warnings: string[], entry: string): string | undefined {
+  const escaped = entry.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const named = new RegExp(`(?:^|[\\s"'\\x60“‘])${escaped}(?=$|[\\s,"'\\x60”’]|[.!?]$)`);
+  return warnings.find((warning) => named.test(warning));
+}
+
+type RecordIntent = (scopeId: string | null, action: IntentAction) => Promise<
+  { status: 200; result: { report: Report; applied: boolean; warning?: string } } |
+  { status: 400 | 404 | 409 | 500; error: string }
+>;
+
 function handleRequest(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -279,12 +310,13 @@ function handleRequest(
   explainer: Explainer,
   errorHelper: ErrorHelper,
   listeners: Listeners,
-  recordIntent: (scopeId: string | null, action: IntentAction) => Promise<{ status: number; error?: string; report?: Report }>,
+  recordIntent: RecordIntent,
 ): void {
   const url = new URL(req.url ?? '/', 'http://localhost');
   const pathname = decodeURIComponent(url.pathname);
 
   if (pathname.startsWith('/api/')) {
+    if (!localHost(req)) return sendJson(res, 403, { error: 'Open App Atlas at its local address.' });
     // Every view answers for one app. In an ordinary repo there is only one, and the
     // parameter is never sent.
     const scopeId = url.searchParams.get('scope');
@@ -334,7 +366,7 @@ function handleRequest(
           const { action } = (body ?? {}) as { action?: unknown };
           if (!isIntentAction(action)) return sendJson(res, 400, { error: 'Choose something to record first.' });
           const result = await recordIntent(scopeId, action);
-          return sendJson(res, result.status, result.report ?? { error: result.error });
+          return sendJson(res, result.status, result.status === 200 ? result.result : { applied: false, error: result.error });
         }, () => sendJson(res, 400, { error: 'App Atlas couldn’t read that request as JSON.' }))
           .catch(() => sendJson(res, 500, { error: 'App Atlas couldn’t finish recording this.' }));
         return;
@@ -456,16 +488,7 @@ function handleRequest(
           const item = snapshot.report.questions.flatMap((question) => question.items).find((one) => one.id === receiptId);
           const receipt = item?.receipt[Number(url.searchParams.get('receipt'))];
           if (!item || !receipt) return sendJson(res, 404, { error: 'This evidence is no longer in the report.' });
-          const hidden = item.question === 'secrets' || graph.meta.secretFindings?.some(
-            (secret) => secret.path === receipt.path && secret.line === receipt.line,
-          );
-          if (hidden) {
-            return sendJson(res, 200, {
-              path: receipt.path, startLine: receipt.line, endLine: receipt.line,
-              code: 'App Atlas hides the value here. Open this line in your editor.', truncated: false,
-            });
-          }
-          const slice = readReceiptSource(graph.meta.root, receipt.path, receipt.line);
+          const slice = readReceiptSource(graph.meta.root, receipt.path, receipt.line, graph.meta.secretFindings, item.question === 'secrets');
           if (!slice) return sendJson(res, 404, { error: 'App Atlas couldn’t open this line.' });
           return sendJson(res, 200, slice);
         }
@@ -473,7 +496,7 @@ function handleRequest(
         const id = url.searchParams.get('id') ?? '';
         const node = graph.getNodeById(id);
         if (!node) return sendJson(res, 404, { error: `Unknown node: ${id}` });
-        const slice = readSource(graph.meta.root, node, 60);
+        const slice = readSource(graph.meta.root, node, 60, graph.meta.secretFindings);
         if (!slice) return sendJson(res, 404, { error: 'No source for this one.' });
         return sendJson(res, 200, slice);
       }
@@ -546,13 +569,16 @@ function serveStatic(pathname: string, res: http.ServerResponse, webRoot: string
 /** How much JSON to accept for a pasted error or a reason. */
 const MAX_BODY_BYTES = 512 * 1024;
 
-/** Accepts writes only at the loopback address and from this page’s origin. */
+/** Allows API requests addressed directly to a local App Atlas server. */
+function localHost(req: http.IncomingMessage): boolean {
+  return /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(req.headers.host ?? '');
+}
+
+/** Accepts writes from the local socket and this page's origin. */
 function localWrite(req: http.IncomingMessage): boolean {
   const remote = req.socket.remoteAddress;
   if (remote !== '127.0.0.1' && remote !== '::1' && remote !== '::ffff:127.0.0.1') return false;
-  const host = req.headers.host;
-  if (!host || !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host)) return false;
-  return req.headers.origin === undefined || req.headers.origin === `http://${host}`;
+  return localHost(req) && (req.headers.origin === undefined || req.headers.origin === `http://${req.headers.host}`);
 }
 
 function isIntentAction(value: unknown): value is IntentAction {

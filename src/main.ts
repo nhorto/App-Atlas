@@ -21,14 +21,14 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { Command, Option } from 'commander';
+import { Command, CommanderError, Option } from 'commander';
 import pc from 'picocolors';
 import open from 'open';
 import { backbonePhrase, unreadBackbone } from './model/coverage.js';
 import { analyzeProject, computeStats, TOOL_VERSION } from './analyze/index.js';
 import { readComposePorts } from './analyze/boundaries/compose.js';
 import { buildIgnoreMatcher } from './analyze/ignores.js';
-import { countRepoLanguages, experimentalLanguageNotice } from './analyze/project.js';
+import { countRepoLanguages, experimentalLanguagesPresent } from './analyze/project.js';
 import type { PublishedPort } from './analyze/signals.js';
 import { findWorkspace, workspaceScopeIgnores } from './analyze/workspace.js';
 import type { Scope } from './analyze/workspace.js';
@@ -52,7 +52,7 @@ import { atlasDbPath, atlasJsonPath, loadAtlas, persistAtlas, readScopes, scopes
 import { startServer } from './server/index.js';
 import type { ScopeAtlas, ServerHandle } from './server/index.js';
 import { watchProject } from './watch.js';
-import { runCheck, runIntend, type Analyzed, type CheckDeps } from './check/command.js';
+import { EXIT, runCheck, runIntend, type Analyzed, type CheckDeps, type CheckOptions, type IntendOptions } from './check/command.js';
 
 interface SharedOptions {
   port: string;
@@ -63,6 +63,7 @@ interface SharedOptions {
   quiet: boolean;
   ignore?: string[];
   allLanguages?: boolean;
+  languageNotice?: boolean;
   fresh?: boolean;
   watch?: boolean;
   scope?: string;
@@ -87,7 +88,7 @@ function withAiOptions(command: Command): Command {
     .option('--refresh-ai', 'discard cached descriptions and write them again');
 }
 
-const program = new Command();
+const program = new Command().exitOverride();
 const CACHE_IGNORE_NOTE = '  cache    .app-atlas/ has its own .gitignore for generated files';
 const ALL_LANGUAGES_HELP = 'also read experimental Python, Go, C# and Rust source';
 
@@ -108,11 +109,13 @@ program
   .option('--all', "list every problem and every couldn't-tell, not just the ones to look at first")
   .option('--open', 'open the report in the browser too')
   .option('--scope <name>', 'in a monorepo, check only this app')
+  .option('--all-languages', ALL_LANGUAGES_HELP)
   .option('-p, --port <number>', 'port for the browser, with --open', '4477')
   .addHelpText('after', '\nExit codes: 0 nothing to act on · 1 the --fail-on condition was met · 2 App Atlas could not answer.\n' +
     'With --since, --fail-on counts only what is new since that commit.')
-  .action(async (dir: string, options: { json?: boolean; prompt?: string; failOn?: string; since?: string; open?: boolean; all?: boolean; scope?: string; port?: string }) => {
-    process.exitCode = await runCheck(dir, options, checkDeps(options.port));
+  .action(async (dir: string, options: CheckOptions & { port?: string }) => {
+    const allLanguages = options.allLanguages ?? program.opts<SharedOptions>().allLanguages;
+    process.exitCode = await runCheck(dir, { ...options, allLanguages }, checkDeps(options.port));
   });
 
 program
@@ -125,8 +128,10 @@ program
   .option('--table <name>', 'record a table as shared on purpose')
   .option('-C, --dir <dir>', 'project directory', '.')
   .option('--scope <name>', 'in a monorepo, the app it is about')
-  .action(async (item: string | undefined, options: { reason?: string; guard?: string; public?: string; table?: string; dir: string; scope?: string }) => {
-    process.exitCode = await runIntend(options.dir, item, options, checkDeps());
+  .option('--all-languages', ALL_LANGUAGES_HELP)
+  .action(async (item: string | undefined, options: IntendOptions & { dir: string }) => {
+    const allLanguages = options.allLanguages ?? program.opts<SharedOptions>().allLanguages;
+    process.exitCode = await runIntend(options.dir, item, { ...options, allLanguages }, checkDeps());
   });
 
 withAiOptions(
@@ -270,16 +275,16 @@ program
  * stderr), and `serve` for `--open`.
  */
 function checkDeps(port = '4477'): CheckDeps {
-  const options: SharedOptions = { port, open: true, refs: true, maxFiles: '5000', quiet: true, ai: false };
+  const options: SharedOptions = { port, open: true, refs: true, maxFiles: '5000', quiet: true, ai: false, languageNotice: false };
   return {
     tty: Boolean(process.stdout.isTTY),
     width: process.stdout.columns,
     out: (text) => process.stdout.write(text),
     err: (text) => process.stderr.write(`${text}\n`),
-    analyze: async (dir, scope) => {
+    analyze: async (dir, scope, allLanguages) => {
       const root = path.resolve(dir);
       if (process.stderr.isTTY) process.stderr.write(pc.dim(`Reading ${root}…\n`));
-      const { atlas, scopes } = await runAnalysis(dir, { ...options, scope });
+      const { atlas, scopes } = await runAnalysis(dir, { ...options, scope, allLanguages });
       if (scopes.length === 0) return { kind: 'app', root: atlas.meta.root, atlas };
       // Every app the workspace lists, so one that failed is said rather than left out.
       const { scopes: found, repository } = await findWorkspace(root);
@@ -295,13 +300,13 @@ function checkDeps(port = '4477'): CheckDeps {
         })),
       };
     },
-    serve: async (dir: string, analyzed: Analyzed) => {
+    serve: async (dir: string, analyzed: Analyzed, { scope, allLanguages }) => {
       const scopes: ScopeAtlas[] = analyzed.kind === 'workspace'
         ? analyzed.apps.flatMap((app) => (app.atlas ? [{ scope: { id: app.id, name: app.name, dir: app.dir, kind: 'app' as const }, atlas: app.atlas }] : []))
         : [];
       const atlas = analyzed.kind === 'app' ? analyzed.atlas : scopes[0]?.atlas;
       if (!atlas) return;
-      await runServer(dir, atlas, scopes, { ...options, open: true });
+      await runServer(dir, atlas, scopes, { ...options, scope, allLanguages, open: true });
     },
   };
 }
@@ -394,7 +399,13 @@ async function produceAtlas(
 
   // Set before anything is written, so the name on disk is the name in the switcher.
   if (run.name) atlas.meta.name = run.name;
-  if (run.workspaceScope && atlas.meta.coverage) atlas.meta.coverage.wholeRepo = false;
+  if (atlas.meta.coverage) {
+    if (run.workspaceScope) atlas.meta.coverage.wholeRepo = false;
+    if (!options.allLanguages) {
+      const skipped = await experimentalLanguagesPresent(root, options.ignore);
+      if (skipped.length) atlas.meta.coverage.skippedLanguages = skipped;
+    }
+  }
 
   // The atlas the last successful run left behind, read before this one overwrites it.
   // It is the baseline for both of the questions that need two snapshots to answer:
@@ -459,10 +470,10 @@ interface AnalysisOutcome {
 async function runAnalysis(dir: string, options: SharedOptions, neverAsk = false): Promise<AnalysisOutcome> {
   const root = path.resolve(dir);
   const quiet = Boolean(options.quiet);
-  if (!options.allLanguages) {
+  if (!options.allLanguages && options.languageNotice !== false) {
     // Stderr keeps `analyze --json` machine-readable. Say it once for the whole repo.
-    const notice = await experimentalLanguageNotice(root, options.ignore);
-    if (notice) console.error(notice);
+    const skipped = await experimentalLanguagesPresent(root, options.ignore);
+    if (skipped.length) console.error(`Skipped ${skipped.join(', ')} files. Use --all-languages to include them.`);
   }
 
   if (!quiet) {
@@ -1013,6 +1024,10 @@ function plural(count: number, one: string, many: string): string {
 }
 
 program.parseAsync(process.argv).catch((err: unknown) => {
+  if (err instanceof CommanderError) {
+    process.exitCode = err.exitCode === 0 ? EXIT.ok : EXIT.error;
+    return;
+  }
   console.error('');
   console.error(pc.red(`App Atlas failed: ${(err as Error).message}`));
   if (process.env.APP_ATLAS_DEBUG) console.error(err);

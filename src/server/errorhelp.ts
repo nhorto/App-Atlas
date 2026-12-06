@@ -113,7 +113,7 @@ export class ErrorHelper {
         // came out of a bundle. Handing the model the bundle's line 1 next to a source
         // path is handing it a location that does not exist.
         line: traced.origin.sourceLine ?? traced.origin.frame.line,
-        source: readSource(graph.meta.root, origin)?.code,
+        source: readSource(graph.meta.root, origin, undefined, graph.meta.secretFindings)?.code,
       },
       yours: traced.yours.map((found) => ({
         name: found.nodeName ?? found.frame.functionName ?? '',

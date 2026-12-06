@@ -1,19 +1,14 @@
-/**
- * @fileoverview Reading a declaration out of the file it lives in.
- *
- * Shared by the explain endpoint (which sends it to a model) and the walkthrough
- * drawer (which shows it to a person). Reading on demand rather than keeping every
- * function body in the atlas keeps the export small, and means what you see is
- * whatever is on disk right now rather than whatever was there at analysis time.
- */
-import fs from 'node:fs';
-import path from 'node:path';
-import type { AtlasNode } from '../model/types.js';
+/** @fileoverview Opens current source for the local viewer and for receipts, hiding credentials before showing any code. */
+import { credentialLines, HIDDEN_SOURCE, sourceDisclosure } from '../model/source-disclosure.js';
+import type { AtlasNode, SecretFinding } from '../model/types.js';
+import { readProjectFile } from '../util/project-path.js';
 
 /** Enough to explain one thing, capped so a single huge file cannot blow a budget. */
 export const MAX_SOURCE_LINES = 220;
+/** How much code the browser can show at once, after the secret check. */
 export const MAX_SOURCE_CHARS = 7000;
 
+/** The safe text and location for a clicked declaration or one line of evidence. */
 export interface SourceSlice {
   path: string;
   startLine: number;
@@ -23,45 +18,51 @@ export interface SourceSlice {
   truncated: boolean;
 }
 
-export function readSource(root: string, node: AtlasNode, maxLines = MAX_SOURCE_LINES): SourceSlice | null {
-  if (!node.path || !node.startLine) return null;
-  const absolute = path.resolve(root, node.path);
-  // Never read outside the analyzed project, whatever a node id claims.
-  if (!absolute.startsWith(path.resolve(root))) return null;
-
-  try {
-    const lines = fs.readFileSync(absolute, 'utf8').split(/\r?\n/);
-    const declaredEnd = node.endLine ?? node.startLine;
-    const end = Math.min(declaredEnd, node.startLine + maxLines);
-    const slice = lines.slice(node.startLine - 1, end).join('\n');
-    const tooLong = slice.length > MAX_SOURCE_CHARS;
-    return {
-      path: node.path,
-      startLine: node.startLine,
-      endLine: end,
-      code: tooLong ? `${slice.slice(0, MAX_SOURCE_CHARS)}\n…` : slice,
-      truncated: tooLong || end < declaredEnd,
-    };
-  } catch {
-    return null;
-  }
+/** Reads a file once for a viewer or a group of receipts, after checking the project's real folder. */
+export function readSourceFile(root: string, file: string) {
+  const source = readProjectFile(root, file);
+  return source === null ? null : { lines: source.split(/\r?\n/), hidden: credentialLines(source) };
 }
 
+/** Hides an entire clicked declaration if any part of it contains a flagged or recognizable secret. */
+export function readSource(
+  root: string,
+  node: AtlasNode,
+  maxLines = MAX_SOURCE_LINES,
+  findings?: readonly SecretFinding[],
+): SourceSlice | null {
+  if (!node.path || !node.startLine) return null;
+  const file = readSourceFile(root, node.path);
+  if (!file) return null;
+  const start = node.startLine;
+  const declaredEnd = node.endLine ?? start;
+  const safe = sourceDisclosure(findings).code(node.path, start,
+    file.lines.slice(start - 1, declaredEnd).join('\n'), declaredEnd,
+    [...file.hidden].some((line) => line >= start && line <= declaredEnd));
+  const end = Math.min(declaredEnd, start + maxLines);
+  if (safe === HIDDEN_SOURCE) return { path: node.path, startLine: start, endLine: end, code: safe, truncated: false };
+  const slice = file.lines.slice(start - 1, end).join('\n');
+  const tooLong = slice.length > MAX_SOURCE_CHARS;
+  return {
+    path: node.path,
+    startLine: start,
+    endLine: end,
+    code: tooLong ? `${slice.slice(0, MAX_SOURCE_CHARS)}\n…` : slice,
+    truncated: tooLong || end < declaredEnd,
+  };
+}
 
-/**
- * Opens the exact line cited by a Report receipt. Checks the real file location so a
- * link inside the project cannot point outside it, and leaves other lines unopened.
- */
-export function readReceiptSource(root: string, receiptPath: string, line: number): SourceSlice | null {
-  try {
-    const file = fs.realpathSync(path.resolve(root, receiptPath));
-    const relative = path.relative(fs.realpathSync(root), file);
-    if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return null;
-
-    const code = fs.readFileSync(file, 'utf8').split(/\r?\n/)[line - 1];
-    if (code === undefined) return null;
-    return { path: receiptPath, startLine: line, endLine: line, code: code.slice(0, MAX_SOURCE_CHARS), truncated: code.length > MAX_SOURCE_CHARS };
-  } catch {
-    return null;
-  }
+/** Reads the cited line from within the project and hides it when the analyzer or live code identifies a secret. */
+export function readReceiptSource(
+  root: string, receiptPath: string, line: number, findings?: readonly SecretFinding[], secret = false,
+): SourceSlice | null {
+  if (secret) return { path: receiptPath, startLine: line, endLine: line, code: HIDDEN_SOURCE, truncated: false };
+  const file = readSourceFile(root, receiptPath);
+  const code = file?.lines[line - 1];
+  if (!file || code === undefined) return null;
+  const safe = sourceDisclosure(findings).code(receiptPath, line, code, line, file.hidden.has(line));
+  return {
+    path: receiptPath, startLine: line, endLine: line,
+    code: safe.slice(0, MAX_SOURCE_CHARS), truncated: safe.length > MAX_SOURCE_CHARS,
+  };
 }

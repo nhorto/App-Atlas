@@ -32,6 +32,8 @@ import {
   type WorkspaceReport,
 } from '../model/report.js';
 import type { Atlas } from '../model/types.js';
+import { protectAtlasSource } from '../model/source-disclosure.js';
+import { skippedLanguagesNote } from '../model/coverage.js';
 import { renderDiff, renderPrompt, renderReport, renderWorkspaceReport, workspaceNumbered } from './render.js';
 import { checkoutSnapshot, fillReceiptCode } from './source.js';
 
@@ -48,10 +50,10 @@ export type Analyzed =
 
 /** What the commands need from the rest of the CLI. */
 export interface CheckDeps {
-  /** Analyzes `dir` (the cache allowed, AI off, nothing printed), narrowed to one app with `scope`. */
-  analyze: (dir: string, scope?: string) => Promise<Analyzed>;
+  /** Analyzes the requested scope, including experimental readers when enabled. */
+  analyze: (dir: string, scope?: string, allLanguages?: boolean) => Promise<Analyzed>;
   /** Opens the browser on this analysis (`--open`), reusing `serve`. */
-  serve?: (dir: string, analyzed: Analyzed) => Promise<void>;
+  serve?: (dir: string, analyzed: Analyzed, options: CheckOptions) => Promise<void>;
   /** Where the report goes. */
   out: (text: string) => void;
   /** Where progress and errors go (stderr). */
@@ -70,6 +72,7 @@ export interface CheckOptions {
   open?: boolean;
   all?: boolean;
   scope?: string;
+  allLanguages?: boolean;
 }
 
 /** What `--fail-on` accepts. */
@@ -83,7 +86,7 @@ export const EXIT = { ok: 0, failed: 1, error: 2 } as const;
 
 /** The report for an analysis: one app's, or a monorepo's with one per app. */
 export function reportFor(analyzed: Analyzed): Report | WorkspaceReport {
-  if (analyzed.kind === 'app') return fillReceiptCode(buildReport(analyzed.atlas), analyzed.root);
+  if (analyzed.kind === 'app') return fillReceiptCode(buildReport(protectAtlasSource(analyzed.atlas)), analyzed.root, analyzed.atlas.meta.secretFindings);
   return buildWorkspaceReport(
     analyzed.name,
     analyzed.root,
@@ -91,7 +94,7 @@ export function reportFor(analyzed: Analyzed): Report | WorkspaceReport {
       id: app.id,
       name: app.name,
       dir: app.dir,
-      report: app.atlas ? fillReceiptCode(buildReport(app.atlas), path.join(analyzed.root, app.dir)) : null,
+      report: app.atlas ? fillReceiptCode(buildReport(protectAtlasSource(app.atlas)), path.join(analyzed.root, app.dir), app.atlas.meta.secretFindings) : null,
       ...(app.reason ? { reason: app.reason } : {}),
     })),
   );
@@ -118,20 +121,30 @@ async function check(dir: string, options: CheckOptions, deps: CheckDeps): Promi
     deps.err(`--fail-on takes ${FAIL_ON.join(', ')} (got "${options.failOn}")`);
     return EXIT.error;
   }
-  const analyzed = await deps.analyze(dir, options.scope);
+  const analyzed = await deps.analyze(dir, options.scope, options.allLanguages);
   const report = reportFor(analyzed);
+  let incomplete = failedApps(report).length > 0;
 
   if (options.since) {
-    const snapshot = checkoutSnapshot(dir, options.since);
+    const snapshot = await checkoutSnapshot(dir, options.since, deps.err);
     try {
-      const before = reportFor(await deps.analyze(snapshot.dir, options.scope));
-      attachDiff(report, before, options.since, snapshot.commit);
+      const before = reportFor(await deps.analyze(snapshot.dir, options.scope, options.allLanguages));
+      const failed = failedApps(before);
+      if (failed.length) {
+        deps.err(`App Atlas couldn’t compare with ${options.since}. It couldn’t read ${failed.join(', ')} at that commit.`);
+        incomplete = true;
+      }
+      if (!incomplete) attachDiff(report, before, options.since, snapshot.commit);
     } finally {
-      snapshot.dispose();
+      if (!snapshot.dispose()) incomplete = true;
     }
   }
 
   if (options.prompt !== undefined) {
+    if (incomplete) {
+      deps.err('App Atlas couldn’t finish checking every requested app.');
+      return EXIT.error;
+    }
     const item = pick(report, options.prompt);
     if (!item?.fixPrompt) {
       deps.err(item ? `${item.title} has no fix prompt.` : `No item "${options.prompt}". Run check (with --all) to see the numbers.`);
@@ -147,8 +160,13 @@ async function check(dir: string, options: CheckOptions, deps: CheckDeps): Promi
     deps.out('kind' in report ? renderWorkspaceReport(report, render) : renderReport(report, render));
   }
 
-  if (options.open && deps.serve) await deps.serve(dir, analyzed);
+  if (incomplete) return EXIT.error;
+  if (options.open && deps.serve) await deps.serve(dir, analyzed, options);
   return tripped(report, failOn, Boolean(options.since)) ? EXIT.failed : EXIT.ok;
+}
+
+function failedApps(report: Report | WorkspaceReport): string[] {
+  return 'kind' in report ? report.apps.filter((app) => !app.report).map((app) => app.name) : [];
 }
 
 /**
@@ -204,6 +222,7 @@ export interface IntendOptions {
   public?: string;
   table?: string;
   scope?: string;
+  allLanguages?: boolean;
 }
 
 /** A reason left as the template ("open on purpose: <say why>") is no reason. */
@@ -229,11 +248,10 @@ export async function runIntend(dir: string, target: string | undefined, options
 async function intend(dir: string, target: string | undefined, options: IntendOptions, deps: CheckDeps): Promise<number> {
   const root = path.resolve(dir);
   const reason = realReason(options.reason);
-  const before = await deps.analyze(dir, options.scope);
+  const before = await deps.analyze(dir, options.scope, options.allLanguages);
   const beforeReport = reportFor(before);
 
   let action: IntentAction | null = null;
-  let where = root;
   let app: string | null = null;
   if (options.guard) action = { key: 'guards', value: options.guard };
   else if (options.public) action = { key: 'public', value: options.public };
@@ -269,12 +287,8 @@ async function intend(dir: string, target: string | undefined, options: IntendOp
   }
 
   // In a monorepo the entry goes in the app's own folder (the analysis reads that first).
-  if (app) where = path.join(root, app);
-  else if (before.kind === 'workspace' && options.scope) {
-    const scoped = before.apps.find((a) => a.id === options.scope || a.name === options.scope);
-    if (scoped) where = path.join(root, scoped.dir);
-  }
-  const written = writeIntent(where, action, before.kind === 'workspace' ? root : null);
+  const where = before.kind === 'app' ? before.root : app ? path.join(before.root, app) : before.root;
+  const written = writeIntent(where, action, root);
   const shown = path.relative(root, written.file) || written.file;
   const what =
     action.key === 'guards' ? `${action.value} is one of this project's checks`
@@ -283,7 +297,7 @@ async function intend(dir: string, target: string | undefined, options: IntendOp
           : `${action.value} is open on purpose: ${action.reason}`;
   deps.out(`${written.changed ? 'Recorded' : 'Already recorded'} in ${shown}: ${what}\n`);
 
-  const after = reportFor(await deps.analyze(dir, options.scope));
+  const after = reportFor(await deps.analyze(dir, options.scope, options.allLanguages));
   deps.out(describeIntentEffect(beforeReport, after, { color: deps.tty, width: deps.width }));
   return EXIT.ok;
 }
@@ -328,6 +342,10 @@ export function describeIntentEffect(
   const warnings = 'kind' in after ? after.apps.flatMap((a) => a.report?.intentWarnings ?? []) : after.intentWarnings;
   for (const warning of warnings) lines.push(`  ! ${warning}`);
   lines.push('', `Now: ${after.headline}`);
+  const coverage = skippedLanguagesNote({
+    skippedLanguages: [...new Set(pairs.flatMap(([, report]) => report.coverage?.skippedLanguages ?? []))],
+  });
+  if (coverage) lines.push(coverage);
   return lines.join('\n') + '\n';
 }
 

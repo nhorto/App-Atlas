@@ -13,6 +13,7 @@
  * step or an agent reading it gets plain text. Everything here is a pure function of the
  * report; reading files and running git live in the command itself.
  */
+import { skippedLanguagesNote } from '../model/coverage.js';
 import pc from 'picocolors';
 import {
   QUESTIONS,
@@ -95,6 +96,8 @@ export function renderReport(report: Report, options: RenderOptions, numbers?: N
   out.push('');
   const tone = report.problemCount ? p.red : report.couldntTellCount || !report.gate.readable ? p.yellow : p.green;
   out.push(p.bold(tone(report.headline)));
+  const coverage = skippedLanguagesNote(report.coverage);
+  if (coverage) out.push(p.yellow(coverage));
   if (!report.gate.readable && report.gate.reason) out.push(...wrap(p.yellow(report.gate.reason), width, ''));
 
   if (report.since) out.push('', ...renderDiff(report.since, options, ids));

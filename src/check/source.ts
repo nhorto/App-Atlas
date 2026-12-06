@@ -11,45 +11,37 @@
  * out into a temporary git worktree outside the project, analyzed there, and removed. The
  * working tree the person is in is never touched.
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { redactSecrets, type Report } from '../model/report.js';
+import type { Report } from '../model/report.js';
+import { sourceDisclosure } from '../model/source-disclosure.js';
+import type { SecretFinding } from '../model/types.js';
+import { readSourceFile } from '../server/source.js';
 
 /** Longest code line a receipt carries; past this it is cut with an ellipsis. */
 const MAX_CODE = 160;
 
 /**
- * Fills in the code line of every receipt that has only a location, reading the file
- * under the report's root. Items about secrets are left alone: the line that holds a key
- * would print the key. Everything read is passed through `redactSecrets` anyway.
- * Returns the same report, changed in place, so the JSON, the terminal and MCP all carry
- * the same receipts.
+ * Fills missing receipt code from the current file, leaving existing safe evidence
+ * in place. Both forms are checked for credentials before any text is shortened.
+ * Returns the same report for the terminal, JSON and MCP.
  */
-export function fillReceiptCode(report: Report, root: string = report.root): Report {
-  const files = new Map<string, string[] | null>();
-  const lineOf = (file: string, line: number): string | null => {
-    if (!files.has(file)) {
-      try {
-        const full = path.resolve(root, file);
-        // Only files inside the analyzed folder: a receipt is never a way to read elsewhere.
-        const rel = path.relative(path.resolve(root), full);
-        files.set(file, rel.startsWith('..') || path.isAbsolute(rel) ? null : fs.readFileSync(full, 'utf8').split(/\r?\n/));
-      } catch {
-        files.set(file, null);
-      }
-    }
-    const text = files.get(file)?.[line - 1]?.trim();
-    return text ? text : null;
-  };
+export function fillReceiptCode(report: Report, root: string = report.root, findings?: readonly SecretFinding[]): Report {
+  const files = new Map<string, ReturnType<typeof readSourceFile>>();
+  const disclosure = sourceDisclosure(findings);
   for (const question of report.questions) {
     for (const item of question.items) {
-      if (item.question === 'secrets') continue;
       for (const receipt of item.receipt) {
-        if (receipt.code) continue;
-        const code = lineOf(receipt.path, receipt.line);
-        if (code) receipt.code = redactSecrets(code.length > MAX_CODE ? `${code.slice(0, MAX_CODE - 1)}…` : code);
+        const { path: file, line } = receipt;
+        if (!receipt.code && item.question !== 'secrets' && !files.has(file)) {
+          files.set(file, readSourceFile(root, file));
+        }
+        const source = files.get(file);
+        const code = receipt.code ?? source?.lines[line - 1]?.trim() ?? '';
+        const safe = disclosure.code(file, line, code, line, item.question === 'secrets' || source?.hidden.has(line));
+        if (safe) receipt.code = safe.length > MAX_CODE ? `${safe.slice(0, MAX_CODE - 1)}…` : safe;
       }
     }
   }
@@ -62,8 +54,8 @@ export interface Snapshot {
   dir: string;
   /** The full commit the ref named. */
   commit: string;
-  /** Removes the worktree. Safe to call twice. */
-  dispose: () => void;
+  /** Removes the worktree and reports whether removal succeeded. Safe to call twice. */
+  dispose: () => boolean;
 }
 
 function git(cwd: string, args: string[]): string {
@@ -78,9 +70,12 @@ function git(cwd: string, args: string[]): string {
  * The snapshot is analyzed from scratch. Copying the project's cache (`.app-atlas/`) across
  * was tried and changed a verdict: cached entries carry the folder they were read from, and
  * a door whose effect sits in an unchanged file came out "couldn't tell" in the copy. A
- * slower honest comparison beats a fast wrong one.
+ * slower honest comparison beats a fast wrong one. Interruptions cancel setup and
+ * remove this worktree before the process exits.
  */
-export function checkoutSnapshot(dir: string, ref: string): Snapshot {
+export async function checkoutSnapshot(
+  dir: string, ref: string, onCleanupError: (message: string) => void = console.error,
+): Promise<Snapshot> {
   const target = path.resolve(dir);
   let top: string;
   try {
@@ -90,33 +85,73 @@ export function checkoutSnapshot(dir: string, ref: string): Snapshot {
   }
   let commit: string;
   try {
-    commit = git(target, ['rev-parse', '--verify', `${ref}^{commit}`]);
+    commit = git(target, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`]);
   } catch {
     throw new Error(`--since ${ref}: git doesn't know that commit, branch or tag`);
   }
-  const holder = fs.mkdtempSync(path.join(os.tmpdir(), 'app-atlas-since-'));
+  const relative = path.relative(fs.realpathSync(top), fs.realpathSync(target));
+  const holder = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'app-atlas-since-'));
   const tree = path.join(holder, 'tree');
-  git(top, ['worktree', 'add', '--detach', '--quiet', tree, commit]);
-  let disposed = false;
+  let removed: boolean | undefined;
+  let adding: ChildProcess | undefined;
+  let interrupted: number | undefined;
   const dispose = () => {
-    if (disposed) return;
-    disposed = true;
+    if (removed !== undefined) return removed;
+    process.removeListener('SIGINT', interrupt);
+    process.removeListener('SIGTERM', terminate);
     try {
-      git(top, ['worktree', 'remove', '--force', tree]);
+      const worktrees = git(top, ['worktree', 'list', '--porcelain', '-z']).split('\0');
+      if (worktrees.some((entry) => entry.startsWith('worktree ') && path.normalize(entry.slice(9)) === tree)) {
+        git(top, ['worktree', 'remove', '--force', tree]);
+      }
+      fs.rmSync(holder, { recursive: true, force: true, maxRetries: 3 });
+      removed = true;
     } catch {
-      /* removed below either way */
+      onCleanupError(`App Atlas couldn’t remove its temporary worktree at ${tree}.`);
+      removed = false;
     }
-    fs.rmSync(holder, { recursive: true, force: true, maxRetries: 3 });
-    try {
-      git(top, ['worktree', 'prune']);
-    } catch {
-      /* nothing to prune */
-    }
+    return removed;
   };
-  const inside = path.join(tree, path.relative(fs.realpathSync(top), fs.realpathSync(target)));
-  if (!fs.existsSync(inside)) {
+  const stop = (signal: 'SIGINT' | 'SIGTERM', exitCode: number) => {
+    if (adding?.pid) {
+      interrupted = exitCode;
+      // Wait for Git to stop changing the worktree before removing it.
+      try {
+        if (process.platform === 'win32') adding.kill(signal);
+        else process.kill(-adding.pid, signal);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+      }
+      return;
+    }
     dispose();
-    throw new Error(`--since ${ref}: ${path.relative(fs.realpathSync(top), fs.realpathSync(target)) || 'this folder'} did not exist at that commit`);
+    process.exit(exitCode);
+  };
+  const interrupt = () => stop('SIGINT', 130);
+  const terminate = () => stop('SIGTERM', 143);
+  process.on('SIGINT', interrupt);
+  process.on('SIGTERM', terminate);
+
+  try {
+    const gitAdd = adding = spawn('git', ['worktree', 'add', '--detach', '--quiet', tree, commit], {
+      cwd: top, stdio: 'ignore', detached: process.platform !== 'win32',
+    });
+    const status = await new Promise<number | null>((resolve, reject) => {
+      gitAdd.once('error', reject);
+      gitAdd.once('exit', resolve);
+    });
+    if (status !== 0) throw new Error('Git couldn’t create the temporary worktree for --since.');
+    const inside = path.join(tree, relative);
+    if (!fs.existsSync(inside)) throw new Error(`--since ${ref}: ${relative || 'this folder'} did not exist at that commit`);
+    return { dir: inside, commit, dispose };
+  } catch (error) {
+    dispose();
+    throw error;
+  } finally {
+    adding = undefined;
+    if (interrupted !== undefined) {
+      dispose();
+      process.exit(interrupted);
+    }
   }
-  return { dir: inside, commit, dispose };
 }

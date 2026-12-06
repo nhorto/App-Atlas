@@ -17,12 +17,14 @@
  * stale entry is noticed instead of silently trusted. Typically an agent proposes the
  * entries and the owner approves them.
  */
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { IntentFile } from '../model/access.js';
 import { patternMatches, tableEntryMatches } from '../model/access.js';
 import type { AtlasNode, EndpointMeta } from '../model/types.js';
 import { toPosix } from '../util/paths.js';
+import { projectPath, readProjectFile } from '../util/project-path.js';
 
 /**
  * The name of the project's own file about its doors. Looked for in the analyzed app's
@@ -32,7 +34,22 @@ import { toPosix } from '../util/paths.js';
 export const INTENT_FILE = 'atlas.json';
 
 /** The keys App Atlas reads in `atlas.json`. A file with none of them is somebody else's. */
-const KNOWN_KEYS = ['guards', 'public', 'intended', 'tables'];
+const KNOWN_KEYS = ['guards', 'public', 'intended', 'tables'] as const;
+
+const REASON_MAPS = { intended: 'a door to the reason it is open', tables: 'a table to the reason its rows are shared' };
+const ALLOWED_KEYS = new Set<string>([...KNOWN_KEYS, '$schema']);
+
+function object(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function reasonMap(value: unknown): value is Record<string, string> {
+  return object(value) && Object.values(value).every((reason) => typeof reason === 'string');
+}
+
+function stringList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((entry) => typeof entry === 'string');
+}
 
 /**
  * The result of looking for `atlas.json`: the usable part of the file, or nothing, and
@@ -42,6 +59,8 @@ const KNOWN_KEYS = ['guards', 'public', 'intended', 'tables'];
 export interface LoadedIntent {
   /** The file's usable contents, or null when there is no file or none of it was usable. */
   intent: IntentFile | null;
+  /** The selected file's project-relative path, even when its contents could not be read. */
+  file?: string;
   /** Problems reading it, in plain words. Shown with the analyzer's other warnings. */
   warnings: string[];
 }
@@ -57,15 +76,19 @@ export function loadIntent(scopeRoot: string, repoRoot?: string | null): LoadedI
   const candidates = [scopeRoot, ...(repoRoot && path.resolve(repoRoot) !== path.resolve(scopeRoot) ? [repoRoot] : [])];
   for (const dir of candidates) {
     const file = path.join(dir, INTENT_FILE);
-    if (!fs.existsSync(file)) continue;
     const shown = toPosix(path.relative(repoRoot ?? scopeRoot, file)) || INTENT_FILE;
     let raw: unknown;
     try {
-      raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-    } catch (err) {
-      return { intent: null, warnings: [`${shown} could not be read as JSON (${(err as Error).message}), so it was ignored`] };
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (!stat) continue;
+      const root = repoRoot ?? scopeRoot;
+      const content = stat.isFile() ? readProjectFile(root, path.resolve(file)) : null;
+      if (content === null) return { intent: null, file: shown, warnings: [`${shown} could not be opened inside the project, so it was ignored`] };
+      raw = JSON.parse(content);
+    } catch {
+      return { intent: null, file: shown, warnings: [`${shown} could not be read as JSON, so it was ignored`] };
     }
-    return parseIntent(raw, shown);
+    return { ...parseIntent(raw, shown), file: shown };
   }
   return { intent: null, warnings: [] };
 }
@@ -80,36 +103,36 @@ export function loadIntent(scopeRoot: string, repoRoot?: string | null): LoadedI
  */
 export function parseIntent(raw: unknown, shown: string): LoadedIntent {
   const warnings: string[] = [];
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+  if (!object(raw)) {
     return { intent: null, warnings: [`${shown} is not a JSON object, so it was ignored`] };
   }
-  const obj = raw as Record<string, unknown>;
+  const obj = raw;
   // Somebody else's `atlas.json` (a MongoDB Atlas config, say) is not ours to complain about.
   if (!KNOWN_KEYS.some((key) => key in obj)) return { intent: null, warnings: [] };
   const strings = (key: string): string[] => {
     const value = obj[key];
     if (value === undefined) return [];
-    if (!Array.isArray(value) || value.some((v) => typeof v !== 'string')) {
+    if (!stringList(value)) {
       warnings.push(`${shown}: "${key}" should be a list of strings, so it was ignored`);
       return [];
     }
-    return value as string[];
+    return value;
   };
   const guards = strings('guards');
   const publicPaths = strings('public');
-  const reasons = (key: string, what: string): Record<string, string> => {
+  const reasons = (key: keyof typeof REASON_MAPS): Record<string, string> => {
     const value = obj[key];
     if (value === undefined) return {};
-    if (!value || typeof value !== 'object' || Array.isArray(value) || Object.values(value).some((v) => typeof v !== 'string')) {
-      warnings.push(`${shown}: "${key}" should map ${what}, so it was ignored`);
+    if (!reasonMap(value)) {
+      warnings.push(`${shown}: "${key}" should map ${REASON_MAPS[key]}, so it was ignored`);
       return {};
     }
-    return value as Record<string, string>;
+    return value;
   };
-  const intended = reasons('intended', 'a door to the reason it is open');
-  const tables = reasons('tables', 'a table to the reason its rows are shared');
+  const intended = reasons('intended');
+  const tables = reasons('tables');
   for (const key of Object.keys(obj)) {
-    if (![...KNOWN_KEYS, '$schema'].includes(key)) {
+    if (!ALLOWED_KEYS.has(key)) {
       warnings.push(`${shown}: "${key}" is not something App Atlas reads (it knows guards, public, intended and tables)`);
     }
   }
@@ -161,7 +184,7 @@ export function verifyIntent(intent: IntentFile, nodes: AtlasNode[]): string[] {
   return warnings;
 }
 
-/** What `writeIntent` did, for the CLI and the browser to say. */
+/** What a save did on disk. Refused saves throw, and the caller can recheck the code for the effect. */
 export interface IntentWrite {
   /** The file written, absolute. */
   file: string;
@@ -170,57 +193,99 @@ export interface IntentWrite {
 }
 
 /**
- * Records one "This is intended" in `atlas.json`: a door with its reason, a guard name,
- * a public pattern, or a table whose rows are shared on purpose (with its reason). Used by `app-atlas intend`, the browser's button and the MCP
- * tool, so all three write the file the same way.
- *
- * It edits the file the analysis would read (the app's folder first, then the repo
- * root), and creates one in the app's folder when there is none. Keys App Atlas doesn't
- * own are kept as they were, because the file is the owner's, and an existing reason for
- * the same door (or table) is replaced rather than duplicated. It refuses, with a plain message, a
- * file that isn't a JSON object rather than overwrite something it doesn't understand.
- *
- * Writing the file is the whole job: the next analysis reads it and verifies it against
- * the code (`verifyIntent`), so an entry never makes a door look checked on its own say-so.
+ * Records one "This is intended" in the selected app's own atlas.json. When the app
+ * has been inheriting workspace settings, the first local file starts with the
+ * usable shared entries. Later saves leave both shared settings and other apps alone.
+ * A same-folder replacement keeps readers from seeing a partially written file.
  */
 export function writeIntent(
   scopeRoot: string,
   action: { key: 'intended' | 'guards' | 'public' | 'tables'; value: string; reason?: string },
   repoRoot?: string | null,
 ): IntentWrite {
-  const candidates = [scopeRoot, ...(repoRoot && path.resolve(repoRoot) !== path.resolve(scopeRoot) ? [repoRoot] : [])];
-  const file = candidates.map((dir) => path.join(dir, INTENT_FILE)).find((f) => fs.existsSync(f)) ?? path.join(scopeRoot, INTENT_FILE);
-  let obj: Record<string, unknown> = {};
-  if (fs.existsSync(file)) {
-    const raw: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-      throw new Error(`${file} is not a JSON object, so App Atlas won't change it`);
+  const root = path.resolve(repoRoot ?? scopeRoot);
+  const directory = projectPath(root, path.resolve(scopeRoot));
+  const file = path.join(directory, INTENT_FILE);
+  const lock = path.join(directory, '.atlas.json.lock');
+  let handle: number;
+  try {
+    handle = fs.openSync(lock, 'wx', 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      throw new Error('Another save is using atlas.json. Try again in a moment.');
     }
-    obj = raw as Record<string, unknown>;
+    throw error;
   }
-  const value = action.value.trim();
-  if (!value) throw new Error('Nothing to record: the entry is empty');
-  let changed = false;
-  if (action.key === 'intended' || action.key === 'tables') {
-    const reason = (action.reason ?? '').trim();
-    if (!reason) {
-      throw new Error(action.key === 'tables'
-        ? `Say why the ${value} table is shared on purpose; the reason is what a reader sees`
-        : `Say why ${value} is open on purpose; the reason is what a reader sees`);
+  try {
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (stat && !stat.isFile()) throw new Error('atlas.json is linked or is not a regular file.');
+    const obj = stat ? readIntentObject(directory) : inheritedEntries(root, directory);
+    const value = action.value.trim();
+    if (!value) throw new Error('Nothing to record: the entry is empty');
+
+    const key = action.key;
+    const current = obj[key];
+    if (key === 'intended' || key === 'tables') {
+      const reason = (action.reason ?? '').trim();
+      if (!reason) {
+        throw new Error(key === 'tables'
+          ? `Say why the ${value} table is shared on purpose; the reason is what a reader sees`
+          : `Say why ${value} is open on purpose; the reason is what a reader sees`);
+      }
+      if (current !== undefined && !reasonMap(current)) {
+        throw new Error(`In atlas.json, "${key}" should map ${REASON_MAPS[key]}. Fix the existing entries before saving.`);
+      }
+      if (stat && Object.hasOwn(current ?? {}, value) && current?.[value] === reason) return { file, changed: false };
+      obj[key] = { ...current, [value]: reason };
+    } else {
+      if (current !== undefined && !stringList(current)) {
+        throw new Error(`In atlas.json, "${key}" should be a list of names. Fix the existing entries before saving.`);
+      }
+      const list = current ?? [];
+      if (stat && list.includes(value)) return { file, changed: false };
+      obj[key] = list.includes(value) ? list : [...list, value];
     }
-    const current = obj[action.key];
-    const map = (current && typeof current === 'object' && !Array.isArray(current) ? current : {}) as Record<string, string>;
-    if (map[value] !== reason) {
-      obj[action.key] = { ...map, [value]: reason };
-      changed = true;
-    }
-  } else {
-    const list = Array.isArray(obj[action.key]) ? (obj[action.key] as unknown[]).filter((v): v is string => typeof v === 'string') : [];
-    if (!list.includes(value)) {
-      obj[action.key] = [...list, value];
-      changed = true;
-    }
+    replaceIntent(file, JSON.stringify(obj, null, 2) + '\n', stat?.mode);
+    return { file, changed: true };
+  } finally {
+    fs.closeSync(handle);
+    fs.unlinkSync(lock);
   }
-  if (changed) fs.writeFileSync(file, JSON.stringify(obj, null, 2) + '\n');
-  return { file, changed };
+}
+
+function inheritedEntries(root: string, directory: string): Record<string, unknown> {
+  if (fs.realpathSync(root) === directory) return {};
+  const { intent } = loadIntent(root);
+  if (!intent) return {};
+  return Object.fromEntries(KNOWN_KEYS.filter((key) => Object.keys(intent[key] ?? {}).length).map((key) => [key, intent[key]]));
+}
+
+function readIntentObject(directory: string): Record<string, unknown> {
+  const content = readProjectFile(directory, INTENT_FILE);
+  let parsed: unknown;
+  try {
+    if (content === null) throw new Error();
+    parsed = JSON.parse(content);
+  } catch {
+    throw new Error("App Atlas couldn't read atlas.json as JSON, so it left the file alone.");
+  }
+  if (!object(parsed)) throw new Error('atlas.json is not a JSON object.');
+  return parsed;
+}
+
+function replaceIntent(file: string, content: string, mode?: number): void {
+  const temporary = path.join(path.dirname(file), `.atlas.json-${randomUUID()}.tmp`);
+  const handle = fs.openSync(temporary, 'wx', mode === undefined ? 0o600 : mode & 0o777);
+  try {
+    try {
+      fs.writeFileSync(handle, content, 'utf8');
+      if (mode !== undefined) fs.fchmodSync(handle, mode & 0o777);
+      fs.fsyncSync(handle);
+    } finally {
+      fs.closeSync(handle);
+    }
+    fs.renameSync(temporary, file);
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
 }

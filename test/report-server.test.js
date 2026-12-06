@@ -1,6 +1,7 @@
 /** @fileoverview Checks that the browser can read a report and record intent without losing the owner's file. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -71,7 +72,8 @@ test('saving a reason preserves other settings and returns the rechecked report'
   assert.equal((await source.json()).path, 'app.ts');
   const result = await post(server, { ...item.intent, reason: 'The notice board is shared.' });
   assert.equal(result.status, 200);
-  const checked = await result.json();
+  const { applied, report: checked } = await result.json();
+  assert.equal(applied, true);
   assert.ok(!checked.questions.some((question) => question.items.some((one) => one.id === item.id)));
   assert.deepEqual(checked, await (await fetch(`${server.url}/api/report`)).json());
   assert.deepEqual(JSON.parse(fs.readFileSync(intentFile, 'utf8')), {
@@ -107,3 +109,92 @@ test('saving intent rejects other origins, even on the same machine', async (t) 
   assert.ok(!fs.existsSync(intentFile));
 });
 
+
+test('a declaration containing a flagged location is hidden before clipping the declaration', async (t) => {
+  const { atlas, server } = await setup(t);
+  const file = path.join(atlas.meta.root, 'app.ts');
+  const lines = fs.readFileSync(file, 'utf8').split('\n');
+  const flagged = 'shortfakevalue';
+  const node = { ...atlas.nodes.find((entry) => entry.path === 'app.ts'), startLine: 2, endLine: 80 };
+  lines[3] += ` const data = "${flagged}";`;
+  while (lines.length < 70) lines.push('');
+  lines[69] = `const data = "${flagged}";`;
+  fs.writeFileSync(file, lines.join('\n'));
+  server.update({
+    ...atlas, nodes: [...atlas.nodes.filter((entry) => entry.id !== node.id), node],
+    meta: { ...atlas.meta, secretFindings: [{ name: 'data', kind: 'source-literal', path: 'app.ts', line: 70 }] },
+  });
+  const result = await fetch(`${server.url}/api/source?id=${encodeURIComponent(node.id)}`);
+  assert.equal(result.status, 200);
+  const { code } = await result.json();
+  assert.ok(!code.includes(flagged), 'the flagged declaration must hide the value');
+  assert.equal(code, '(line hidden: it contains a secret)');
+});
+
+test('a receipt edited after analysis hides a newly added lowercase credential', async (t) => {
+  const { atlas, server } = await setup(t);
+  const file = path.join(atlas.meta.root, 'app.ts');
+  const lines = fs.readFileSync(file, 'utf8').split('\n');
+  const token = 'abcdefghijklmnopqrstuvwxyzabcdefghi';
+  const evidence = buildReport(atlas).questions.flatMap((question) => question.items).find((item) => item.title === 'POST /shared-board');
+  const index = evidence.receipt.findIndex((line) => line.path === 'app.ts');
+  lines[evidence.receipt[index].line - 1] += ` // api_key = "${token}"`;
+  fs.writeFileSync(file, lines.join('\n'));
+  const result = await fetch(`${server.url}/api/source?item=${encodeURIComponent(evidence.id)}&receipt=${index}`);
+  assert.equal(result.status, 200);
+  const { code } = await result.json();
+  assert.ok(!code.includes(token), 'the edited receipt must hide the value');
+  assert.equal(code, '(line hidden: it contains a secret)');
+});
+
+test('every browser API read requires a loopback Host header', async (t) => {
+  const { server } = await setup(t);
+  for (const endpoint of ['/api/health', '/api/report', '/api/source']) {
+    const status = await new Promise((resolve, reject) => {
+      http.get(`${server.url}${endpoint}`, { headers: { host: 'foreign.example.test' } }, (response) => {
+        response.resume();
+        resolve(response.statusCode);
+      }).on('error', reject);
+    });
+    assert.equal(status, 403, endpoint);
+  }
+});
+
+test('a moved door returns a warning without refreshing away its form', { timeout: 10_000 }, async (t) => {
+  const { atlas, server } = await setup(t);
+  const events = await fetch(`${server.url}/api/events`);
+  const reader = events.body.getReader();
+  try {
+    const decode = new TextDecoder();
+    assert.match(decode.decode((await reader.read()).value), /^retry:/);
+    const source = path.join(atlas.meta.root, 'app.ts');
+    const code = fs.readFileSync(source, 'utf8');
+    fs.writeFileSync(source, code.replace("'/shared-board'", "'/shared'"));
+    const reason = 'A public notice board.';
+    const result = await post(server, { key: 'intended', value: 'POST /shared-board', reason });
+    assert.equal(result.status, 200);
+    const failed = await result.json();
+    assert.equal(failed.applied, false);
+    assert.match(failed.warning, /no door matches/);
+
+    const success = await post(server, { key: 'intended', value: 'POST /shared', reason });
+    assert.equal(success.status, 200);
+    const saved = await success.json();
+    assert.equal(saved.applied, true);
+    const event = decode.decode((await reader.read()).value);
+    const data = event.split('\n').find((line) => line.startsWith('data: '));
+    assert.equal(JSON.parse(data.slice(6)).generatedAt, saved.report.generatedAt);
+  } finally {
+    await reader.cancel();
+  }
+});
+
+test('the browser returns a plain error when the intent map is invalid', async (t) => {
+  const { server, intentFile } = await setup(t);
+  fs.writeFileSync(intentFile, '{"intended":{"previous":42}}');
+  const invalid = await post(server, { key: 'intended', value: 'POST /shared-board', reason: 'A public notice board.' });
+  assert.equal(invalid.status, 400);
+  const error = await invalid.json();
+  assert.equal(error.applied, false);
+  assert.match(error.error, /Fix the existing entries/);
+});
