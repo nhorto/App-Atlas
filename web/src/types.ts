@@ -928,3 +928,129 @@ export interface InsightsView {
     vars: EnvVarInfo[];
   };
 }
+
+// The Report as returned by the local server. Keep in sync with src/model/report.ts.
+
+/** The six launch questions, by a stable id a script can rely on. */
+export type QuestionId = 'strangers' | 'other-users' | 'secrets' | 'bill' | 'webhooks' | 'data-goes';
+
+/**
+ * How one question came out.
+ *
+ * - `problem`: at least one item App Atlas can prove, with the stranger sentence or a table rule.
+ * - `couldnt-tell`: nothing proven, but something it couldn't read far enough to clear.
+ * - `fine`: it looked, could read everything relevant, and found nothing.
+ * - `not-applicable`: nothing to ask about (no webhooks, no paid services).
+ * - `no-verdict`: the verdict gate is closed — App Atlas can't read how this app takes
+ *   requests, so it won't answer the door questions at all (see `AccessGate`).
+ * - `info`: question 6, which describes rather than judges.
+ */
+export type QuestionStatus = 'problem' | 'couldnt-tell' | 'fine' | 'not-applicable' | 'no-verdict' | 'info';
+
+/** What a line under a question is: something proven, an honest gap, or a plain fact (question 6). */
+export type ItemKind = 'problem' | 'couldnt-tell' | 'info';
+
+/** One piece of evidence: where to look, and the code as written. */
+export interface ReceiptLine {
+  path: string;
+  line: number;
+  /** The expression as written, trimmed. Absent when the analyzer kept only the location. */
+  code?: string;
+}
+
+/**
+ * What pressing "This is intended" writes to the project's `atlas.json`. The analyzer
+ * reads it on the next run (see `IntentFile`), so the item stops being raised and the
+ * door shows as open on purpose, with the reason the owner gave.
+ *
+ * - `intended`: one door, `"POST /api/demo": "<reason>"`.
+ * - `guards`: a function name that is the project's own check (for "calls requireX, which
+ *   is named like a check, but App Atlas couldn't read it").
+ * - `public`: a route pattern that is open on purpose.
+ */
+export interface IntentAction {
+  key: 'intended' | 'guards' | 'public' | 'tables';
+  /** The door (`POST /api/demo`), the function name, or the pattern. */
+  value: string;
+  /** A starting reason for `intended`, for the person or agent to edit. */
+  reason?: string;
+}
+
+/** One line under a question. */
+export interface ReportItem {
+  /** Stable across runs while the thing it is about exists: `strangers:POST /api/demo`. */
+  id: string;
+  question: QuestionId;
+  /**
+   * Other questions this item also answers: an open door that calls a paid API is the
+   * bill (its question) and strangers too. Listed under each; count it once, by `id`.
+   */
+  also?: QuestionId[];
+  kind: ItemKind;
+  /** What it is about, short: `POST /api/demo`, `tasks table`, `STRIPE_SECRET_KEY`. */
+  title: string;
+  /** The finding in one or two plain sentences — the stranger sentence, a table rule, a gap. */
+  sentence: string;
+  /** How App Atlas knows: the lines a reader can open. Never empty for a `problem`. */
+  receipt: ReceiptLine[];
+  /** Text to paste into a coding agent. Present on problems and on gaps an agent can resolve. */
+  fixPrompt?: string;
+  /** What "This is intended" would record, when the thing can be declared intended. */
+  intent?: IntentAction;
+  /** The atlas node "Show me" opens the map on. */
+  nodeId: string | null;
+  /** Higher sorts first within "look at this". Problems only. */
+  weight: number;
+}
+
+/** One of the six questions and everything under it. */
+export interface ReportQuestion {
+  id: QuestionId;
+  /** 1–6, the order every surface shows them in. */
+  number: number;
+  /** The question as a reader would ask it. */
+  question: string;
+  status: QuestionStatus;
+  /** The answer in one line: "2 doors let anyone change data", "No secret keys reach the browser". */
+  answer: string;
+  /** Every item, problems first, then gaps, then info. */
+  items: ReportItem[];
+}
+
+/** The whole report. */
+export interface Report {
+  format: 1;
+  app: string;
+  root: string;
+  generatedAt: string;
+  toolVersion: string;
+  /** The commit analyzed, when the repo is under git. */
+  commit: string | null;
+  /** One line: "2 problems to look at · 5 things App Atlas couldn't tell". */
+  headline: string;
+  /** Whether door verdicts could be given at all; the reason when not. */
+  gate: AccessGate;
+  /** The door tally behind the door questions. */
+  doors: AccessCounts | null;
+  /** Always six, in order. */
+  questions: ReportQuestion[];
+  /** Ids of the problems to look at first: at most five, most serious first. */
+  lookAtThis: string[];
+  /** How many problems there are in all, so a surface can say "and 3 more". */
+  problemCount: number;
+  couldntTellCount: number;
+  /** atlas.json entries that match nothing in this run, in plain words. */
+  intentWarnings: string[];
+  /** Filled by `check --since`: what is new and what was fixed since that commit. */
+  since?: ReportDiff;
+}
+
+/** Two reports compared by item id (mirror of src/model/report.ts). */
+export interface ReportDiff {
+  ref: string;
+  commit: string | null;
+  newProblems: ReportItem[];
+  fixed: ReportItem[];
+  newCouldntTell: ReportItem[];
+  clearedCouldntTell: ReportItem[];
+}

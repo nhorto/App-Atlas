@@ -1,0 +1,525 @@
+/**
+ * @fileoverview Sets the Report in the atlas's reading style and gives each answer
+ * a recognizable state in light and dark. Keeps evidence and actions usable on phones.
+ */
+.app.atlas-shell {
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+
+.atlas-shell .topbar {
+  min-height: 52px;
+}
+
+.atlas-more {
+  position: relative;
+  align-self: center;
+  color: var(--ink-soft);
+  font-size: 13px;
+  flex: none;
+}
+
+.atlas-more summary {
+  cursor: pointer;
+  padding: 8px 4px;
+}
+
+.atlas-more-links {
+  position: absolute;
+  z-index: 8;
+  inset-inline-end: 0;
+  top: 100%;
+  min-width: max-content;
+  display: grid;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.atlas-more-links button,
+.atlas-map-links button {
+  padding: 7px 9px;
+  border: 0;
+  background: none;
+  color: var(--ink-soft);
+  text-align: start;
+}
+
+.atlas-more-links button:hover,
+.atlas-more-links button[aria-current],
+.atlas-map-links button:hover,
+.atlas-map-links button[aria-current] {
+  color: var(--ink);
+  background: var(--surface-press);
+}
+
+.atlas-map-links {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin-inline-end: 10px;
+}
+
+.atlas-map-links button[aria-current] {
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.atlas-reading {
+  --report-problem: #983822;
+  --report-problem-bg: #f7e6de;
+  --report-unknown: #78500d;
+  --report-unknown-bg: #f4ebd2;
+  --report-fine: #2b6546;
+  --report-fine-bg: #e6eee4;
+  color: var(--ink);
+  background: var(--bg);
+}
+
+.report,
+.changes-page {
+  width: min(100%, 960px);
+  margin: 0 auto;
+  padding: 32px clamp(16px, 4.5vw, 56px) 64px;
+}
+
+.report-heading {
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--line-strong);
+}
+
+.report-byline {
+  margin: 0 0 7px;
+  color: var(--ink-soft);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.report-byline span {
+  margin-inline: 4px;
+}
+
+.report h1,
+.report h2 {
+  font-family: var(--font-display);
+  font-weight: 600;
+}
+
+.report h1 {
+  margin: 0;
+  font-size: clamp(1.6rem, 3.1vw, 2.45rem);
+  line-height: 1.22;
+  text-wrap: pretty;
+}
+
+.report h2 {
+  margin: 23px 0 12px;
+  font-size: 1.3rem;
+}
+
+.report-cards,
+.report-row-items,
+.report-receipts {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.report-card {
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: clamp(12px, 2vw, 20px);
+  overflow-wrap: anywhere;
+}
+
+.report-card-label {
+  margin: 0 0 5px;
+  color: var(--ink-soft);
+  font-size: 0.8rem;
+  font-weight: 650;
+}
+
+.report-sentence {
+  margin: 0 0 12px;
+  font-size: 0.98rem;
+  line-height: 1.5;
+}
+
+.report-receipt {
+  min-width: 0;
+  background: var(--surface-press);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.report-receipt button {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 8px 10px;
+  text-align: start;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 0.8rem;
+}
+
+.report-receipt-path,
+.report-receipt code {
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.report-receipt-toggle {
+  font-size: 0.75rem;
+  color: var(--ink-soft);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.report-receipt code {
+  flex-basis: 100%;
+  background: none;
+  padding: 0;
+  white-space: pre-wrap;
+}
+
+.report-receipt pre {
+  margin: 0;
+  padding: 9px 10px;
+  border-top: 1px solid var(--line);
+  white-space: pre-wrap;
+}
+
+.report-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 12px;
+}
+
+.report-actions button,
+.report-intent button,
+.report-intent input {
+  color: var(--ink);
+  background: var(--surface);
+  padding: 7px 10px;
+  min-height: 34px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  font: inherit;
+  font-size: 0.8rem;
+}
+
+.report-actions button:hover,
+.report-intent button:hover {
+  background: var(--surface-press);
+}
+
+.report-actions .report-primary,
+.report-intent .report-primary {
+  color: var(--surface);
+  background: var(--ink);
+  border-color: var(--ink);
+  font-weight: 650;
+}
+
+.report-actions .report-primary:hover,
+.report-intent .report-primary:hover {
+  background: var(--ink-soft);
+}
+
+.report-intent {
+  display: flex;
+  align-items: end;
+  gap: 8px;
+  margin-top: 12px;
+  font-size: 0.85rem;
+}
+
+.report-intent label {
+  flex: 1;
+  min-width: 0;
+}
+
+.report-intent input {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+}
+
+.report-feedback,
+.report-error,
+.report-unavailable,
+.report-recorded,
+.report-more,
+.report-load-error {
+  font-size: 0.85rem;
+  color: var(--ink-soft);
+}
+
+.report-feedback:not(:empty),
+.report-error {
+  margin: 8px 0 0;
+}
+
+.report-receipt .report-unavailable {
+  margin: 0;
+  padding: 8px 10px;
+}
+
+.report-error {
+  color: var(--report-problem);
+}
+
+.report-recorded {
+  display: flex;
+  align-items: end;
+}
+
+/* Start at the height of the form the reader just saved, then make room for the
+   next finding without moving the rest of the page in the save's first frame. */
+.report-recorded.is-settling {
+  animation: report-recorded-settle 220ms ease-out 350ms backwards;
+}
+
+@keyframes report-recorded-settle {
+  from { min-height: var(--recorded-height); }
+  to { min-height: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .report-recorded.is-settling {
+    animation: none;
+    min-height: var(--recorded-height);
+  }
+}
+
+.report-recorded-note {
+  width: 100%;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.report-load-error {
+  padding-inline: 16px;
+}
+
+.report-questions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-block: 1px solid var(--line-strong);
+}
+
+.report-questions > li + li {
+  border-top: 1px solid var(--line);
+}
+
+.report-row {
+  display: grid;
+  grid-template-columns: 1.8rem minmax(0, 1fr) auto 0.9rem;
+  grid-template-areas: 'number question chip arrow' '. answer answer .';
+  align-items: baseline;
+  gap: 4px 8px;
+  padding: 12px 8px;
+}
+
+summary.report-row {
+  cursor: pointer;
+  list-style: none;
+}
+
+summary.report-row::-webkit-details-marker {
+  display: none;
+}
+
+summary.report-row::after {
+  grid-area: arrow;
+  content: '›' / '';
+  justify-self: center;
+  color: var(--ink-soft);
+}
+
+details[open] > summary.report-row::after {
+  transform: rotate(90deg);
+}
+
+summary.report-row:hover,
+details[open] > summary.report-row {
+  background: var(--surface-press);
+}
+
+.report-number {
+  grid-area: number;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  color: var(--ink-soft);
+}
+
+.report-question {
+  grid-area: question;
+  font-weight: 650;
+}
+
+.report-answer {
+  grid-area: answer;
+  color: var(--ink-soft);
+  font-size: 0.9rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.report-chip {
+  grid-area: chip;
+  justify-self: start;
+  white-space: nowrap;
+  border-radius: var(--radius);
+  padding: 2px 6px;
+  color: var(--ink-soft);
+  background: var(--surface-press);
+  font-size: 0.75rem;
+  font-weight: 650;
+}
+
+.report-chip[data-status='problem'] {
+  color: var(--report-problem);
+  background: var(--report-problem-bg);
+}
+
+.report-chip[data-status='couldnt-tell'] {
+  color: var(--report-unknown);
+  background: var(--report-unknown-bg);
+}
+
+.report-chip[data-status='fine'] {
+  color: var(--report-fine);
+  background: var(--report-fine-bg);
+}
+
+.report-row-items,
+.report-destinations {
+  margin: 0;
+  padding: 8px 8px 12px 2.75rem;
+}
+
+.report-destinations li {
+  margin-inline-start: 1rem;
+}
+
+.report-destinations p {
+  margin: 8px 0;
+}
+
+.atlas-shell :is(button, summary, input):focus-visible,
+.report-recorded-note:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+
+@media (max-width: 660px) {
+  .atlas-shell .topbar {
+    gap: 0 8px;
+    flex-wrap: wrap;
+    align-content: start;
+    padding: 0 12px;
+  }
+
+  .atlas-shell .brand {
+    height: 43px;
+    flex: 1;
+  }
+
+  .atlas-shell.atlas-reading .brand {
+    display: flex;
+  }
+
+  .atlas-shell .tabs {
+    order: 1;
+    width: 100%;
+    min-height: 41px;
+  }
+
+  .atlas-shell .tab {
+    padding-inline: 10px;
+  }
+
+  .atlas-shell .topbar-title,
+  .atlas-shell .topbar-count,
+  .atlas-shell .topbar kbd,
+  .atlas-shell .live-badge {
+    display: none;
+  }
+
+  .report {
+    padding-top: 22px;
+  }
+
+  .report-headline-detail {
+    display: block;
+    margin-top: 5px;
+    font-family: var(--font);
+    font-weight: 500;
+    font-size: 1rem;
+    line-height: 1.45;
+    color: var(--ink-soft);
+  }
+
+  .report-headline-divider {
+    display: none;
+  }
+
+  .report-row {
+    grid-template-columns: 1.1rem minmax(0, 1fr) auto 0.55rem;
+    grid-template-areas: 'number question question arrow' '. chip chip .' '. answer answer .';
+    gap: 4px 5px;
+    padding-inline: 3px;
+  }
+
+  .report-row-items,
+  .report-destinations {
+    padding-inline: 0;
+  }
+
+  .report-actions {
+    gap: 6px;
+  }
+
+  .report-actions button {
+    min-height: 38px;
+    padding-inline: 8px;
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  .atlas-reading {
+    color-scheme: dark;
+    --bg: #211f1a;
+    --surface: #2b2822;
+    --surface-press: #373228;
+    --label: #302c24;
+    --ink: #f5efe1;
+    --ink-soft: #d2c7b3;
+    --ink-faint: #b4a892;
+    --line: #4e473b;
+    --line-strong: #706451;
+    --accent: #ef9c83;
+    --accent-deep: #ffb59d;
+    --report-problem: #ffc2ac;
+    --report-problem-bg: #592e23;
+    --report-unknown: #f3d081;
+    --report-unknown-bg: #51401f;
+    --report-fine: #b5ddbb;
+    --report-fine-bg: #294535;
+  }
+}
+

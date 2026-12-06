@@ -1,7 +1,7 @@
 /**
  * @fileoverview The local server.
  *
- * Serves the built web app plus a small read-only API over the atlas. Everything
+ * Serves the built web app plus a small API for reading the atlas and recording intended behavior. Everything
  * stays on the machine — the server binds to loopback and never phones home.
  *
  * Each endpoint returns one *slice* of the graph rather than the whole thing, which
@@ -11,6 +11,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { analyzeProject } from '../analyze/index.js';
+import { writeIntent } from '../analyze/intent.js';
+import { buildReport, type IntentAction, type Report } from '../model/report.js';
 import type { Atlas } from '../model/types.js';
 import type { ScopeRecord } from '../model/store.js';
 import { buildBoundaryView } from '../model/boundary.js';
@@ -23,11 +26,12 @@ import { installedPackages } from '../model/packages.js';
 import { bundleMaps } from '../model/sourcemap.js';
 import { buildTours, tourFor } from '../model/tours.js';
 import { buildTypeView } from '../model/typeview.js';
-import { readSource } from './source.js';
+import { readReceiptSource, readSource } from './source.js';
 import { ErrorHelper } from './errorhelp.js';
 import { Explainer } from './explain.js';
 import type { AiServerOptions } from './explain.js';
 
+/** The running local app and the controls used to keep its analysis current. */
 export interface ServerHandle {
   url: string;
   port: number;
@@ -37,6 +41,8 @@ export interface ServerHandle {
    * `scopeId` names which app changed in a monorepo; omit it when there is only one.
    */
   update(atlas: Atlas, scopeId?: string): void;
+  /** Recheck the project with the same settings used to open it. */
+  refresh(): Promise<Atlas>;
 }
 
 /** One app inside a workspace, and the atlas of it. */
@@ -45,6 +51,7 @@ export interface ScopeAtlas {
   atlas: Atlas;
 }
 
+/** What project to show and how to recheck it after recording intended behavior. */
 export interface ServeOptions {
   /** The atlas shown when nobody has picked a scope. */
   atlas: Atlas;
@@ -57,6 +64,10 @@ export interface ServeOptions {
   host?: string;
   /** Settings for explain-on-click. Defaults to on, using whatever backend is found. */
   ai?: AiServerOptions;
+  /** The workspace folder, where an app may inherit a shared atlas.json. */
+  repoRoot?: string;
+  /** Use the caller’s analysis settings, including any workspace choices. */
+  reanalyze?: () => Promise<{ atlas: Atlas; scopes: ScopeAtlas[] }>;
 }
 
 /** The id the default scope answers to. Empty because a single-app repo has no name for it. */
@@ -82,25 +93,87 @@ export function webRootPath(): string {
   return path.resolve(here, '../../web');
 }
 
+/** A graph and its report are replaced together whenever a fresh atlas arrives. */
+class Snapshot {
+  readonly graph: AtlasGraph;
+  private cachedReport?: Report;
+
+  constructor(private readonly atlas: Atlas) {
+    this.graph = new AtlasGraph(atlas);
+  }
+
+  get report(): Report {
+    return this.cachedReport ??= buildReport(this.atlas);
+  }
+}
+
+ /** Opens the local browser app and keeps every connected reader in sync with new analyses. */
 export async function startServer(options: ServeOptions): Promise<ServerHandle> {
   const host = options.host ?? '127.0.0.1';
   const webRoot = webRootPath();
   const listeners = new Listeners();
 
-  const graphs = new Map<string, AtlasGraph>();
-  graphs.set(DEFAULT_SCOPE, new AtlasGraph(options.atlas));
-  for (const entry of options.scopes ?? []) graphs.set(entry.scope.id, new AtlasGraph(entry.atlas));
+  const snapshots = new Map<string, Snapshot>();
+  snapshots.set(DEFAULT_SCOPE, new Snapshot(options.atlas));
+  for (const entry of options.scopes ?? []) snapshots.set(entry.scope.id, new Snapshot(entry.atlas));
   const scopeList = (options.scopes ?? []).map((entry) => entry.scope);
 
-  // An unknown scope falls back to the default rather than erroring: a bookmarked URL
-  // for an app that has since been deleted should still show something.
-  const graphFor = (id: string | null) => graphs.get(id ?? DEFAULT_SCOPE) ?? graphs.get(DEFAULT_SCOPE)!;
+  // A bookmarked app that has gone away can still open the default app for reading.
+  const snapshotFor = (id: string | null) => snapshots.get(id ?? DEFAULT_SCOPE) ?? snapshots.get(DEFAULT_SCOPE)!;
   const explainer = new Explainer(options.ai ?? { enabled: true });
   const errorHelper = new ErrorHelper(options.ai ?? { enabled: true });
 
+  const update = (atlas: Atlas, scopeId = DEFAULT_SCOPE) => {
+    snapshots.set(scopeId, new Snapshot(atlas));
+    listeners.broadcast({ scope: scopeId, name: atlas.meta.name, generatedAt: atlas.meta.generatedAt, stats: atlas.meta.stats });
+  };
+
+  // Serialize browser saves and watch rebuilds. Otherwise a slower, older analysis
+  // could overwrite a newer one or compare against a half-finished run.
+  let pending: Promise<unknown> = Promise.resolve();
+  const enqueue = <T,>(work: () => Promise<T>): Promise<T> => {
+    const next = pending.then(work);
+    pending = next.catch(() => undefined);
+    return next;
+  };
+
+  const refresh = async (): Promise<Atlas> => {
+    const analyze = async (root: string) => (await analyzeProject(root, { repoRoot: options.repoRoot })).atlas;
+    const result = options.reanalyze ? await options.reanalyze() : {
+      atlas: await analyze(snapshotFor(null).graph.meta.root),
+      scopes: await Promise.all(scopeList.map(async (scope) => ({
+        scope, atlas: await analyze(snapshotFor(scope.id).graph.meta.root),
+      }))),
+    };
+    scopeList.splice(0, scopeList.length, ...result.scopes.map((entry) => entry.scope));
+    // Replace the whole workspace before any browser can fetch again.
+    snapshots.clear();
+    for (const entry of result.scopes) snapshots.set(entry.scope.id, new Snapshot(entry.atlas));
+    update(result.atlas);
+    return result.atlas;
+  };
+
+  const recordIntent = (scopeId: string | null, action: IntentAction) => enqueue(async () => {
+    const snapshot = snapshots.get(scopeId ?? DEFAULT_SCOPE);
+    if (!snapshot) return { status: 404, error: 'That app has moved. Reload the page and pick it again.' };
+    try {
+      writeIntent(snapshot.graph.meta.root, action, options.repoRoot);
+    } catch (err) {
+      return { status: 400, error: err instanceof SyntaxError
+        ? "App Atlas couldn't read atlas.json as JSON, so it left the file alone."
+        : (err as Error).message };
+    }
+    try {
+      await refresh();
+    } catch {
+      return { status: 500, error: 'Recorded in atlas.json, but App Atlas couldn’t check the app again. Try saving again.' };
+    }
+    return { status: 200, report: snapshotFor(scopeId).report };
+  });
+
   const server = http.createServer((req, res) => {
     try {
-      handleRequest(req, res, graphFor, scopeList, webRoot, explainer, errorHelper, listeners);
+      handleRequest(req, res, snapshotFor, scopeList, webRoot, explainer, errorHelper, listeners, recordIntent);
     } catch (err) {
       sendJson(res, 500, { error: (err as Error).message });
     }
@@ -118,16 +191,8 @@ export async function startServer(options: ServeOptions): Promise<ServerHandle> 
         listeners.closeAll();
         server.close((err) => (err ? reject(err) : resolve()));
       }),
-    update: (atlas: Atlas, scopeId = DEFAULT_SCOPE) => {
-      const graph = new AtlasGraph(atlas);
-      graphs.set(scopeId, graph);
-      listeners.broadcast({
-        scope: scopeId,
-        name: graph.meta.name,
-        generatedAt: graph.meta.generatedAt,
-        stats: graph.meta.stats,
-      });
-    },
+    update,
+    refresh: () => enqueue(refresh),
   };
 }
 
@@ -197,7 +262,8 @@ function listen(server: http.Server, host: string, preferred: number): Promise<n
       server.once('error', onError);
       server.listen(port, host, () => {
         server.removeListener('error', onError);
-        resolve(port);
+        const address = server.address();
+        resolve(address && typeof address !== 'string' ? address.port : port);
       });
     };
     tryPort(preferred);
@@ -207,12 +273,13 @@ function listen(server: http.Server, host: string, preferred: number): Promise<n
 function handleRequest(
   req: http.IncomingMessage,
   res: http.ServerResponse,
-  graphFor: (id: string | null) => AtlasGraph,
+  snapshotFor: (id: string | null) => Snapshot,
   scopes: ScopeRecord[],
   webRoot: string,
   explainer: Explainer,
   errorHelper: ErrorHelper,
   listeners: Listeners,
+  recordIntent: (scopeId: string | null, action: IntentAction) => Promise<{ status: number; error?: string; report?: Report }>,
 ): void {
   const url = new URL(req.url ?? '/', 'http://localhost');
   const pathname = decodeURIComponent(url.pathname);
@@ -220,7 +287,9 @@ function handleRequest(
   if (pathname.startsWith('/api/')) {
     // Every view answers for one app. In an ordinary repo there is only one, and the
     // parameter is never sent.
-    const graph = graphFor(url.searchParams.get('scope'));
+    const scopeId = url.searchParams.get('scope');
+    const snapshot = snapshotFor(scopeId);
+    const { graph } = snapshot;
     switch (pathname) {
       case '/api/health':
         return sendJson(res, 200, { ok: true, name: graph.meta.name });
@@ -249,6 +318,25 @@ function handleRequest(
         );
         return;
       }
+
+      case '/api/report':
+        if (req.method !== 'GET') return sendJson(res, 405, { error: 'Read the report with GET.' });
+        return sendJson(res, 200, snapshot.report);
+
+      case '/api/intent':
+        if (req.method !== 'POST') return sendJson(res, 405, { error: 'Save intended behavior with POST.' });
+        if (!localWrite(req)) return sendJson(res, 403, { error: 'Save from the local App Atlas page.' });
+        if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+          return sendJson(res, 415, { error: 'Send the reason as JSON.' });
+        }
+        void readJson(req).then(async (body) => {
+          const { action } = (body ?? {}) as { action?: unknown };
+          if (!isIntentAction(action)) return sendJson(res, 400, { error: 'Choose something to record first.' });
+          const result = await recordIntent(scopeId, action);
+          return sendJson(res, result.status, result.report ?? { error: result.error });
+        }, () => sendJson(res, 400, { error: 'App Atlas couldn’t read that request as JSON.' }))
+          .catch(() => sendJson(res, 500, { error: 'App Atlas couldn’t finish recording this.' }));
+        return;
 
       case '/api/overview':
         return sendJson(res, 200, graph.getOverview());
@@ -360,6 +448,27 @@ function handleRequest(
 
       /** The code behind one step of a walkthrough, read from disk on demand. */
       case '/api/source': {
+        // A receipt can point at a different file from the map target. Only allow
+        // locations from the report, and never open the value behind a secret finding.
+        const receiptId = url.searchParams.get('item');
+        if (receiptId !== null) {
+          const item = snapshot.report.questions.flatMap((question) => question.items).find((one) => one.id === receiptId);
+          const receipt = item?.receipt[Number(url.searchParams.get('receipt'))];
+          if (!item || !receipt) return sendJson(res, 404, { error: 'This evidence is no longer in the report.' });
+          const hidden = item.question === 'secrets' || graph.meta.secretFindings?.some(
+            (secret) => secret.path === receipt.path && secret.line === receipt.line,
+          );
+          if (hidden) {
+            return sendJson(res, 200, {
+              path: receipt.path, startLine: receipt.line, endLine: receipt.line,
+              code: 'App Atlas hides the value here. Open this line in your editor.', truncated: false,
+            });
+          }
+          const slice = readReceiptSource(graph.meta.root, receipt.path, receipt.line);
+          if (!slice) return sendJson(res, 404, { error: 'App Atlas couldn’t open this line.' });
+          return sendJson(res, 200, slice);
+        }
+
         const id = url.searchParams.get('id') ?? '';
         const node = graph.getNodeById(id);
         if (!node) return sendJson(res, 404, { error: `Unknown node: ${id}` });
@@ -433,39 +542,45 @@ function serveStatic(pathname: string, res: http.ServerResponse, webRoot: string
   fs.createReadStream(file).pipe(res);
 }
 
-/** How much pasted text to accept. A stack trace is kilobytes; anything past this is not one. */
-const MAX_PASTE_BYTES = 512 * 1024;
+/** How much JSON to accept for a pasted error or a reason. */
+const MAX_BODY_BYTES = 512 * 1024;
 
-/**
- * The `trace` field out of a posted body, as text.
- *
- * Capped and hung up on rather than buffered without limit: this is the only endpoint
- * that reads a request body at all, and a loopback server with no ceiling on one is a
- * way to run a machine out of memory by accident.
- */
-function readBody(req: http.IncomingMessage): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    req.on('data', (chunk: Buffer) => {
-      size += chunk.length;
-      if (size > MAX_PASTE_BYTES) {
-        req.destroy();
-        reject(new Error('That paste is too big to be a stack trace.'));
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on('end', () => {
-      try {
-        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { trace?: unknown };
-        resolve(typeof parsed.trace === 'string' ? parsed.trace : '');
-      } catch {
-        reject(new Error('That request body was not JSON.'));
-      }
-    });
-    req.on('error', reject);
-  });
+/** Accepts writes only at the loopback address and from this page’s origin. */
+function localWrite(req: http.IncomingMessage): boolean {
+  const remote = req.socket.remoteAddress;
+  if (remote !== '127.0.0.1' && remote !== '::1' && remote !== '::ffff:127.0.0.1') return false;
+  const host = req.headers.host;
+  if (!host || !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host)) return false;
+  return req.headers.origin === undefined || req.headers.origin === `http://${host}`;
+}
+
+function isIntentAction(value: unknown): value is IntentAction {
+  if (!value || typeof value !== 'object') return false;
+  const { key, value: entry, reason } = value as Partial<IntentAction>;
+  return (key === 'intended' || key === 'guards' || key === 'public' || key === 'tables')
+    && typeof entry === 'string' && (reason === undefined || typeof reason === 'string');
+}
+
+/** The text from a pasted error, or an empty string if the request did not carry one. */
+async function readBody(req: http.IncomingMessage): Promise<string> {
+  const parsed = (await readJson(req) ?? {}) as { trace?: unknown };
+  return typeof parsed.trace === 'string' ? parsed.trace : '';
+}
+
+/** Reads a small JSON request without letting a browser buffer an unlimited body. */
+async function readJson(req: http.IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) throw new Error('That request was too large.');
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+  } catch {
+    throw new Error('That request body was not JSON.');
+  }
 }
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {

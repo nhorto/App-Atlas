@@ -1,0 +1,109 @@
+/** @fileoverview Checks that the browser can read a report and record intent without losing the owner's file. */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { analyzeProject } from '../dist/node/analyze/index.js';
+import { buildReport } from '../dist/node/model/report.js';
+import { startServer } from '../dist/node/server/index.js';
+
+async function setup(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'app-atlas-report-'));
+  const intentFile = path.join(root, 'atlas.json');
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'report-test', dependencies: { hono: '4.6.0' } }));
+  fs.writeFileSync(path.join(root, 'wrangler.toml'), [
+    'name = "report-test"',
+    'main = "app.ts"',
+    '[[d1_databases]]',
+    'binding = "DB"',
+    'database_name = "board"',
+    'database_id = "synthetic"',
+  ].join('\n'));
+  fs.writeFileSync(path.join(root, 'app.ts'), [
+    "import { Hono } from 'hono';",
+    'const app = new Hono();',
+    "app.post('/shared-board', async (c) => {",
+    "  const { message } = await c.req.json();",
+    "  await c.env.DB.prepare('INSERT INTO board (message) VALUES (?)').bind(message).run();",
+    "  return c.json({ saved: true });",
+    '});',
+    'export default app;',
+  ].join('\n'));
+  const { atlas } = await analyzeProject(root);
+  const server = await startServer({ atlas, port: 0, ai: { enabled: false } });
+  t.after(async () => {
+    await server.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  return { atlas, server, intentFile };
+}
+
+function post(server, action, origin = server.url) {
+  return fetch(`${server.url}/api/intent`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin },
+    body: JSON.stringify({ action }),
+  });
+}
+
+test('the report matches the current atlas and changes when the server receives a new one', async (t) => {
+  const { atlas, server } = await setup(t);
+  const get = async () => {
+    const response = await fetch(`${server.url}/api/report`);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  assert.deepEqual(await get(), buildReport(atlas));
+  const updated = { ...atlas, meta: { ...atlas.meta, name: 'Updated report' } };
+  server.update(updated);
+  assert.deepEqual(await get(), buildReport(updated));
+});
+
+test('saving a reason preserves other settings and returns the rechecked report', async (t) => {
+  const { atlas, server, intentFile } = await setup(t);
+  fs.writeFileSync(intentFile, JSON.stringify({ $schema: 'example' }));
+  const report = buildReport(atlas);
+  const item = report.questions.flatMap((question) => question.items).find((one) => one.title === 'POST /shared-board');
+  assert.ok(item?.intent);
+  const source = await fetch(`${server.url}/api/source?item=${encodeURIComponent(item.id)}&receipt=0`);
+  assert.equal(source.status, 200);
+  assert.equal((await source.json()).path, 'app.ts');
+  const result = await post(server, { ...item.intent, reason: 'The notice board is shared.' });
+  assert.equal(result.status, 200);
+  const checked = await result.json();
+  assert.ok(!checked.questions.some((question) => question.items.some((one) => one.id === item.id)));
+  assert.deepEqual(checked, await (await fetch(`${server.url}/api/report`)).json());
+  assert.deepEqual(JSON.parse(fs.readFileSync(intentFile, 'utf8')), {
+    $schema: 'example',
+    intended: { 'POST /shared-board': 'The notice board is shared.' },
+  });
+});
+
+test('saving a way in requires a reason', async (t) => {
+  const { server, intentFile } = await setup(t);
+  const result = await post(server, { key: 'intended', value: 'POST /shared-board' });
+  assert.equal(result.status, 400);
+  assert.match((await result.json()).error, /Say why/);
+  assert.ok(!fs.existsSync(intentFile));
+});
+
+test('saving intent leaves a non-object atlas.json alone', async (t) => {
+  const { server, intentFile } = await setup(t);
+  fs.writeFileSync(intentFile, '[]');
+  const result = await post(server, { key: 'intended', value: 'POST /shared-board', reason: 'It is shared.' });
+  assert.equal(result.status, 400);
+  assert.match((await result.json()).error, /not a JSON object/);
+  assert.equal(fs.readFileSync(intentFile, 'utf8'), '[]');
+});
+
+test('saving intent rejects other origins, even on the same machine', async (t) => {
+  const { server, intentFile } = await setup(t);
+  const action = { key: 'intended', value: 'POST /shared-board', reason: 'It is shared.' };
+  for (const origin of ['https://example.test', `http://localhost:${server.port}`, 'null']) {
+    const result = await post(server, action, origin);
+    assert.equal(result.status, 403);
+  }
+  assert.ok(!fs.existsSync(intentFile));
+});
+

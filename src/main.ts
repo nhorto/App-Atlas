@@ -8,9 +8,9 @@
  * Eight ways in, all doing the least surprising thing:
  *   app-atlas check [dir]    the report: is anything wrong, how App Atlas knows, what to do
  *   app-atlas intend <item>  record that something in the report is intended
- *   app-atlas [dir]          analyze, then open the map
+ *   app-atlas [dir]          analyze, then open the Report
  *   app-atlas analyze [dir]  analyze only
- *   app-atlas serve [dir]    open the map from a previous analysis
+ *   app-atlas serve [dir]    open the Report from a previous analysis
  *   app-atlas export [dir]   write ATLAS.md for a coding agent
  *   app-atlas mcp [dir]      answer a coding agent over the Model Context Protocol
  *   app-atlas init [dir]     teach the user's agent to write docstrings or run a check
@@ -149,7 +149,7 @@ withAiOptions(
 ).action(async (dir: string, options: SharedOptions) => {
   const { atlas, scopes } = await runAnalysis(dir, options);
   const handle = await runServer(dir, atlas, scopes, options);
-  if (options.watch) startWatching(dir, handle, options);
+  if (options.watch) startWatching(dir, handle);
 });
 
 withAiOptions(
@@ -456,7 +456,7 @@ interface AnalysisOutcome {
   scopes: ScopeAtlas[];
 }
 
-async function runAnalysis(dir: string, options: SharedOptions): Promise<AnalysisOutcome> {
+async function runAnalysis(dir: string, options: SharedOptions, neverAsk = false): Promise<AnalysisOutcome> {
   const root = path.resolve(dir);
   const quiet = Boolean(options.quiet);
   if (!options.allLanguages) {
@@ -494,13 +494,13 @@ async function runAnalysis(dir: string, options: SharedOptions): Promise<Analysi
   const scopedOptions = picked
     ? { ...options, ignore: [...(options.ignore ?? []), ...workspaceScopeIgnores(all, picked.dir)] }
     : options;
-  const atlas = await runSingleAnalysis(target, scopedOptions, root, Boolean(picked));
+  const atlas = await runSingleAnalysis(target, scopedOptions, root, Boolean(picked), neverAsk);
   if (options.json === true) process.stdout.write(JSON.stringify(atlas) + '\n');
   return { atlas, scopes: [] };
 }
 
 async function runSingleAnalysis(
-  root: string, options: SharedOptions, repoRoot: string, workspaceScope: boolean,
+  root: string, options: SharedOptions, repoRoot: string, workspaceScope: boolean, neverAsk: boolean,
 ): Promise<Atlas> {
   const quiet = Boolean(options.quiet);
   const started = Date.now();
@@ -509,6 +509,7 @@ async function runSingleAnalysis(
   let hintShown = false;
   const { atlas, words, dbPath, jsonPath } = await produceAtlas(root, options, {
     quiet,
+    neverAsk,
     repoRoot,
     workspaceScope,
     onProgress: (stage, done, total) => {
@@ -923,6 +924,8 @@ async function runServer(
   const handle = await startServer({
     atlas,
     scopes,
+    repoRoot: path.resolve(dir),
+    reanalyze: () => runAnalysis(dir, { ...options, quiet: true, json: undefined }, true),
     port: Number(options.port ?? 4477) || 4477,
     ai: {
       enabled: options.ai !== false,
@@ -961,7 +964,7 @@ async function runServer(
  * means it only re-reads what changed. The one difference is that it never stops to ask
  * about spending money: a question that appears mid-edit, over and over, is not consent.
  */
-function startWatching(dir: string, handle: ServerHandle, options: SharedOptions): void {
+function startWatching(dir: string, handle: ServerHandle): void {
   const root = path.resolve(dir);
   console.log(pc.dim('    Watching for changes — the map updates itself.'));
   console.log('');
@@ -970,8 +973,7 @@ function startWatching(dir: string, handle: ServerHandle, options: SharedOptions
     root,
     onChange: async (paths) => {
       const started = Date.now();
-      const { atlas } = await produceAtlas(root, options, { quiet: true, neverAsk: true });
-      handle.update(atlas);
+      const atlas = await handle.refresh();
 
       const seconds = ((Date.now() - started) / 1000).toFixed(1);
       console.log(`  ${pc.green('↻')} ${describeChange(paths)} ${pc.dim(`· ${seconds}s`)}`);
