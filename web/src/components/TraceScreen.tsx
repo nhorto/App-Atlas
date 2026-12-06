@@ -59,8 +59,11 @@ export function TraceScreen({ onReveal, onSelect, selectedId, aiEnabled, initial
         if (stale) return;
         setDoors(list);
         // Land on something rather than an empty stage: the first door that has code
-        // behind it shows what this screen is for, and an unanswered one does not.
-        const first = list.groups.flatMap((group) => group.doors).find((door) => door.answered);
+        // behind it shows what this screen is for, and an unanswered one does not. A door
+        // App Atlas could follow beats one it couldn't (a catch-all `/*` wired elsewhere),
+        // whose trace mostly says what is missing.
+        const answered = list.groups.flatMap((group) => group.doors).filter((door) => door.answered);
+        const first = answered.find((door) => door.access?.verdict !== 'unknown') ?? answered[0];
         const requested = list.groups.flatMap((group) => group.doors).find((door) => door.id === initialDoorId);
         setDoorId((current) => current ?? requested?.id ?? first?.id ?? null);
       })
@@ -336,6 +339,12 @@ function Flow({
             ))}
           </div>
         </section>
+      ) : flow.door.answered && flow.door.access?.verdict === 'unknown' ? (
+        // Finding no exit on a path App Atlas couldn't follow is not evidence that there
+        // is none: a catch-all `/*` whose routes are wired elsewhere lands here.
+        <p className="trace-nowhere">
+          App Atlas couldn’t follow this path far enough to tell where data goes.
+        </p>
       ) : flow.door.answered ? (
         <p className="trace-nowhere">
           Nothing on this path reaches a database or another company’s API. Whatever it does, it keeps to itself.

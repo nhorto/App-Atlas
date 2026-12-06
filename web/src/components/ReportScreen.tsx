@@ -321,7 +321,7 @@ function Receipt({ item, receipt, index }: { item: ReportItem; receipt: ReceiptL
     <div className="report-receipt">
       <button type="button" aria-expanded={open} onClick={() => void toggle()}>
         <span className="report-receipt-path">{receipt.path}:{receipt.line}</span>
-        <span className="report-receipt-toggle">{open ? 'Close source' : 'Open source'}</span>
+        <span className="report-receipt-toggle">{open ? 'Hide code' : 'Show code'}</span>
         {item.question !== 'secrets' && receipt.code ? <code>{receipt.code}</code> : null}
       </button>
       {open ? (

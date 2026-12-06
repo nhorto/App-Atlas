@@ -1388,3 +1388,23 @@ button.legend-item:hover {
   border-style: dashed;
   box-shadow: none;
 }
+
+/* On a phone the details panel would take most of the screen and squeeze the page
+   beside it into a sliver; the page gets the full width and the panel goes under it. */
+@media (max-width: 700px) {
+  .app {
+    grid-template-columns: 1fr;
+    grid-template-rows: 52px auto 1fr auto;
+    grid-template-areas:
+      'top'
+      'lede'
+      'canvas'
+      'panel';
+  }
+
+  .app .panel {
+    max-height: 45vh;
+    border-left: 0;
+    border-top: 1px solid var(--line-strong);
+  }
+}

@@ -218,6 +218,11 @@ function AtlasApp() {
           activeScope.current = list[0].id;
           setScope(list[0].id);
           setScopeId(list[0].id);
+          // Open on the app that needs looking at. Landing on the first app's "No
+          // problems found" while another app has the only problem hides the one thing
+          // the reader came for.
+          const needsLook = [...list].sort((a, b) => (b.problems ?? 0) - (a.problems ?? 0))[0];
+          if ((needsLook.problems ?? 0) > 0 && needsLook.id !== list[0].id) chooseScope(needsLook.id);
         }
       })
       .catch(() => setScopes([]));
@@ -915,6 +920,7 @@ function AtlasApp() {
                 <option key={scope.id} value={scope.id}>
                   {scope.name}
                   {scope.kind === 'library' ? ' (shared)' : ''}
+                  {scope.problems ? ` · ${scope.problems} ${scope.problems === 1 ? 'problem' : 'problems'}` : ''}
                 </option>
               ))}
             </select>

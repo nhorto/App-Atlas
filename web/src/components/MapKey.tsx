@@ -23,7 +23,7 @@ export function StateMarks({ mark, compact = false }: { mark: MapMark; compact?:
     <span className="map-marks">
       {STATES.filter(([id]) => id === mark.state || (id === 'changed' && mark.changed)).map(([id, title, detail]) => (
         <span key={id} className={`map-mark state-${id}`} title={detail}>
-          {id === 'changed' && compact ? 'Changed' : title}
+          {id === 'changed' ? (compact ? 'Changed' : title) : mark.label ?? title}
         </span>
       ))}
     </span>

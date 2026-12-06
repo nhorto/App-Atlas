@@ -22,6 +22,12 @@ export type MapState = 'fine' | 'unknown' | 'problem';
 export interface MapMark {
   state: MapState | null;
   changed: boolean;
+  /**
+   * The words for a door's state when "Fine" would say too little: "Checked" for a door
+   * whose code turns strangers away, "Open on purpose" for one that is public by design.
+   * Same colour, different promise, so the card says which.
+   */
+  label?: string;
 }
 
 /** A clickable map card with a short explanation and the source locations behind it. */
@@ -45,6 +51,8 @@ export interface MapPicture {
 const MACHINE_DOORS = new Set(['webhook', 'cron', 'queue', 'worker', 'ipc', 'cli', 'export']);
 const ACCESS = { checked: 'fine', 'intended-open': 'fine', unknown: 'unknown', open: 'problem' } as const;
 const PRIORITY = { problem: 0, unknown: 1, fine: 3 };
+/** The same four words every surface uses for door verdicts (`ACCESS_WORDS`). */
+const DOOR_LABELS: Partial<Record<keyof typeof ACCESS, string>> = { checked: 'Checked', 'intended-open': 'Open on purpose' };
 
 /** Groups machine-triggered doors by how they are used, and human-facing doors by recorded access. */
 export function doorAudience(door: Pick<EndpointMeta, 'endpointKind' | 'access'>): DoorAudience {
@@ -73,6 +81,8 @@ export function mapFacts(meta: AtlasMeta) {
       if (node.kind === 'endpoint') {
         const door = node.meta as unknown as EndpointMeta;
         state = door.access ? ACCESS[door.access.verdict] : doorAudience(door) === 'unknown' || door.endpointKind === 'webhook' ? 'unknown' : null;
+        const label = door.access ? DOOR_LABELS[door.access.verdict] : undefined;
+        if (label) return { state, changed: changed.has(node.id), label };
       }
       if (node.kind === 'type' && node.meta.typeKind === 'table') {
         state = tableRule(node.name, node.meta.tableRules as TableRules | undefined).state;
@@ -133,13 +143,17 @@ export function buildMapPicture(graph: AtlasGraph): MapPicture {
     if (node.meta.typeKind !== 'table') continue;
     const item = reported.get(node.id);
     const rule = tableRule(node.name, node.meta.tableRules as TableRules | undefined);
-    const state: MapState = item
+    // A table with no row rules at all (D1, a plain Postgres app) isn't something App
+    // Atlas "couldn't tell" about: the browser never reaches it directly, and the doors in
+    // front of it carry the verdict. Only Supabase-style row rules get a colour here.
+    const hasRules = Boolean(node.meta.tableRules);
+    const state: MapState | null = item
       ? (item.kind === 'problem' ? 'problem' : 'unknown')
-      : node.meta.sharedOnPurpose ? 'fine' : rule.state === 'problem' ? 'unknown' : rule.state;
+      : node.meta.sharedOnPurpose ? 'fine' : !hasRules ? null : rule.state === 'problem' ? 'unknown' : rule.state;
     const sites = item ? item.receipt.map(({ path, line }) => ({ path, line, nodeId: node.id })) : rule.sites;
     places.push({
       state, changed: mark(node).changed, id: node.id, title: tableName(node.name), kind: 'table',
-      detail: item ? item.sentence : node.meta.sharedOnPurpose ? 'Shared on purpose (atlas.json).' : rule.text,
+      detail: item ? item.sentence : node.meta.sharedOnPurpose ? 'Shared on purpose (atlas.json).' : hasRules ? rule.text : 'A table your app keeps; the doors in front of it decide who reaches it.',
       evidence: evidence(sites.length || !node.path ? sites : [{ path: node.path, line: node.startLine ?? 1, nodeId: node.id }]),
     });
   }

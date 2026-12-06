@@ -17,7 +17,8 @@ interface Props {
 
 const AUDIENCES: [DoorAudience, string][] = [
   ['anyone', 'Anyone'],
-  ['signed-in', 'Signed-in users'],
+  // Not "Signed-in users": the check may be a shared token or a key, not an account.
+  ['signed-in', 'Behind a check'],
   ['machines', 'Other machines'],
   ['unknown', 'Couldn’t tell'],
 ];
@@ -224,7 +225,7 @@ function Evidence({ rows, root }: { rows: MapCard['evidence']; root?: string }) 
         const label = `${path}:${line}`;
         return (
           <li key={`${label}:${index}`}>
-            {root ? <a href={`vscode://file/${encodeURI(`${root.replaceAll('\\', '/')}/${path}`)}:${line}`}>{label}</a> : <code>{label}</code>}
+            {root ? <a title="Open in VS Code" href={`vscode://file/${encodeURI(`${root.replaceAll('\\', '/')}/${path}`)}:${line}`}>{label}</a> : <code>{label}</code>}
             {snippet ? <pre>{snippet}</pre> : null}
           </li>
         );

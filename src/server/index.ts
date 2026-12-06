@@ -296,7 +296,8 @@ function handleRequest(
 
       /** The apps in a workspace. Empty for an ordinary repo, which hides the switcher. */
       case '/api/scopes':
-        return sendJson(res, 200, { scopes });
+        // Each app's problem count, so the browser opens on the app that needs looking at.
+        return sendJson(res, 200, { scopes: scopes.map((scope) => ({ ...scope, problems: snapshotFor(scope.id).report.problemCount })) });
 
       /** Stays open for as long as the page does; used by `--watch`. */
       case '/api/events':

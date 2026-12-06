@@ -451,6 +451,8 @@ export interface ScopeInfo {
   name: string;
   dir: string;
   kind: 'app' | 'library';
+  /** How many problems this app's Report has, so the browser can open on the one that needs looking at. */
+  problems?: number;
 }
 
 export interface ExplainResult {
