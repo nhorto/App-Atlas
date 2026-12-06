@@ -551,6 +551,9 @@ function collectEndpoints(input: BuildInput): Map<string, MergedEndpoint> {
       if (finding.firstCalls?.length) {
         existing.meta.firstCalls = [...new Set([...(existing.meta.firstCalls ?? []), ...finding.firstCalls])];
       }
+      if (finding.firstCallsNotRefusing?.length) {
+        existing.meta.firstCallsNotRefusing = [...new Set([...(existing.meta.firstCallsNotRefusing ?? []), ...finding.firstCallsNotRefusing])];
+      }
       // Two registrations of one door: what is known about its handler has to hold for both.
       const facts = mergeFacts(existing.meta.handlerFacts, finding.handlerFacts);
       if (facts) existing.meta.handlerFacts = facts;
@@ -577,6 +580,7 @@ function collectEndpoints(input: BuildInput): Map<string, MergedEndpoint> {
         ...(declaredInTest(finding) ? { declaredInTest: true } : {}),
         ...(finding.supabaseFunction ? { supabaseFunction: finding.supabaseFunction } : {}),
         ...(finding.firstCalls?.length ? { firstCalls: [...finding.firstCalls] } : {}),
+        ...(finding.firstCallsNotRefusing?.length ? { firstCallsNotRefusing: [...finding.firstCallsNotRefusing] } : {}),
         ...(finding.handlerFacts ? { handlerFacts: finding.handlerFacts } : {}),
         ...(finding.limits?.length ? { limits: [...finding.limits] } : {}),
         sites: [finding.site],

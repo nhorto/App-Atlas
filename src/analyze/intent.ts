@@ -13,15 +13,17 @@
  *
  * The file teaches App Atlas names and intentions; it never overrides what the code
  * shows. A guard listed here makes a door checked only when the handler really calls it
- * first, and a name or a path that matches nothing is reported in plain words, so a
- * stale entry is noticed instead of silently trusted. Typically an agent proposes the
- * entries and the owner approves them.
+ * first — and never when it is a session read or a function App Atlas read and saw let
+ * callers through. A table listed under "tables" is shared on purpose for *reading*;
+ * writing to it is never approved that way. A name or a path that matches nothing is
+ * reported in plain words, so a stale entry is noticed instead of silently trusted.
+ * Typically an agent proposes the entries and the owner approves them.
  */
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { IntentFile } from '../model/access.js';
-import { patternMatches, tableEntryMatches } from '../model/access.js';
+import { patternMatches, rejectedGuard, tableEntryMatches } from '../model/access.js';
 import type { AtlasNode, EndpointMeta } from '../model/types.js';
 import { toPosix } from '../util/paths.js';
 import { projectPath, readProjectFile } from '../util/project-path.js';
@@ -140,33 +142,55 @@ export function parseIntent(raw: unknown, shown: string): LoadedIntent {
 }
 
 /**
- * The entries that match nothing in this run — "atlas.json says requireFoo is a check,
- * but no handler calls it", "atlas.json says /api/old is public, but no door is at that
- * address", "atlas.json says the menu table is shared on purpose, but there is no such
- * table". Worked out after the doors are known, every run, so an entry that went stale
- * when the code moved is said out loud rather than trusted.
+ * The entries that match nothing in this run, or nothing they may approve — "atlas.json
+ * says requireFoo is a check, but no handler calls it", "atlas.json says /api/old is
+ * public, but no door is at that address", "atlas.json says the menu table is shared on
+ * purpose, but there is no such table". Also the entries App Atlas sets aside: a guard
+ * that only reads who is signed in ("atlas.json says getSession is a check, but it only
+ * reads who is signed in — it was not used"), a guard it read and saw turn nobody away,
+ * and a `public` or `intended` entry whose only matches are doors in tests. Worked out
+ * after the doors are known, every run, so an entry that went stale when the code moved
+ * — or never meant what it seemed to — is said out loud rather than trusted.
  */
 export function verifyIntent(intent: IntentFile, nodes: AtlasNode[]): string[] {
-  const doors = nodes
-    .filter((node) => node.kind === 'endpoint')
-    .map((node) => node.meta as unknown as EndpointMeta)
-    .filter((meta) => meta.route !== null);
+  const endpoints = nodes.filter((node) => node.kind === 'endpoint' && (node.meta as unknown as EndpointMeta).route !== null);
+  const doors = endpoints.map((node) => node.meta as unknown as EndpointMeta);
+  // Doors only the test suite declares, or that live in test code: nobody outside a test
+  // run can knock on them, so an entry that matches only those approves nothing real.
+  const testOnly = new Set(endpoints.filter((node) => node.zone === 'test' || (node.meta as unknown as EndpointMeta).declaredInTest)
+    .map((node) => node.meta as unknown as EndpointMeta));
+  const real = doors.filter((meta) => !testOnly.has(meta));
   const calls = new Set(doors.flatMap((meta) => meta.firstCalls ?? []));
   const called = (name: string) => [...calls].some((call) => call === name || call.endsWith(`.${name}`));
   const warnings: string[] = [];
   for (const name of intent.guards) {
     if (!called(name)) {
       warnings.push(`${intent.path} says ${name} is a check, but no handler calls it first — it was not used`);
+      continue;
+    }
+    // A session read, or a function App Atlas read and saw let every caller through, is
+    // never counted (`rejectedGuard`); say so rather than leave the owner believing it.
+    if (rejectedGuard(name) === 'session-read') {
+      warnings.push(`${intent.path} says ${name} is a check, but it only reads who is signed in — it was not used`);
+      continue;
+    }
+    const callers = doors.filter((meta) => (meta.firstCalls ?? []).some((call) => call === name || call.endsWith(`.${name}`)));
+    if (callers.every((meta) => rejectedGuard(name, meta) === 'not-refusing')) {
+      warnings.push(`${intent.path} says ${name} is a check, but App Atlas read it and found no place where it turns a caller away — it was not used`);
     }
   }
   for (const pattern of intent.public) {
     if (!doors.some((meta) => patternMatches(pattern, meta))) {
       warnings.push(`${intent.path} says ${pattern} is public, but no door matches it`);
+    } else if (!real.some((meta) => patternMatches(pattern, meta))) {
+      warnings.push(`${intent.path} says ${pattern} is public, but it only matches doors in tests — it was not used`);
     }
   }
   for (const pattern of Object.keys(intent.intended)) {
     if (!doors.some((meta) => patternMatches(pattern, meta))) {
       warnings.push(`${intent.path} explains ${pattern}, but no door matches it`);
+    } else if (!real.some((meta) => patternMatches(pattern, meta))) {
+      warnings.push(`${intent.path} explains ${pattern}, but it only matches doors in tests — it was not used`);
     }
   }
   const tableNodes = nodes.filter((node) => node.kind === 'type' && node.meta.typeKind === 'table');

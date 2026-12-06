@@ -151,7 +151,9 @@ test('a table any signed-in user can change is question 2, said once per audienc
 test('a table anyone can write to is question 1 and 2; payment records are question 5 too', () => {
   const report = buildReport(atlas([
     table('notes', { select: 'owner-only', insert: 'public-write', update: 'owner-only', delete: 'owner-only' }),
-    table('ticket_purchases', { select: 'owner-only', insert: 'public-write', update: 'service-only', delete: 'service-only' }),
+    // A payment needs a payment noun in the name *and* a column that holds a payment fact.
+    table('ticket_purchases', { select: 'owner-only', insert: 'public-write', update: 'service-only', delete: 'service-only' },
+      { fields: [{ name: 'id' }, { name: 'amount_cents' }] }),
   ]));
   assert.deepEqual(findItem(report, 'notes table').also, ['other-users']);
   const purchases = findItem(report, 'ticket_purchases table');
@@ -242,7 +244,7 @@ test('numbers run look-at-this first, then the other problems, then couldn’t-t
   assert.equal(findItem(report, '8'), null);
 });
 
-test('diffReports compares by item id: new, fixed, and couldn’t-tells that came or went', () => {
+test('diffReports compares door by door: new, fixed, and couldn’t-tells that came or went', () => {
   const before = buildReport(atlas([door('POST /a', open({ kind: 'write', target: 'db' })), door('GET /b', unknown('read'))]));
   const after = buildReport(atlas([door('POST /c', open({ kind: 'write', target: 'db' })), door('GET /d', unknown('read'))]));
   const diff = diffReports(before, after, 'HEAD~1', 'abc');
@@ -250,9 +252,13 @@ test('diffReports compares by item id: new, fixed, and couldn’t-tells that cam
   assert.deepEqual(diff.fixed.map((it) => it.title), ['POST /a']);
   assert.deepEqual(diff.newCouldntTell.map((it) => it.title), ['GET /d']);
   assert.deepEqual(diff.clearedCouldntTell.map((it) => it.title), ['GET /b']);
-  // A door that moved question (it started calling a paid API) is the same door, still open.
+  // A door that started calling a paid API is the same door, and a new problem: it can now
+  // run up the bill (FIX-B, review #11).
   const moved = buildReport(atlas([door('POST /a', open({ kind: 'paid', target: 'OpenAI' })), door('GET /b', unknown('read'))]));
-  assert.equal(diffReports(before, moved, 'x', null).newProblems.length, 0);
+  assert.deepEqual(diffReports(before, moved, 'x', null).newProblems.map((it) => it.title), ['POST /a']);
+  // Reworded, same effect: nothing new.
+  const reworded = buildReport(atlas([door('POST /a', open({ kind: 'write', target: 'db' }, 'a different sentence')), door('GET /b', unknown('read'))]));
+  assert.equal(diffReports(before, reworded, 'x', null).newProblems.length, 0);
 });
 
 test('a monorepo report adds the apps up under one headline', () => {

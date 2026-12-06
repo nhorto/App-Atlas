@@ -210,8 +210,9 @@ export interface TypeMeta {
   /**
    * The project's `atlas.json` says this table is shared on purpose (`"tables": { "menu":
    * "the menu is public" }`), with the owner's reason and where the file is. Set by the
-   * analyzer on every run from the file; the report then stops raising the table's broad
-   * row rules and shows the reason instead. The rules themselves are still read and kept.
+   * analyzer on every run from the file; the report then stops raising that everyone can
+   * read the table. It approves reading only — a broad write is still raised. The rules
+   * themselves are still read and kept.
    */
   sharedOnPurpose?: { reason: string; file: string };
   /**
@@ -219,8 +220,10 @@ export interface TypeMeta {
    * `security_invoker`), sit in the schema the app's public key can read, and this table's
    * own read rule holds something back. `audience` is who can read through the view. A
    * view the owner declared shared in `atlas.json` ("tables") is left out by the analyzer.
+   * `unsure` says why App Atlas couldn't be sure the view shows this table's rows (it names
+   * the table only in a condition, say): the report then says "couldn't tell", not a problem.
    */
-  exposedByViews?: { view: string; audience: 'anon' | 'authenticated'; receipt: CodeSite[] }[];
+  exposedByViews?: { view: string; audience: 'anon' | 'authenticated'; receipt: CodeSite[]; unsure?: string }[];
 }
 
 /** What the migrations say protects a table's rows. */
@@ -623,6 +626,12 @@ export interface EndpointMeta {
    * `atlas.json`'s `guards` list is matched against. Names as written: `requireAgent`.
    */
   firstCalls?: string[];
+  /**
+   * The first calls whose function is in this project and was read, with no refusal
+   * found in it. An `atlas.json` guard naming one of these is not counted: the owner's
+   * word stands for code App Atlas can't read (a package), not over code it did read.
+   */
+  firstCallsNotRefusing?: string[];
   /**
    * The code answering this door was only pinned down to the scope that registered it
    * (the file or setup function), not to a function of its own. Since Week 2 an inline

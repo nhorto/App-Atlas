@@ -119,6 +119,11 @@ export interface EndpointFinding {
    * an `atlas.json` `guards` list is checked against. Names as written.
    */
   firstCalls?: string[];
+  /**
+   * Of those, the ones App Atlas opened (project code) and found no refusal in. An
+   * `atlas.json` guard naming one of these is not counted.
+   */
+  firstCallsNotRefusing?: string[];
   /** Caller checks and effects proved inside a Supabase handler. */
   supabaseFunction?: SupabaseFunctionEvidence;
   /** What the handler does with the request, when it was pinned to a function of its own. */

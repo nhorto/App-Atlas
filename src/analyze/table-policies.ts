@@ -132,7 +132,19 @@ function at(path: string, line: number): CodeSite {
 function tableRule(table: SqlTable, operation: TableOperation): TableRule {
   const rls = table.rlsSite ?? at(table.path, table.line);
   if (!table.rlsEnabled) {
-    return { kind: 'no-rls', reason: 'the migrations leave row level security off; table grants decide who can use it', receipt: [rls] };
+    // With no row rules, the table privileges are the whole answer: carry what the
+    // migrations left each browser role, so nothing is claimed for a role that lost it.
+    const held = table.privileges?.get(operation);
+    const changed = held && (held.anon !== 'yes' || held.authenticated !== 'yes' || held.sites.length);
+    const who = held && held.anon === 'no' && held.authenticated === 'no'
+      ? 'the migrations leave row level security off, and revoke this from both browser roles'
+      : held && (held.anon === 'unknown' || held.authenticated === 'unknown')
+        ? "the migrations leave row level security off; couldn't tell which browser roles keep this table privilege"
+        : 'the migrations leave row level security off; table grants decide who can use it';
+    return {
+      kind: 'no-rls', reason: who, receipt: [rls],
+      ...(changed ? { privileges: { anon: held.anon, authenticated: held.authenticated }, privilegeReceipt: [...held.sites] } : {}),
+    };
   }
   const policies = table.policies.filter((policy) => policy.command === 'all' || policy.command === operation);
   const receipt = [...new Map(policies.map(({ path, line }) => [`${path}:${line}`, at(path, line)])).values()];

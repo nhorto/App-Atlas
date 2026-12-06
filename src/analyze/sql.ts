@@ -47,12 +47,41 @@ export interface SqlTable extends SchemaModel {
   rlsSite?: CodeSite;
   revoked: Map<TableOperation, CodeSite>;
   grants: Map<TableOperation, { anon?: CodeSite; authenticated?: CodeSite }>;
+  /**
+   * Whether each browser role still holds each table privilege after every `GRANT` and
+   * `REVOKE`, replayed in migration order (see `BrowserPrivileges`). With row security
+   * off, this is all that stands between the app's public key and the rows.
+   */
+  privileges: Map<TableOperation, BrowserPrivileges>;
   supabase: boolean;
   entitlementChecks: WritableEntitlement[];
   updateTrigger: boolean;
   /** Views in the exposed schema that read this table past its row rules (see `sql-views.ts`). */
   exposedByViews: ViewExposure[];
+  /** `FORCE ROW LEVEL SECURITY`: the row rules bind the table's owner too, so a view may not read past them. */
+  forceRls?: boolean;
 }
+
+/** A table's name as a reader knows it, without its schema. */
+function tableNameOf(table: SqlTable): string {
+  return table.name.slice(table.name.lastIndexOf('.') + 1);
+}
+
+/**
+ * Whether a browser role holds one table privilege: `yes` (Supabase's default grant, or a
+ * later `GRANT`), `no` (revoked from that role by name), or `unknown` (revoked only from
+ * `PUBLIC`, which leaves Supabase's own grant to the role in place or not depending on how
+ * it was given; or created after the default privileges were changed). `sites` are the
+ * statements that decided it, newest last.
+ */
+export interface BrowserPrivileges {
+  anon: PrivilegeState;
+  authenticated: PrivilegeState;
+  sites: CodeSite[];
+}
+
+/** One role's hold on one privilege — see `BrowserPrivileges`. */
+export type PrivilegeState = 'yes' | 'no' | 'unknown';
 
 /** The schema left by the migrations and policies on tables owned outside the repo. */
 export interface SqlSchemaResult {
@@ -83,24 +112,35 @@ export function parseSqlMigrations(files: SqlFile[]): SqlSchemaResult {
   const views = new Map<string, string>();
   const sqlViews = new Map<string, SqlView>();
 
+  // Browser roles whose default table privileges a migration changed: tables made after
+  // that start out unknown for them, rather than with Supabase's default grant.
+  const defaultsChanged = new Set<'anon' | 'authenticated'>();
   for (const file of files) {
     for (const stmt of statements(file.text)) {
-      readStatement(stmt, file, tables, orphanPolicies);
+      readStatement(stmt, file, tables, orphanPolicies, defaultsChanged);
       if (file.path.startsWith('supabase/migrations/')) {
         readEntitlementStatement(stmt, file.path, entitlements, views, tables);
-        readViewStatement(stmt, file.path, sqlViews, supabaseTableKey);
+        readViewStatement(stmt, file.path, sqlViews, supabaseTableKey, { changed: defaultsChanged });
       }
     }
   }
 
   // A view that reads a table with row security on, and runs as its owner, shows that
   // table's rows to whoever may read the view — past the policies the table relies on.
+  // Only a real relation in the view's own FROM/JOIN is a claim; a table it names only in
+  // a condition or sub-query, SQL it couldn't read, or a table that forces its rules on
+  // its owner too, is couldn't tell.
   for (const view of sqlViews.values()) {
-    const audience = viewAudience(view);
-    if (!audience) continue;
-    for (const base of view.bases) {
-      const table = tables.get(base);
-      if (table?.supabase && table.rlsEnabled) table.exposedByViews.push({ view: view.name, audience, receipt: view.sites });
+    const reach = viewAudience(view);
+    if (!reach) continue;
+    const names = [...view.bases.map((name) => ({ name, shown: true })), ...view.nestedBases.map((name) => ({ name, shown: false }))];
+    for (const { name, shown } of names) {
+      const table = tables.get(name);
+      if (!table?.supabase || !table.rlsEnabled) continue;
+      const unsure = reach.unsure ?? view.unsure ??
+        (shown ? null : `it uses ${tableNameOf(table)} only to filter or look something up, so it may not show its rows`) ??
+        (table.forceRls ? `${tableNameOf(table)} forces its row rules on its owner too` : null);
+      table.exposedByViews.push({ view: view.name, audience: reach.audience, receipt: view.sites, ...(unsure ? { unsure } : {}) });
     }
   }
 
@@ -283,10 +323,21 @@ function readStatement(
   file: SqlFile,
   tables: Map<string, SqlTable>,
   orphanPolicies: SqlPolicy[],
+  defaultsChanged: Set<'anon' | 'authenticated'> = new Set(),
 ): void {
   const supabase = file.path.startsWith('supabase/migrations/');
   const key = supabase ? supabaseTableKey : tableKey;
   const site = { path: file.path, line: stmt.line, nodeId: null };
+  // `ALTER DEFAULT PRIVILEGES … REVOKE … FROM anon`: tables made after it don't get
+  // Supabase's default grant to that role, and App Atlas doesn't replay which ones do.
+  const defaults = /^alter\s+default\s+privileges\b[\s\S]*?\brevoke\b[\s\S]*?\bfrom\s+([\s\S]+)$/i.exec(stmt.text);
+  if (supabase && defaults) {
+    const roles = defaults[1].toLowerCase();
+    for (const role of ['anon', 'authenticated'] as const) {
+      if (new RegExp(`\\b(?:${role}|public)\\b`).test(roles)) defaultsChanged.add(role);
+    }
+    return;
+  }
   const create = CREATE_TABLE.exec(stmt.text);
   if (create) {
     const name = key(create[1]);
@@ -307,6 +358,11 @@ function readStatement(
       policies: [],
       revoked: new Map(),
       grants: new Map(),
+      privileges: new Map(['select', 'insert', 'update', 'delete'].map((op) => [op as TableOperation, {
+        anon: defaultsChanged.has('anon') ? 'unknown' : 'yes',
+        authenticated: defaultsChanged.has('authenticated') ? 'unknown' : 'yes',
+        sites: [],
+      }])),
       supabase,
       entitlementChecks: [],
       updateTrigger: false,
@@ -368,12 +424,21 @@ function readStatement(
       for (const operation of ['select', 'insert', 'update', 'delete'] as const) {
         if (!new RegExp(`\\b(?:all|${operation})\\b`, 'i').test(privilege[2])) continue;
         const granted = table.grants.get(operation) ?? {};
+        const held = table.privileges.get(operation)!;
         if (revoke) table.revoked.set(operation, site);
         for (const role of ['anon', 'authenticated'] as const) {
           if (!roles.has('public') && !roles.has(role)) continue;
           if (revoke) delete granted[role];
           // A column-by-column grant does not establish the whole operation.
           else if (!privilege[2].includes('(')) granted[role] = site;
+          // Replayed per role, in order: a revoke by name takes the privilege away, a
+          // revoke from PUBLIC alone leaves it unknown (Supabase grants the roles by name),
+          // and a later grant gives it back (a column grant only partly).
+          const before = held[role];
+          held[role] = revoke
+            ? roles.has(role) ? 'no' : before === 'no' ? 'no' : 'unknown'
+            : privilege[2].includes('(') ? before === 'yes' ? 'yes' : 'unknown' : 'yes';
+          if (held[role] !== before || revoke) held.sites = [...held.sites.filter((s) => s.line !== site.line || s.path !== site.path), site];
         }
         if (granted.anon && granted.authenticated) table.revoked.delete(operation);
         table.grants.set(operation, granted);
@@ -410,6 +475,8 @@ function readAlterations(clauses: string, table: SqlTable, site: CodeSite): void
     } else if (/^disable\s+row\s+level\s+security/i.test(clause)) {
       table.rlsEnabled = false;
       table.rlsSite = site;
+    } else if (/^(no\s+)?force\s+row\s+level\s+security/i.test(clause)) {
+      table.forceRls = !/^no\s/i.test(clause);
     } else if (/^add\s+(?:column\s+)?(?:if\s+not\s+exists\s+)?/i.test(clause) && !/^add\s+constraint/i.test(clause)) {
       const def = clause.replace(/^add\s+(?:column\s+)?(?:if\s+not\s+exists\s+)?/i, '');
       if (!table.fields.some((f) => f.name === columnName(def))) readTableEntry(def, table);

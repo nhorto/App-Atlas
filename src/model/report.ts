@@ -37,6 +37,7 @@ import type {
   AtlasNode,
   CodeSite,
   DoorAccess,
+  DoorEffect,
   EndpointMeta,
   SecretFinding,
   ServiceMeta,
@@ -118,6 +119,12 @@ export interface ReportItem {
   intent?: IntentAction;
   /** The atlas node "Show me" opens the map on. */
   nodeId: string | null;
+  /**
+   * For a door: what the analyzer proved it does (writes, reads, calls a paid service, for
+   * a user id the caller picks). `--since` compares it, so a door that was already open
+   * and now also spends money is a new problem, not "nothing changed".
+   */
+  effect?: DoorEffect;
   /** Higher sorts first within "look at this". Problems only. */
   weight: number;
 }
@@ -206,7 +213,11 @@ export function buildReport(atlas: Atlas): Report {
   const paidServices = nodes.some((n) => n.kind === 'service' && PAID.has((n.meta as unknown as ServiceMeta).category));
 
   const items: ReportItem[] = [];
-  for (const { node, meta: door } of doors) items.push(...doorItems(node, door));
+  // Two different doors can read the same aloud (a webhook and a route at one address, two
+  // server actions with one name). Each stays its own item, told apart by its node.
+  const titleCount = new Map<string, number>();
+  for (const { node, meta: door } of doors) titleCount.set(doorTitle(door, node), (titleCount.get(doorTitle(door, node)) ?? 0) + 1);
+  for (const { node, meta: door } of doors) items.push(...doorItems(node, door, (titleCount.get(doorTitle(door, node)) ?? 0) > 1));
   for (const node of nodes) items.push(...tableItems(node));
   items.push(...secretItems(meta.secretFindings ?? []));
   items.push(...dataGoesItems(nodes));
@@ -365,9 +376,11 @@ export function doorTitle(meta: EndpointMeta, node: AtlasNode): string {
  *
  * The main question is the most specific harm: a webhook is question 5, a paid service is
  * the bill (4), a user id the caller picks is another user's data (2), anything else is
- * question 1. An open door is also always a place a stranger gets in, so a red door filed
- * under 2, 4 or 5 is listed under 1 as well — question 1 must never answer "no" while a
- * stranger can use a door.
+ * question 1. Every door that is open *or* couldn't-tell is also a door a stranger might
+ * get in by, so one filed under 2, 4 or 5 is listed under 1 as well — question 1 must
+ * never answer "every door is checked" while a door is open or unknown. A webhook that
+ * spends money (its proven effect is a paid service) is listed under the bill too. An
+ * open door with a user id the caller picks is also question 2.
  */
 export function doorQuestions(meta: EndpointMeta, access: DoorAccess): { question: QuestionId; also: QuestionId[] } {
   const effect = access.effect ?? (meta.supabaseFunction?.effects[0] ? { kind: meta.supabaseFunction.effects[0].kind, target: '' } : undefined);
@@ -377,18 +390,26 @@ export function doorQuestions(meta: EndpointMeta, access: DoorAccess): { questio
         : effect?.anyUserId ? 'other-users'
           : 'strangers';
   const also: QuestionId[] = [];
-  if (access.verdict === 'open') {
-    if (question !== 'other-users' && effect?.anyUserId) also.push('other-users');
+  if (access.verdict === 'open' || access.verdict === 'unknown') {
+    if (question !== 'bill' && effect?.kind === 'paid') also.push('bill');
+    if (access.verdict === 'open' && question !== 'other-users' && effect?.anyUserId) also.push('other-users');
     if (question !== 'strangers') also.push('strangers');
   }
   return { question, also };
 }
 
-function doorItems(node: AtlasNode, meta: EndpointMeta): ReportItem[] {
+/**
+ * The report's lines for one door: a problem for an open door, a couldn't-tell for an
+ * unknown one, nothing otherwise. `collides` says another door reads the same aloud, so
+ * this one's id carries its node too and the two are never merged into one line.
+ */
+function doorItems(node: AtlasNode, meta: EndpointMeta, collides = false): ReportItem[] {
   const access = meta.access!;
   if (access.verdict !== 'open' && access.verdict !== 'unknown') return [];
   const { question, also } = doorQuestions(meta, access);
   const title = doorTitle(meta, node);
+  const id = collides ? `${question}:${title} [${node.id}]` : `${question}:${title}`;
+  const effect = access.effect ? { effect: { ...access.effect } } : {};
   const receipt = receiptOf(access.receipt);
   const sentence = sentenceOf(access.reason);
   const pattern = doorPattern(meta);
@@ -397,7 +418,7 @@ function doorItems(node: AtlasNode, meta: EndpointMeta): ReportItem[] {
     const changes = access.effect?.kind === 'write';
     return [
       {
-        id: `${question}:${title}`,
+        id,
         question,
         ...(also.length ? { also } : {}),
         kind: 'problem',
@@ -407,6 +428,7 @@ function doorItems(node: AtlasNode, meta: EndpointMeta): ReportItem[] {
         fixPrompt: doorFixPrompt(title, sentence, receipt, question, pattern),
         ...(intended ? { intent: intended } : {}),
         nodeId: node.id,
+        ...effect,
         weight: QUESTION_WEIGHT[question] + (changes ? 5 : 0) + (access.effect?.anyUserId ? 3 : 0),
       },
     ];
@@ -416,8 +438,9 @@ function doorItems(node: AtlasNode, meta: EndpointMeta): ReportItem[] {
   const guard = access.unreadCheck;
   return [
     {
-      id: `${question}:${title}`,
+      id,
       question,
+      ...(also.length ? { also } : {}),
       kind: 'couldnt-tell',
       title,
       sentence,
@@ -425,6 +448,7 @@ function doorItems(node: AtlasNode, meta: EndpointMeta): ReportItem[] {
       fixPrompt: gapPrompt(title, sentence, receipt, guard, pattern),
       ...(guard ? { intent: { key: 'guards' as const, value: guard.split('.').pop()! } } : intended ? { intent: intended } : {}),
       nodeId: node.id,
+      ...effect,
       weight: 0,
     },
   ];
@@ -439,8 +463,35 @@ export function tableName(name: string): string {
   return name.slice(name.lastIndexOf('.') + 1);
 }
 
-/** Table names that hold payment records: a purchase, a payment, a subscription, an invoice. */
-const PAYMENT_RECORDS = /purchase|payment|subscription|invoice|billing|checkout|entitlement/i;
+/**
+ * Words that name payment records — a purchase, a payment, a subscription, an invoice — as
+ * whole words of a table's name (`ticket_purchases`, `Payments`), never as part of another
+ * word.
+ */
+const PAYMENT_NOUN = /^(?:purchases?|payments?|subscriptions?|invoices?|billing|checkouts?|entitlements?)$/i;
+
+/**
+ * Columns that hold a payment fact: an amount or price, a provider's id (`stripe_*`,
+ * `payment_intent`), whether or when it was paid, a payment status.
+ */
+const PAYMENT_COLUMN = /^(?:amount\w*|\w+_amount|price(?:_\w+)?|\w+_price|total|currency|stripe_\w+|\w+_stripe_\w+|paddle_\w+|paypal_\w+|payment_\w+|paid|is_paid|paid_at|paid_until|charge_id|transaction_id|receipt_url|invoice_id)$/i;
+
+/** The words of a table name: `ticket_purchases` → ticket, purchases; `TicketPurchases` → Ticket, Purchases. */
+function nameWords(name: string): string[] {
+  return name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z0-9]+/).filter(Boolean);
+}
+
+/**
+ * Whether a table records payments, so that "anyone can add rows" means "anyone can record
+ * a payment that never happened". Takes two kinds of evidence together: the name is a
+ * payment noun on its own (word by word — `newsletter_subscriptions` is a subscription
+ * *word*, so the columns decide), and at least one column holds a payment fact (an
+ * amount, a price, a Stripe id, a paid flag). A name alone is not proof: a newsletter
+ * sign-up table is not a till.
+ */
+export function recordsPayments(table: string, columns: string[]): boolean {
+  return nameWords(table).some((word) => PAYMENT_NOUN.test(word)) && columns.some((column) => PAYMENT_COLUMN.test(column));
+}
 
 /** Who a broad rule lets in, in words. The public key ships in every copy of the app. */
 const AUDIENCE: Partial<Record<TableRuleKind, string>> = {
@@ -485,7 +536,12 @@ function tableSentence(table: string, rules: TableRules, kinds: TableRuleKind[])
  * question 2 when signing in is. A broad read is couldn't tell (a product list is meant to
  * be read; a read alone is not red, as with doors). A column a user can change that the
  * database trusts for access is question 2. A table the owner says is shared on purpose
- * (`atlas.json` "tables") raises nothing.
+ * (`atlas.json` "tables") no longer raises that everyone can read it — that is what the
+ * owner approved — but a broad write on it, row security turned off with writes still
+ * allowed, a view over it, or a column users can change is still raised: an approval to
+ * read never hides a way to change. A view the migrations make that App Atlas couldn't
+ * read confidently is a couldn't-tell, never a problem. With row security off, what the
+ * table's privileges leave each browser role decides it (`noRlsItem`).
  */
 function tableItems(node: AtlasNode): ReportItem[] {
   if (node.kind !== 'type') return [];
@@ -495,7 +551,7 @@ function tableItems(node: AtlasNode): ReportItem[] {
     writableEntitlements?: WritableEntitlement[];
     sharedOnPurpose?: { reason: string; file: string };
     fields?: { name: string }[];
-    exposedByViews?: { view: string; audience: 'anon' | 'authenticated'; receipt: CodeSite[] }[];
+    exposedByViews?: { view: string; audience: 'anon' | 'authenticated'; receipt: CodeSite[]; unsure?: string }[];
   };
   if (meta.typeKind !== 'table') return [];
   // What the table holds, so a reader can judge "meant to be shared?" without opening it.
@@ -508,7 +564,10 @@ function tableItems(node: AtlasNode): ReportItem[] {
   const short = tableName(node.name);
   const title = `${short} table`;
   const intent: IntentAction = { key: 'tables', value: short, reason: 'shared on purpose: <say why>' };
-  if (rules && !meta.sharedOnPurpose) {
+  // "Shared on purpose" in atlas.json answers one question: may everyone *read* these rows?
+  // It never approves writing to them — a broad insert, change or delete stays a problem.
+  const shared = Boolean(meta.sharedOnPurpose);
+  if (rules) {
     const writes = TABLE_OPERATIONS.filter((op) => op !== 'select' && (rules[op].kind === 'public-write' || rules[op].kind === 'signed-in-all-rows'));
     const noRls = rules.select.kind === 'no-rls';
     if (writes.length) {
@@ -518,8 +577,9 @@ function tableItems(node: AtlasNode): ReportItem[] {
       // The read rule rides along when it is as broad: it makes the write worse, not different.
       const shown = [...writes, ...(['public-read', 'public-write', 'signed-in-all-rows'].includes(rules.select.kind) ? ['select' as const] : [])];
       // A table of payment records anyone can add to is a payment nobody checked: someone can
-      // record a purchase they never made. That is question 5's worry as much as 1's.
-      const payments = PAYMENT_RECORDS.test(short) && writes.includes('insert');
+      // record a purchase they never made. That is question 5's worry as much as 1's — but
+      // only with evidence the table records payments (`recordsPayments`), not from its name.
+      const payments = writes.includes('insert') && recordsPayments(short, columns);
       const sentence = tableSentence(short, rules, kinds) + (payments ? ' That includes recording a payment that never happened.' : '');
       const receipt = receiptOf(shown.flatMap((op) => rules[op].receipt));
       const also: QuestionId[] = [...(strangers ? ['other-users' as const] : []), ...(payments ? ['webhooks' as const] : [])];
@@ -537,22 +597,9 @@ function tableItems(node: AtlasNode): ReportItem[] {
         weight: QUESTION_WEIGHT[question] + 8,
       });
     } else if (noRls) {
-      const receipt = receiptOf(rules.select.receipt);
-      const sentence = `Row security is off on ${short}, so anyone who opens your app can read and change every row.`;
-      out.push({
-        id: `strangers:table ${node.name}`,
-        question: 'strangers',
-        also: ['other-users'],
-        kind: 'problem',
-        title,
-        sentence,
-        receipt,
-        fixPrompt: tableFixPrompt(short, sentence, receipt),
-        intent,
-        nodeId: node.id,
-        weight: QUESTION_WEIGHT.strangers + 8,
-      });
-    } else if (rules.select.kind === 'public-read' || rules.select.kind === 'signed-in-all-rows') {
+      const item = noRlsItem(node, short, rules, holds, intent, shared);
+      if (item) out.push(item);
+    } else if (!shared && (rules.select.kind === 'public-read' || rules.select.kind === 'signed-in-all-rows')) {
       const question: QuestionId = rules.select.kind === 'public-read' ? 'strangers' : 'other-users';
       const receipt = receiptOf(rules.select.receipt);
       const readLine = tableSentence(short, rules, [rules.select.kind]);
@@ -576,6 +623,33 @@ function tableItems(node: AtlasNode): ReportItem[] {
     const view = tableName(exposure.view);
     const anyone = exposure.audience === 'anon';
     const question: QuestionId = anyone ? 'strangers' : 'other-users';
+    if (exposure.unsure) {
+      // The view names the table, but App Atlas couldn't read the view well enough to say it
+      // hands out the table's rows: an honest gap, never a problem.
+      const receipt = receiptOf(exposure.receipt);
+      const sentence = `The ${view} view reads ${short} and runs as the database owner, so ${short}’s row rules may not apply to it, ` +
+        `but ${exposure.unsure} — couldn't tell whether ${anyone ? 'anyone who opens your app' : 'any signed-in user'} can see ${short}’s rows through it.`;
+      out.push({
+        id: `${question}:view ${exposure.view}`,
+        question,
+        kind: 'couldnt-tell',
+        title: `${view} view`,
+        sentence,
+        receipt,
+        fixPrompt: prompt([
+          `App Atlas couldn’t tell whether the ${view} view shows ${short}’s rows to people who shouldn’t see them: ${sentence}`,
+          `Evidence: ${receiptText(receipt)}`,
+          `Read the view’s definition and tell me what it shows and who can read it. If it shows rows from ${short} that should stay private, ` +
+            'propose a new migration that recreates it `WITH (security_invoker = true)`. ' +
+            `If it is meant to be public, propose \`npx @app-atlas/cli intend --table ${view} --reason "<why>"\`.`,
+          'Don’t change anything until I agree. Then run `npx @app-atlas/cli check` again.',
+        ]),
+        intent: { key: 'tables', value: view, reason: 'shared on purpose: <say why>' },
+        nodeId: node.id,
+        weight: 0,
+      });
+      continue;
+    }
     const sentence =
       `The ${view} view shows rows from ${short} without the row rules on ${short} — a view runs as the database owner unless ` +
       `it is made with security_invoker — so ${anyone ? 'anyone who opens your app' : 'any signed-in user'} can read every row it shows.`;
@@ -625,6 +699,71 @@ function tableItems(node: AtlasNode): ReportItem[] {
     });
   }
   return out;
+}
+
+/**
+ * A table whose row security is off, said from what the table privileges leave each
+ * browser role able to do (Postgres checks privileges first, so with no row rules they are
+ * the whole answer).
+ *
+ * - Some browser role keeps a write: a problem, worded for the broadest audience that keeps
+ *   it — question 1 when anyone who opens the app is enough, 2 when signing in is.
+ * - Only reading is left: couldn't tell, as for any table everyone can read (a menu is
+ *   meant to be read) — or nothing, when the owner said it is shared on purpose.
+ * - Every privilege revoked from both browser roles: nothing to say.
+ * - The privileges can't be established (revoked from PUBLIC only, default privileges
+ *   changed): "row rules are off; couldn't tell who can reach it". Never red without
+ *   evidence that a browser role keeps the privilege.
+ */
+function noRlsItem(node: AtlasNode, short: string, rules: TableRules, holds: string, intent: IntentAction, shared: boolean): ReportItem | null {
+  const title = `${short} table`;
+  const state = (op: TableOperation, role: 'anon' | 'authenticated') => rules[op].privileges?.[role] ?? 'yes';
+  const anyone = TABLE_OPERATIONS.filter((op) => state(op, 'anon') === 'yes');
+  const signedIn = TABLE_OPERATIONS.filter((op) => !anyone.includes(op) && state(op, 'authenticated') === 'yes');
+  const unsure = TABLE_OPERATIONS.some((op) => state(op, 'anon') === 'unknown' || state(op, 'authenticated') === 'unknown');
+  const receipt = receiptOf([...rules.select.receipt, ...TABLE_OPERATIONS.flatMap((op) => rules[op].privilegeReceipt ?? [])]);
+  const reachable = [...anyone, ...signedIn];
+  const writes = reachable.filter((op) => op !== 'select');
+  if (!reachable.length) {
+    if (!unsure) return null;
+    const sentence = `Row rules are off on ${short}, and the migrations change who may use it in a way App Atlas couldn’t follow — couldn’t tell who can reach it.${holds}`;
+    return {
+      id: `strangers:table ${node.name}`, question: 'strangers', kind: 'couldnt-tell', title, sentence, receipt,
+      fixPrompt: tableGapPrompt(short, sentence, receipt), intent, nodeId: node.id, weight: 0,
+    };
+  }
+  if (anyone.length === TABLE_OPERATIONS.length) {
+    const sentence = `Row security is off on ${short}, so anyone who opens your app can read and change every row.`;
+    return {
+      id: `strangers:table ${node.name}`, question: 'strangers', also: ['other-users'], kind: 'problem', title, sentence, receipt,
+      fixPrompt: tableFixPrompt(short, sentence, receipt), intent, nodeId: node.id, weight: QUESTION_WEIGHT.strangers + 8,
+    };
+  }
+  const verbs = (ops: TableOperation[]) => {
+    const everyRow = ops.filter((op) => op !== 'insert').map((op) => VERB[op]);
+    return [everyRow.length ? `${joinAnd(everyRow)} every row in ${short}` : '', ops.includes('insert') ? (everyRow.length ? 'add rows' : `add rows to ${short}`) : '']
+      .filter(Boolean).join(', and ');
+  };
+  const clauses = [
+    anyone.length ? `anyone who opens your app can ${verbs(anyone)}` : '',
+    signedIn.length ? `${anyone.length ? 'any signed-in user can also' : 'any signed-in user can'} ${verbs(signedIn)}` : '',
+  ].filter(Boolean);
+  const line = `Row security is off on ${short}, and the table’s permissions still let people in: ${clauses.join('; ')}.`;
+  if (!writes.length) {
+    if (shared) return null;
+    const question: QuestionId = anyone.length ? 'strangers' : 'other-users';
+    return {
+      id: `${question}:table ${node.name}`, question, kind: 'couldnt-tell', title,
+      sentence: `${line}${holds} Couldn't tell whether that is meant to be shared.`, receipt,
+      fixPrompt: tableGapPrompt(short, line, receipt), intent, nodeId: node.id, weight: 0,
+    };
+  }
+  const strangers = writes.some((op) => anyone.includes(op));
+  const question: QuestionId = strangers ? 'strangers' : 'other-users';
+  return {
+    id: `${question}:table ${node.name}`, question, ...(strangers ? { also: ['other-users' as const] } : {}), kind: 'problem', title,
+    sentence: line, receipt, fixPrompt: tableFixPrompt(short, line, receipt), intent, nodeId: node.id, weight: QUESTION_WEIGHT[question] + 8,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -726,12 +865,18 @@ function info(node: AtlasNode, title: string, sentence: string, sites: CodeSite[
 // Status, answers, headline
 // ---------------------------------------------------------------------------
 
+/**
+ * How a question came out, from its items — and, for question 1, from every door's
+ * verdict as well: it may only come out fine when no door at all is open or couldn't-tell
+ * (each such door is listed under it, through `also`, so this is a second lock on it).
+ */
 function statusFor(id: QuestionId, items: ReportItem[], gate: AccessGate, doors: Door[], paid: boolean): QuestionStatus {
   if (id === 'data-goes') return 'info';
   if (items.some((it) => it.kind === 'problem')) return 'problem';
   const doorQuestion = id === 'strangers' || id === 'other-users' || id === 'bill' || id === 'webhooks';
   if (doorQuestion && !gate.readable) return 'no-verdict';
   if (items.some((it) => it.kind === 'couldnt-tell')) return 'couldnt-tell';
+  if (id === 'strangers' && !everyDoorClosed(doors)) return 'couldnt-tell';
   if (id === 'webhooks' && !doors.some((d) => d.meta.endpointKind === 'webhook')) return 'not-applicable';
   if (id === 'bill' && !paid) return 'not-applicable';
   if (id === 'strangers' && doors.length === 0) return 'not-applicable';
@@ -782,8 +927,13 @@ function answerFor(id: QuestionId, status: QuestionStatus, items: ReportItem[], 
         : '';
       return `${problems.length} ${NOUNS[id][problems.length === 1 ? 0 : 1]}${see}${gapNote}.`;
     }
-    case 'couldnt-tell':
-      return `Nothing proven, but App Atlas couldn’t tell about ${gaps} ${gaps === 1 ? 'thing' : 'things'}.`;
+    case 'couldnt-tell': {
+      if (!gaps) return 'Nothing proven, but App Atlas couldn’t tell about every door.';
+      // A couldn't-tell filed mainly under another question is the same item there.
+      const elsewhere = [...new Set(items.filter((it) => it.kind === 'couldnt-tell' && it.question !== id).map((it) => QUESTIONS.findIndex((x) => x.id === it.question) + 1))].sort();
+      const see = elsewhere.length ? ` (${elsewhere.length === 1 ? 'question' : 'questions'} ${joinAnd(elsewhere.map(String))} ${elsewhere.length === 1 ? 'has' : 'have'} the details)` : '';
+      return `Nothing proven, but App Atlas couldn’t tell about ${gaps} ${gaps === 1 ? 'thing' : 'things'}${see}.`;
+    }
     case 'no-verdict':
       // The reason is said once, under the headline; four copies of it would bury the rest.
       return 'Not answered: App Atlas can’t read how this app takes requests, so it won’t guess.';
@@ -795,12 +945,17 @@ function answerFor(id: QuestionId, status: QuestionStatus, items: ReportItem[], 
       return `${items.length} ${items.length === 1 ? 'place' : 'places'}: ${names.slice(0, 5).join(', ')}${items.length > 5 ? ` and ${items.length - 5} more` : ''}.`;
     }
     default:
-      if (id === 'strangers' && doors.length) {
+      if (id === 'strangers' && doors.length && everyDoorClosed(doors)) {
         const n = doors.length;
         return `No — all ${n} ${n === 1 ? 'door' : 'doors'} App Atlas found ${n === 1 ? 'is' : 'are'} checked or open on purpose.`;
       }
       return FINE[id];
   }
+}
+
+/** Whether every door's verdict is checked or open on purpose — the only time question 1 may say "no". */
+function everyDoorClosed(doors: Door[]): boolean {
+  return doors.every(({ meta }) => meta.access?.verdict === 'checked' || meta.access?.verdict === 'intended-open');
 }
 
 /**
@@ -936,48 +1091,90 @@ export function buildWorkspaceReport(name: string, root: string, apps: Workspace
 // ---------------------------------------------------------------------------
 
 /**
- * What changed between two reports of the same app, by item id — "what did my agent just
- * change". Ids are stable while the thing they are about exists, so a door that is
- * still open is neither new nor fixed, however its sentence was reworded.
+ * What changed between two reports of the same app — "what did my agent just change".
+ *
+ * Compared by what each item is *about*, not by its wording: a door by its node (stable
+ * while the door exists, whatever its sentence or main question says), anything else by
+ * its id. On top of that identity it compares what was proven: the questions a problem
+ * answers and the door's effect. So a door that was already open and now also calls a
+ * paid service is a new problem, and a door that went from open to couldn't-tell is "no
+ * longer proven" — App Atlas lost the evidence; nobody showed it was fixed.
  */
 export interface ReportDiff {
   /** The ref the comparison was made against, as typed (`HEAD~1`, `main`). */
   ref: string;
   /** The commit that ref named, when it could be read. */
   commit: string | null;
-  /** Problems now that were not problems then. */
+  /**
+   * Problems now that were not problems then — including one that was a problem before
+   * and now answers a new question or does something new (an open door that started
+   * spending money), and a couldn't-tell that became a problem.
+   */
   newProblems: ReportItem[];
-  /** Problems then that are gone now (fixed, declared intended, or the door was removed). */
+  /** Problems then that are gone now: fixed, declared intended, or the door was removed. */
   fixed: ReportItem[];
-  /** Couldn't-tells now that were not there then. */
+  /**
+   * Problems then that are couldn't-tells now: App Atlas can no longer prove them, and
+   * can't show they were fixed either. Never counted as fixed. (The items as they are now.)
+   */
+  lostEvidence: ReportItem[];
+  /** Couldn't-tells now about things that were not in the report then. */
   newCouldntTell: ReportItem[];
   /** Couldn't-tells then that are gone now. */
   clearedCouldntTell: ReportItem[];
 }
 
 /**
+ * What an item is about, stable across runs: a door's node, or the item's id without its
+ * question (a table or view that moved question is the same table or view).
+ */
+function itemIdentity(item: ReportItem): string {
+  if (item.nodeId?.startsWith('endpoint:')) return `door|${item.nodeId}`;
+  return `item|${item.id.slice(item.id.indexOf(':') + 1)}`;
+}
+
+/** Whether `now` claims more than `then` did: a question it didn't answer, or a different proven effect. */
+function claimsMore(then: ReportItem, now: ReportItem): boolean {
+  const before = new Set([then.question, ...(then.also ?? [])]);
+  if ([now.question, ...(now.also ?? [])].some((q) => !before.has(q))) return true;
+  if (!now.effect) return false;
+  if (!then.effect) return true;
+  return now.effect.kind !== then.effect.kind || (Boolean(now.effect.anyUserId) && !then.effect.anyUserId);
+}
+
+/**
  * Compares a report from an earlier commit with the current one. Pure; the caller
- * analyzes both. A thing that was a couldn't-tell and is now a problem is new as a
- * problem (it got worse), and the reverse is fixed as a problem (it got better).
+ * analyzes both. See `ReportDiff` for what lands where: a couldn't-tell that became a
+ * problem is a new problem (it got worse), a problem that became a couldn't-tell is lost
+ * evidence (not a fix), and a problem gone entirely is fixed.
  */
 export function diffReports(before: Report | null, after: Report, ref: string, commit: string | null): ReportDiff {
-  const then = new Map((before ? reportItems(before) : []).map((item) => [item.id, item]));
-  const now = new Map(reportItems(after).map((item) => [item.id, item]));
-  // Ids lead with the question, and a door that moved question (it started calling a
-  // paid API) is the same door: compare by what follows the question as well.
-  const key = (item: ReportItem) => `${item.kind}|${item.id.slice(item.id.indexOf(':') + 1)}`;
-  const thenKeys = new Set([...then.values()].map(key));
-  const nowKeys = new Set([...now.values()].map(key));
-  const added = [...now.values()].filter((item) => !thenKeys.has(key(item)));
-  const gone = [...then.values()].filter((item) => !nowKeys.has(key(item)));
-  return {
-    ref,
-    commit,
-    newProblems: added.filter((item) => item.kind === 'problem'),
-    fixed: gone.filter((item) => item.kind === 'problem'),
-    newCouldntTell: added.filter((item) => item.kind === 'couldnt-tell'),
-    clearedCouldntTell: gone.filter((item) => item.kind === 'couldnt-tell'),
+  const index = (report: Report | null) => {
+    const out = new Map<string, ReportItem>();
+    for (const item of report ? reportItems(report) : []) {
+      if (item.kind === 'info') continue;
+      const key = itemIdentity(item);
+      const held = out.get(key);
+      if (!held || (held.kind !== 'problem' && item.kind === 'problem')) out.set(key, item);
+    }
+    return out;
   };
+  const then = index(before);
+  const now = index(after);
+  const diff: ReportDiff = { ref, commit, newProblems: [], fixed: [], lostEvidence: [], newCouldntTell: [], clearedCouldntTell: [] };
+  for (const [key, item] of now) {
+    const old = then.get(key);
+    if (item.kind === 'problem') {
+      if (!old || old.kind !== 'problem' || claimsMore(old, item)) diff.newProblems.push(item);
+    } else if (!old) diff.newCouldntTell.push(item);
+    else if (old.kind === 'problem') diff.lostEvidence.push(item);
+  }
+  for (const [key, item] of then) {
+    if (now.has(key)) continue;
+    if (item.kind === 'problem') diff.fixed.push(item);
+    else diff.clearedCouldntTell.push(item);
+  }
+  return diff;
 }
 
 // ---------------------------------------------------------------------------
@@ -1031,7 +1228,11 @@ function sentenceOf(reason: string): string {
   return /[.!?]$/.test(text) ? text : `${text}.`;
 }
 
-/** Two doors with the same title (a route declared twice) are one line to a reader. */
+/**
+ * Items with the same id are one line to a reader: a view over two protected tables is
+ * one view. (Two different doors never share an id — see `doorItems`.) A problem wins
+ * over a couldn't-tell.
+ */
 function dedupe(items: ReportItem[]): ReportItem[] {
   const byId = new Map<string, ReportItem>();
   for (const item of items) {

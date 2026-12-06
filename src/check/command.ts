@@ -180,7 +180,7 @@ export function tripped(report: Report | WorkspaceReport, failOn: string, sinceO
     ? Object.values(report.since?.apps ?? {})
     : report.since ? [report.since] : [];
   const problems = sinceOnly ? diffs.reduce((n, d) => n + d.newProblems.length, 0) : report.problemCount;
-  const gaps = sinceOnly ? diffs.reduce((n, d) => n + d.newCouldntTell.length, 0) : report.couldntTellCount;
+  const gaps = sinceOnly ? diffs.reduce((n, d) => n + d.newCouldntTell.length + (d.lostEvidence?.length ?? 0), 0) : report.couldntTellCount;
   return problems > 0 || (failOn === 'couldnt-tell' && gaps > 0);
 }
 
@@ -333,7 +333,7 @@ export function describeIntentEffect(
   const lines: string[] = [];
   for (const [then, now] of pairs) {
     const diff = diffReports(then, now, 'before', null);
-    const changed = diff.newProblems.length + diff.fixed.length + diff.newCouldntTell.length + diff.clearedCouldntTell.length;
+    const changed = diff.newProblems.length + diff.fixed.length + diff.lostEvidence.length + diff.newCouldntTell.length + diff.clearedCouldntTell.length;
     if (!changed) continue;
     const ids = new Map(numberedItems(now).map((item, i) => [item.id, i + 1]));
     lines.push(...renderDiff(diff, render, ids).slice(1));

@@ -221,7 +221,13 @@ function tableRule(name: string, rules: TableRules | undefined): { state: MapSta
   const broadest = writes.find((write) => write.public) ?? writes[0];
   if (broadest) return { state: 'problem', text: capitalize(broadest.text), sites: broadest.sites };
   const read = rules.select;
-  if (read.kind === 'no-rls') return { state: 'problem', text: 'Row rules are off. Anyone with the public key can change every row.', sites: read.receipt };
+  if (read.kind === 'no-rls') {
+    // The table privileges decide it then; claim only what a browser role still holds.
+    const reachable = TABLE_OPERATIONS.some((op) => (rules[op].privileges?.anon ?? 'yes') !== 'no' || (rules[op].privileges?.authenticated ?? 'yes') !== 'no');
+    if (!reachable) return { state: 'fine', text: 'Row rules are off, but the app’s public and signed-in access to this table is taken away.', sites: read.receipt };
+    if (TABLE_OPERATIONS.some((op) => rules[op].privileges)) return { state: 'unknown', text: 'Row rules are off; who can reach it depends on the table’s permissions.', sites: read.receipt };
+    return { state: 'problem', text: 'Row rules are off. Anyone with the public key can change every row.', sites: read.receipt };
+  }
   if (read.kind === 'public-read') return { state: 'unknown', text: 'Anyone with the public key can read every row.', sites: read.receipt };
   if (read.kind === 'signed-in-all-rows') return { state: 'unknown', text: 'Any signed-in user can read every row.', sites: read.receipt };
   const unresolved = TABLE_OPERATIONS.find((operation) => rules[operation].kind === 'other');

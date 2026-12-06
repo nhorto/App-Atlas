@@ -54,7 +54,13 @@ import type {
 export interface IntentFile {
   /** Where the file is, relative to the repo, for receipts and warnings. */
   path: string;
-  /** Function names that are checks: a call to one at the top of a handler checks the door. */
+  /**
+   * Function names that are checks: a call to one at the top of a handler checks the door.
+   * The owner vouches for code App Atlas can't read (a package's `requireAuth`), and the
+   * analyzer confirms it is called first. A name that only reads who is signed in
+   * (`getSession`, `getUser`, `auth`…) or a project function App Atlas read and saw let
+   * every caller through is never counted — see `rejectedGuard`.
+   */
   guards: string[];
   /** Route patterns that are open on purpose: `/api/auth/*`, `/api/e/:token`. */
   public: string[];
@@ -62,9 +68,11 @@ export interface IntentFile {
   intended: Record<string, string>;
   /**
    * Tables whose rows are shared on purpose, with the reason: `"menu": "the menu is
-   * public"`. A table's name, with or without its schema (`tasks` or `app.tasks`). Read
-   * by the report, which stops raising that table's broad row rules — the answer to a
-   * couldn't-tell like "anyone can read every row in menu" that only the owner can give.
+   * public"`. A table's name, with or without its schema (`tasks` or `app.tasks`), or a
+   * view's. Read by the report, which stops raising that the table can be *read* by
+   * everyone — the answer to a couldn't-tell like "anyone can read every row in menu"
+   * that only the owner can give. It approves reading only: a broad insert, change or
+   * delete on the same table is still a problem.
    */
   tables: Record<string, string>;
 }
@@ -97,6 +105,26 @@ const PAID_CATEGORIES = new Set(['ai', 'payments', 'email', 'sms']);
 
 /** Calls that only read who is signed in. Never a check on their own. */
 const SESSION_READERS = /(^|\.)(getServerSession|getServerAuthSession|auth|getAuth|getSession|getUser|currentUser|getCurrentUser|validateRequest|ClerkExpressWithAuth|clerkMiddleware)$/;
+
+/**
+ * Why an `atlas.json` guard name is not counted at a door, or null when it is.
+ *
+ * The council's design: the owner vouches for a check App Atlas can't read (a package's
+ * `requireAuth`), and the analyzer confirms it is called first — so a name it cannot read
+ * still counts. What the owner's word never does is turn code App Atlas *can* judge into
+ * a check: a name that only reads who is signed in (`getSession()` hands back a session
+ * or nothing and lets the request carry on), or a function in the project that App
+ * Atlas opened and found no refusal in. Counting either would call a door "checked"
+ * that nothing guards — a false green — so the entry is set aside and said out loud by
+ * `verifyIntent`.
+ *
+ * `meta` is the door; without one only the name is judged (for the warning).
+ */
+export function rejectedGuard(name: string, meta?: EndpointMeta): 'session-read' | 'not-refusing' | null {
+  if (SESSION_READERS.test(name)) return 'session-read';
+  if (meta && (meta.firstCallsNotRefusing ?? []).some((call) => sameName(call, name))) return 'not-refusing';
+  return null;
+}
 
 /** Function names that sound like they decide who may come in. Only ever used to *withhold* red. */
 const CHECK_LIKE = /auth|session|user|guard|protect|verify|require|assert|check|permission|role|admin|token|login|sign|access|owner|member|tenant/i;
@@ -202,6 +230,21 @@ export function computeAccess(
     const meta = node.meta as unknown as EndpointMeta;
     if (!hasAccessQuestion(meta)) continue;
     let access = decide(node, meta, options.intent ?? null, effects, tableRules);
+    // The owner says a function is a check; App Atlas read it and found no refusal. Its
+    // reading has limits (a refusal two calls down), so that disagreement is "couldn't
+    // tell", never red on the strength of App Atlas over-ruling the owner.
+    const disputed = access.verdict === 'open'
+      ? options.intent?.guards.find((name) => (meta.firstCalls ?? []).some((call) => sameName(call, name)) && rejectedGuard(name, meta) === 'not-refusing')
+      : undefined;
+    if (disputed) {
+      access = {
+        verdict: 'unknown',
+        reason: `${options.intent!.path} says ${disputed} is a check, but App Atlas read it and found no place where it turns a caller away — couldn't tell`,
+        receipt: access.receipt,
+        source: 'code',
+        ...(access.effect ? { effect: access.effect } : {}),
+      };
+    }
     // No safety headline means no red either: a door we cannot place in an app we
     // cannot read is not one we can follow to the end.
     if (options.gate && !options.gate.readable && access.verdict === 'open') {
@@ -325,8 +368,9 @@ function decide(
     };
   }
 
-  // atlas.json: a check the project names, called first in this handler.
-  const named = intent?.guards.find((name) => (meta.firstCalls ?? []).some((call) => sameName(call, name)));
+  // atlas.json: a check the project names, called first in this handler — unless it is a
+  // session read or code App Atlas read and saw let callers through (`rejectedGuard`).
+  const named = intent?.guards.find((name) => (meta.firstCalls ?? []).some((call) => sameName(call, name)) && !rejectedGuard(name, meta));
   if (named) {
     return {
       verdict: 'checked',
