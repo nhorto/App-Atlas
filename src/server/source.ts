@@ -46,3 +46,22 @@ export function readSource(root: string, node: AtlasNode, maxLines = MAX_SOURCE_
     return null;
   }
 }
+
+
+/**
+ * Opens the exact line cited by a Report receipt. Checks the real file location so a
+ * link inside the project cannot point outside it, and leaves other lines unopened.
+ */
+export function readReceiptSource(root: string, receiptPath: string, line: number): SourceSlice | null {
+  try {
+    const file = fs.realpathSync(path.resolve(root, receiptPath));
+    const relative = path.relative(fs.realpathSync(root), file);
+    if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return null;
+
+    const code = fs.readFileSync(file, 'utf8').split(/\r?\n/)[line - 1];
+    if (code === undefined) return null;
+    return { path: receiptPath, startLine: line, endLine: line, code: code.slice(0, MAX_SOURCE_CHARS), truncated: code.length > MAX_SOURCE_CHARS };
+  } catch {
+    return null;
+  }
+}
