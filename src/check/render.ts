@@ -188,7 +188,7 @@ function renderQuestionItems(
     if (group.length >= 3) {
       if (grouped.has(item.sentence)) continue;
       grouped.add(item.sentence);
-      out.push(`       ${p.yellow('?')} ${group.length} like this: ${p.dim(item.sentence)}`);
+      out.push(...wrap(`${p.yellow('?')} ${group.length} like this: ${item.sentence}`, width, '           ', '       '));
       for (const member of group) {
         const at = member.receipt[0] ? `  ${p.dim(`${member.receipt[0].path}:${member.receipt[0].line}`)}` : '';
         out.push(`           ${ids.get(member.id) ?? ''}. ${member.title}${at}`);
