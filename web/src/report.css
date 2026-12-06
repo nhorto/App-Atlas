@@ -223,6 +223,20 @@
   background: var(--surface-press);
 }
 
+/* Quiet on purpose: a way to tell us, not a fourth thing to do. */
+.report-actions .report-wrong {
+  align-self: center;
+  margin-left: auto;
+  color: var(--ink-soft);
+  font-size: 0.78rem;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.report-actions .report-wrong:hover {
+  color: var(--ink);
+}
+
 .report-actions .report-primary,
 .report-intent .report-primary {
   color: var(--surface);

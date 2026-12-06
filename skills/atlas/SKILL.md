@@ -12,6 +12,8 @@ description: Run an App Atlas launch check when the user asks to check the app, 
 
 For a “couldn't tell” about a check such as `requireUser`, read the actual helper and its call. If it refuses before the work happens (throws, returns 401 or 403, or redirects to sign-in), propose adding its name with `intend --guard <name>`. If a door appears open on purpose, ask the user whether it is; don't decide it for them. If they say yes, propose `intend "<door>" --reason "<why it needs to be public>"`. Use `intend --public "<pattern>"` only for a group of addresses that should all be public. Recording intent is not a fix: when you report back, say which items were fixed in code and which were marked intended, separately. A door that calls a paid service and is open on purpose still needs a limit the app enforces; say so.
 
+If the user, or your reading of the code, says an answer is wrong (a door reported open that does refuse callers, or one reported checked that doesn't), show the user what `npx @app-atlas/cli check --wrong <n>` drafts and let them decide whether to file it. Never open or submit the issue for them.
+
 Get the user's OK before any write to `atlas.json`. Use `npx @app-atlas/cli intend` with the approved arguments in the affected app. Re-run the check and report how the analyzer classified the entry, including any warning that it matched nothing.
 
 When asked what the last change did, or at the end of a coding task, run `npx @app-atlas/cli check --since <base> --fail-on never` against the Git ref from before the work. Report what was added, what was fixed, and new things App Atlas couldn't tell. Say so if you cannot establish a baseline.

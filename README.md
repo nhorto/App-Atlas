@@ -62,7 +62,9 @@ The six questions
 
 To get the fix prompt for the first item, run
 `npx @app-atlas/cli check --prompt 1`. To see what changed since the commit
-before your work, run `npx @app-atlas/cli check --since <git-ref>`.
+before your work, run `npx @app-atlas/cli check --since <git-ref>`. If an
+answer is wrong, `npx @app-atlas/cli check --wrong <n>` drafts an issue about
+it without any of your code, and shows you the text before anything is sent.
 
 The report always asks the same six questions. As you follow a way into the
 app, look for these answers.
@@ -85,7 +87,8 @@ npx @app-atlas/cli check --open
 ```
 
 - **Report** opens first. See the six answers and use **Copy fix prompt**,
-  **This is intended**, or **Show me** on a finding.
+  **This is intended**, or **Show me** on a finding. **Wrong answer?** opens
+  the same issue draft as `check --wrong`.
 - **Map** groups ways into the app by who can use them. **Show me** takes you
   from a receipt to the code path behind it.
 - **Changes** shows what moved between runs, so you can revisit the parts

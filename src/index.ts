@@ -38,7 +38,9 @@ export type {
   Report, ReportDiff, ReportItem, ReportQuestion, QuestionId, QuestionStatus, ItemKind, IntentAction, ReceiptLine,
   WorkspaceReport, WorkspaceReportApp,
 } from './model/report.js';
-export { renderReport, renderWorkspaceReport, renderDiff, renderPrompt } from './check/render.js';
+export { renderReport, renderWorkspaceReport, renderDiff, renderPrompt, renderWrongAnswer } from './check/render.js';
+export { wrongAnswerIssue, ISSUES_URL } from './model/wrong-answer.js';
+export type { WrongAnswerContext, WrongAnswerIssue } from './model/wrong-answer.js';
 export { writeIntent, loadIntent, parseIntent, verifyIntent } from './analyze/intent.js';
 export type { BoundaryCard, BoundaryFlow, BoundaryView, BoundaryZone } from './model/boundary.js';
 export { classifyArchetype } from './analyze/archetype.js';

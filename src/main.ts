@@ -104,6 +104,7 @@ program
   .argument('[dir]', 'project directory', '.')
   .option('--json', 'print the report as JSON')
   .option('--prompt <n|id>', "print one item's fix prompt, ready to paste into your agent")
+  .option('--wrong <n|id>', 'think an answer is wrong? Drafts a GitHub issue about it, without your code')
   .option('--fail-on <what>', 'exit 1 on: problem, couldnt-tell or never', 'problem')
   .option('--since <git-ref>', 'also analyze that commit and say what is new, what is fixed and what it can no longer tell')
   .option('--all', "list every problem and every couldn't-tell, not just the ones to look at first")

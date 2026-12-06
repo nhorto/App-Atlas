@@ -15,6 +15,7 @@
  */
 import { skippedLanguagesNote } from '../model/coverage.js';
 import pc from 'picocolors';
+import type { WrongAnswerIssue } from '../model/wrong-answer.js';
 import {
   QUESTIONS,
   numberedItems,
@@ -295,6 +296,25 @@ export function renderWorkspaceReport(workspace: WorkspaceReport, options: Rende
     out.push(text);
   }
   return out.join('\n') + '\n';
+}
+
+/**
+ * The "this answer is wrong" draft for `check --wrong`: the text first, so the owner sees
+ * exactly what would be shared, then the link that opens it as a GitHub issue they
+ * submit themselves. Nothing is sent from here.
+ */
+export function renderWrongAnswer(issue: WrongAnswerIssue): string {
+  return [
+    'This is what the issue would say. Nothing has been sent.',
+    '',
+    issue.title,
+    '',
+    issue.body,
+    '',
+    'To file it, open this link. GitHub shows it as a draft first, and you can edit it before you submit:',
+    issue.url,
+    '',
+  ].join('\n');
 }
 
 /** One item's fix prompt, ready to paste, for `check --prompt`. */

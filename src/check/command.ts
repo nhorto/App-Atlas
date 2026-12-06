@@ -24,6 +24,7 @@ import {
   diffReports,
   findItem,
   numberedItems,
+  QUESTIONS,
   tableName,
   type IntentAction,
   type Report,
@@ -34,7 +35,8 @@ import {
 import type { Atlas } from '../model/types.js';
 import { protectAtlasSource } from '../model/source-disclosure.js';
 import { skippedLanguagesNote } from '../model/coverage.js';
-import { renderDiff, renderPrompt, renderReport, renderWorkspaceReport, workspaceNumbered } from './render.js';
+import { wrongAnswerIssue } from '../model/wrong-answer.js';
+import { renderDiff, renderPrompt, renderReport, renderWorkspaceReport, renderWrongAnswer, workspaceNumbered } from './render.js';
 import { checkoutSnapshot, fillReceiptCode } from './source.js';
 
 /** One analysis, as `main.ts` hands it over: an app, or every app of a monorepo. */
@@ -67,6 +69,7 @@ export interface CheckDeps {
 export interface CheckOptions {
   json?: boolean;
   prompt?: string;
+  wrong?: string;
   failOn?: string;
   since?: string;
   open?: boolean;
@@ -154,6 +157,21 @@ async function check(dir: string, options: CheckOptions, deps: CheckDeps): Promi
     return EXIT.ok;
   }
 
+  if (options.wrong !== undefined) {
+    if (incomplete) {
+      deps.err('App Atlas couldn’t finish checking every requested app.');
+      return EXIT.error;
+    }
+    const item = pick(report, options.wrong);
+    if (!item) {
+      deps.err(`No item "${options.wrong}". Run check (with --all) to see the numbers.`);
+      return EXIT.error;
+    }
+    const question = QUESTIONS.find((one) => one.id === item.question)?.question ?? item.question;
+    deps.out(renderWrongAnswer(wrongAnswerIssue(item, { toolVersion: toolVersionOf(report), question })));
+    return EXIT.ok;
+  }
+
   if (options.json) deps.out(JSON.stringify(report, null, 2) + '\n');
   else {
     const render = { color: deps.tty, all: options.all, width: deps.width };
@@ -163,6 +181,12 @@ async function check(dir: string, options: CheckOptions, deps: CheckDeps): Promi
   if (incomplete) return EXIT.error;
   if (options.open && deps.serve) await deps.serve(dir, analyzed, options);
   return tripped(report, failOn, Boolean(options.since)) ? EXIT.failed : EXIT.ok;
+}
+
+/** The version that gave the answer: one report's, or the first app's in a monorepo. */
+function toolVersionOf(report: Report | WorkspaceReport): string {
+  if (!('kind' in report)) return report.toolVersion;
+  return report.apps.find((app) => app.report)?.report?.toolVersion ?? 'unknown';
 }
 
 function failedApps(report: Report | WorkspaceReport): string[] {

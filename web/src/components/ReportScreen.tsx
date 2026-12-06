@@ -3,6 +3,7 @@
  * beside each finding. Records the owner's intent without interrupting their reading.
  */
 import { skippedLanguagesNote } from '../../../src/model/coverage.js';
+import { wrongAnswerIssue } from '../../../src/model/wrong-answer.js';
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { fetchReceiptSource, saveIntent } from '../api';
 import type { QuestionStatus, ReceiptLine, Report, ReportItem, SourceSlice } from '../types';
@@ -93,7 +94,8 @@ export function ReportScreen({ report: liveReport, noDoors, onReport, onShow }: 
     return 'item' in slot ? (
       <RecordedNotice key={slot.item.id} height={slot.heights.get(location)} focus={slot.focusSlot === location} />
     ) : (
-      <ReportCard key={slot.id} item={slot} location={location} label={label} saving={pending !== null}
+      <ReportCard key={slot.id} item={slot} toolVersion={report.toolVersion}
+        question={report.questions.find((one) => one.id === slot.question)?.question ?? ''} location={location} label={label} saving={pending !== null}
         recorded={recorded.some(({ item }) => item.id === slot.id)} onRecord={record} onShow={onShow} />
     );
   }
@@ -190,8 +192,12 @@ function RecordedNotice({ height, focus }: { height: number | undefined; focus: 
   );
 }
 
-function ReportCard({ item, label, location, saving, recorded, onRecord, onShow }: {
+function ReportCard({ item, toolVersion, question, label, location, saving, recorded, onRecord, onShow }: {
   item: ReportItem;
+  /** The version that gave this answer, for the "Wrong answer?" issue. */
+  toolVersion: string;
+  /** The question this item sits under, as the report words it. */
+  question: string;
   label?: string;
   location: string;
   saving: boolean;
@@ -266,6 +272,10 @@ function ReportCard({ item, label, location, saving, recorded, onRecord, onShow 
           </button>
         ) : null}
         {item.nodeId ? <button type="button" onClick={() => void showOnMap()}>Show me</button> : null}
+        <a className="report-wrong" href={wrongAnswerIssue(item, { toolVersion, question }).url} target="_blank" rel="noreferrer"
+          title="Opens a draft GitHub issue with what App Atlas said, and none of your code. You see it before anything is sent.">
+          Wrong answer?
+        </a>
       </div>
       {editing ? (
         <form className="report-intent" onSubmit={(event) => void save(event)}>
