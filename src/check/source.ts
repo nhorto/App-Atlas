@@ -89,8 +89,12 @@ export async function checkoutSnapshot(
   } catch {
     throw new Error(`--since ${ref}: git doesn't know that commit, branch or tag`);
   }
-  const relative = path.relative(fs.realpathSync(top), fs.realpathSync(target));
-  const holder = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'app-atlas-since-'));
+  // Git prints the long form of a path; on Windows the folder we were handed may be the
+  // 8.3 short form (`C:\Users\RUNNER~1\…`, which os.tmpdir() returns on CI). Only the
+  // native realpath expands short names, so both sides are spelled the same before
+  // working out where the app sits inside the repo.
+  const relative = path.relative(fs.realpathSync.native(top), fs.realpathSync.native(target));
+  const holder = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'app-atlas-since-'));
   const tree = path.join(holder, 'tree');
   let removed: boolean | undefined;
   let adding: ChildProcess | undefined;
