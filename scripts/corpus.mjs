@@ -7,12 +7,21 @@
  * Its worth-a-look and identity-only explanations, and auth-relevant doors with
  * no guards or explanation, map to the old "no auth check" warning (open).
  * A current access verdict always takes precedence over this approximation.
+ *
+ * Two measures of "found" for each real problem. **Raw**: the atlas holds the fact (a
+ * red door, a broad table rule, a secret finding). **On the report**: the Report a person
+ * actually reads (`buildReport`) lists it as a problem under the sheet's question, on
+ * the sheet's door or table or with the sheet's line in its receipt. The report is what
+ * the user sees, so it has its own gate too: no report problem may point at a door the
+ * sheet calls checked or public-ok, or at a table whose rules the sheet says are owner-only
+ * or service-only (a false red on the report), and every problem under "look at this"
+ * must have a receipt.
  */
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -189,8 +198,66 @@ function problemEvidence(problem, matches, atlas) {
   return false;
 }
 
-/** Scores one atlas against its sheet, retaining individual disagreements so the totals can be checked. */
-export function scoreAtlas(sheet, atlas) {
+/** The six questions' ids, in the sheets' 1–6 order (see corpus/SCHEMA.md). */
+const QUESTION_IDS = ['strangers', 'other-users', 'secrets', 'bill', 'webhooks', 'data-goes'];
+const tableKey = (name) => String(name ?? '').toLowerCase().split('.').pop();
+
+/**
+ * Whether one real problem is on the report: a `problem` item listed under the sheet's
+ * question (as its main question or one it is also listed under) that is about the
+ * sheet's door, the sheet's table, or has the sheet's line among its receipts.
+ */
+function problemOnReport(problem, matches, atlas, items) {
+  const question = QUESTION_IDS[problem.question - 1];
+  const doorNodes = new Set(matches
+    .filter((match) => match.found && match.label.truth === 'open-problem'
+      && (problem.door ? match.key === doorKey(problem.door) : problem.where && match.label.where === problem.where))
+    .flatMap((match) => match.found.nodes.map(({ id }) => id)));
+  const nodeName = new Map(atlas.nodes.filter((node) => node.id).map((node) => [node.id, node]));
+  return items.some((item) => {
+    if (item.kind !== 'problem' || ![item.question, ...(item.also ?? [])].includes(question)) return false;
+    if (item.nodeId && doorNodes.has(item.nodeId)) return true;
+    const node = item.nodeId ? nodeName.get(item.nodeId) : null;
+    if (problem.table && node?.kind === 'type' && tableKey(node.name) === tableKey(problem.table)) return true;
+    return Boolean(problem.where) && item.receipt.some((r) => `${r.path}:${r.line}` === problem.where);
+  });
+}
+
+/**
+ * Report problems that point at something the sheet says is fine: a door labelled
+ * checked or public-ok, or a table whose rules are owner-only or service-only (or only
+ * public-read, when the report claims more). Each one is a false red on the report.
+ */
+function reportFalseReds(sheet, matches, atlas, items) {
+  const fine = new Map();
+  for (const match of matches) {
+    if (!match.found || !['checked', 'public-ok'].includes(match.label.truth)) continue;
+    for (const node of match.found.nodes) fine.set(node.id, `${match.label.method} ${match.label.route} (${match.label.truth})`);
+  }
+  const nodes = new Map(atlas.nodes.filter((node) => node.id).map((node) => [node.id, node]));
+  const out = [];
+  for (const item of items) {
+    if (item.kind !== 'problem' || !item.nodeId) continue;
+    if (fine.has(item.nodeId)) { out.push({ id: item.id, label: fine.get(item.nodeId) }); continue; }
+    const node = nodes.get(item.nodeId);
+    if (node?.kind !== 'type') continue;
+    const label = (sheet.tables ?? []).find((table) => tableKey(table.name) === tableKey(node.name));
+    if (!label) continue;
+    const named = (sheet.realProblems ?? []).some((problem) => tableKey(problem.table) === tableKey(node.name)
+      || item.receipt.some((r) => `${r.path}:${r.line}` === problem.where));
+    if (['owner-only', 'service-only'].includes(label.truth) || (label.truth === 'public-read' && !named)) {
+      out.push({ id: item.id, label: `table ${label.name} (${label.truth})` });
+    }
+  }
+  return out;
+}
+
+/**
+ * Scores one atlas against its sheet, retaining individual disagreements so the totals can be checked.
+ * With `report` (`{ items, lookAtThis }` — every report item, and the ids under "look at
+ * this"), it also scores what the person reading the report sees.
+ */
+export function scoreAtlas(sheet, atlas, report = null) {
   const keys = sheet.doors.map(doorKey);
   if (new Set(keys).size !== keys.length) throw new Error(`${sheet.id}: duplicate labelled doors`);
   const { matches, remaining } = matchDoors(sheet.doors, observedDoors(atlas.nodes));
@@ -221,12 +288,19 @@ export function scoreAtlas(sheet, atlas) {
   }));
   const problems = (sheet.realProblems ?? []).map((problem) => ({
     ...problem, found: problemEvidence(problem, matches, atlas),
+    ...(report ? { onReport: problemOnReport(problem, matches, atlas, report.items) } : {}),
   }));
+  const onReport = report ? {
+    found: problems.filter(({ onReport: on }) => on).length,
+    falseRed: reportFalseReds(sheet, matches, atlas, report.items),
+    lookWithoutReceipt: report.items.filter((item) => report.lookAtThis.includes(item.id) && !item.receipt.length).map(({ id }) => id),
+  } : null;
   return {
     id: sheet.id, stack: sheet.stack, scope: sheet.scope, toolVersion: atlas.meta?.toolVersion,
     complete: sheet.complete, counts, ...details,
     unknownRate: rate(counts.unknown, counts.labelled - counts.missed),
     problems: { found: problems.filter(({ found }) => found).length, expected: problems.length, details: problems },
+    report: onReport,
     doors: matches.map(({ label, found, verdict, differentPath }) => ({
       ...label, verdict: verdict ?? null, foundRoute: found?.route ?? null, differentPath,
     })),
@@ -242,6 +316,11 @@ function summarize(repos) {
   const totals = {
     counts, unknownRate: rate(counts.unknown, counts.labelled - counts.missed),
     problems: { found: sum((repo) => repo.problems.found), expected: sum((repo) => repo.problems.expected) },
+    report: {
+      found: sum((repo) => repo.report?.found ?? 0),
+      falseRed: sum((repo) => repo.report?.falseRed.length ?? 0),
+      lookWithoutReceipt: sum((repo) => repo.report?.lookWithoutReceipt.length ?? 0),
+    },
   };
   for (const type of inventories) {
     const scored = repos.filter((repo) => repo[type].complete);
@@ -265,13 +344,15 @@ function withRates(result) {
 
 function report({ repos, totals, passed }) {
   const columns = ['Repo', 'Labels', 'Correct', 'False red', 'False green', "Couldn't tell", 'Other',
-    'Missed', 'Different path', 'Extra', 'Stores R/P', 'Services R/P', 'Env R/P', 'Problems'];
+    'Missed', 'Different path', 'Extra', 'Stores R/P', 'Services R/P', 'Env R/P', 'Problems (raw)', 'On the report', 'Report false red'];
   const pct = (value) => value === null ? '—' : `${(100 * value).toFixed(1)}%`;
   const row = (id, score) => [
     id, ...metrics.map((key) => key === 'unknown' ? `${score.counts.unknown} (${pct(score.unknownRate)})`
       : key === 'extra' && score.complete === false ? '—' : score.counts[key]),
     ...inventories.map((type) => `${pct(score[type].recall)} / ${pct(score[type].precision)}`),
     `${score.problems.found}/${score.problems.expected}`,
+    score.report ? `${score.report.found}/${score.problems.expected}` : '—',
+    score.report ? (typeof score.report.falseRed === 'number' ? score.report.falseRed : score.report.falseRed.length) : '—',
   ];
   const rows = [columns, columns.map(() => '---'), ...repos.map((repo) => row(repo.id, repo)), row('**Total**', totals)];
   console.log(rows.map((cells) => `| ${cells.join(' | ')} |`).join('\n'));
@@ -280,7 +361,14 @@ function report({ repos, totals, passed }) {
       console.log(`\n${repo.id} ${door.method} ${door.route} — found under a different path (${door.foundRoute})`);
     }
   }
-  console.log(`\nAccess gates ${passed ? 'pass' : 'fail'} (zero false reds and zero false greens required).`);
+  for (const repo of repos) {
+    for (const problem of repo.problems.details.filter((p) => p.found && p.onReport === false)) {
+      console.log(`\n${repo.id}: question ${problem.question} ${problem.kind} is in the atlas but not on the report${problem.where ? ` (${problem.where})` : ''}`);
+    }
+    for (const red of repo.report?.falseRed ?? []) console.log(`\n${repo.id}: report false red — ${red.id} points at ${red.label}`);
+    for (const id of repo.report?.lookWithoutReceipt ?? []) console.log(`\n${repo.id}: "look at this" item without a receipt — ${id}`);
+  }
+  console.log(`\nAccess gates ${passed ? 'pass' : 'fail'} (zero false reds and zero false greens in the atlas and on the report, and a receipt on every "look at this").`);
 }
 
 function run(command, args, options = {}) {
@@ -333,7 +421,19 @@ function cachedRepo(repo, cache) {
   return folder;
 }
 
-function scoreRepo(repo, sheet, cache, cli) {
+/** The report items a reader would see for one atlas, for `scoreAtlas`. */
+function reportOf(atlas, buildReport, prefix = null) {
+  const report = buildReport(atlas);
+  const seen = new Map();
+  for (const question of report.questions) for (const item of question.items) seen.set(item.id, item);
+  const rebase = (item) => prefix === null ? item : {
+    ...item, id: `${prefix}:${item.id}`, nodeId: item.nodeId ? `${prefix}:${item.nodeId}` : null,
+    receipt: item.receipt.map((r) => ({ ...r, path: path.posix.join(prefix, r.path) })),
+  };
+  return { items: [...seen.values()].map(rebase), lookAtThis: report.lookAtThis.map((id) => prefix === null ? id : `${prefix}:${id}`) };
+}
+
+function scoreRepo(repo, sheet, cache, cli, buildReport) {
   const runDir = mkdtempSync(path.join(cache, 'run-'));
   try {
     const dir = path.join(runDir, 'project');
@@ -354,10 +454,16 @@ function scoreRepo(repo, sheet, cache, cli) {
     const out = path.join(runDir, 'atlas.json');
     const output = run(process.execPath, [cli, 'analyze', dir, '--no-ai', '--json', out, ...(repo.scope ? ['--scope', repo.scope] : [])]);
     const scopeFile = path.join(dir, '.app-atlas', 'scopes.json');
-    if (!existsSync(scopeFile)) return withRates(scoreAtlas(sheet, readJson(out)));
+    if (!existsSync(scopeFile)) {
+      const atlas = readJson(out);
+      return withRates(scoreAtlas(sheet, atlas, reportOf(atlas, buildReport)));
+    }
     if (repo.scope) throw new Error('The scope matches multiple packages. Use a unique scope ID.');
     if (/^\s*! /m.test(output)) throw new Error('App Atlas reported a workspace package analysis failure.');
-    return withRates(scoreAtlas(sheet, readWorkspaceAtlas(dir, readJson(scopeFile).scopes)));
+    const scopes = readJson(scopeFile).scopes;
+    const reports = scopes.map((scope) => reportOf(readJson(path.join(dir, scope.dir, '.app-atlas', 'atlas.json')), buildReport, scope.dir));
+    const report = { items: reports.flatMap((r) => r.items), lookAtThis: reports.flatMap((r) => r.lookAtThis) };
+    return withRates(scoreAtlas(sheet, readWorkspaceAtlas(dir, scopes), report));
   } finally {
     rmSync(runDir, { recursive: true, force: true, maxRetries: 3 });
   }
@@ -403,12 +509,13 @@ function entries(dir, privateCorpus) {
   });
 }
 
-function main() {
+async function main() {
   const { values } = parseArgs({
     options: { json: { type: 'boolean' }, only: { type: 'string' }, gate: { type: 'boolean' } },
   });
   const cli = path.join(root, 'dist', 'node', 'cli.js');
   if (!existsSync(cli)) throw new Error('Run npm run build before running the corpus.');
+  const { buildReport } = await import(pathToFileURL(path.join(root, 'dist', 'node', 'index.js')).href);
   const entriesToRun = entries(path.join(root, 'corpus'), false);
   if (process.env.APP_ATLAS_PRIVATE_CORPUS) {
     entriesToRun.push(...entries(path.resolve(process.env.APP_ATLAS_PRIVATE_CORPUS), true));
@@ -428,7 +535,7 @@ function main() {
       if (sheet.id !== repo.id || sheet.scope !== repo.scope || sheet.stack !== repo.stack || typeof sheet.complete !== 'boolean') {
         throw new Error('The answer sheet must agree with the manifest on id, scope and stack and declare completeness.');
       }
-      repos.push(scoreRepo(repo, sheet, cache, cli));
+      repos.push(scoreRepo(repo, sheet, cache, cli, buildReport));
     } catch (error) {
       const message = repo.privateCorpus ? 'Private corpus analysis failed. Check the sheet, path and scope.' : error.message;
       errors.push({ id: repo.id, message });
@@ -436,7 +543,8 @@ function main() {
     }
   }
   const totals = withRates(summarize(repos));
-  const passed = errors.length === 0 && totals.counts.falseRed === 0 && totals.counts.falseGreen === 0;
+  const passed = errors.length === 0 && totals.counts.falseRed === 0 && totals.counts.falseGreen === 0
+    && totals.report.falseRed === 0 && totals.report.lookWithoutReceipt === 0;
   const result = { repos, totals, passed, errors };
   if (values.json) console.log(JSON.stringify(result, null, 2));
   else report(result);
@@ -444,10 +552,8 @@ function main() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try {
-    main();
-  } catch (error) {
+  main().catch((error) => {
     console.error(error.message);
     process.exitCode = 1;
-  }
+  });
 }
