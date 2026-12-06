@@ -639,3 +639,52 @@ function everyRouteChecked() {
 function escapeForRegex(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
+
+// ---------------------------------------------------------------------------
+// check and intend — the report, for an agent (Week 3)
+// ---------------------------------------------------------------------------
+
+test('check hands an agent the report: compact text and the whole Report as data', () => {
+  const result = call(boundary.dir, 'check');
+  assert.equal(result.isError, undefined);
+  const text = textOf(result);
+  assert.match(text, /^2 problems to look at · 4 things App Atlas couldn’t tell/);
+  assert.match(text, /Look at this:\n1\. /);
+  assert.match(text, /1\. Can strangers get in where they shouldn’t\? \[PROBLEM\]/);
+  assert.match(text, /couldn’t-tells are questions for the owner, not things to fix unasked/);
+  const report = result.structuredContent.report;
+  assert.equal(report.questions.length, 6);
+  assert.deepEqual(report.lookAtThis.length, report.problemCount);
+  // Every problem it hands over has its receipt.
+  for (const id of report.lookAtThis) {
+    assert.ok(report.questions.flatMap((q) => q.items).find((it) => it.id === id).receipt.length > 0);
+  }
+});
+
+test('check with "prompt" returns one fix prompt; an unknown one is an error, not an empty answer', () => {
+  const one = call(boundary.dir, 'check', { prompt: '1' });
+  assert.match(textOf(one), /^App Atlas found a problem/);
+  assert.equal(one.structuredContent.item.id, call(boundary.dir, 'check').structuredContent.report.lookAtThis[0]);
+  assert.equal(call(boundary.dir, 'check', { prompt: '99' }).isError, true);
+});
+
+test('intend writes atlas.json with the same writer as the CLI, and never analyzes', () => {
+  const dir = path.join(workspace, 'intend-copy');
+  fs.cpSync(boundary.dir, dir, { recursive: true });
+  // The provenance test above recorded a guard in the original; start this copy clean.
+  fs.rmSync(path.join(dir, 'atlas.json'), { force: true });
+  const needsReason = call(dir, 'intend', { item: '1' });
+  assert.equal(needsReason.isError, true);
+  assert.match(textOf(needsReason), /reason is required/);
+  const done = call(dir, 'intend', { item: 'GET /api/teams', reason: 'team names are public' });
+  assert.equal(done.isError, undefined, textOf(done));
+  assert.match(textOf(done), /Run `app-atlas check`/);
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'atlas.json'), 'utf8'));
+  assert.deepEqual(saved, { intended: { 'GET /api/teams': 'team names are public' } });
+  // The atlas on disk is untouched: the server read it, and that is all.
+  assert.equal(loadAtlasStamp(dir), loadAtlasStamp(boundary.dir));
+});
+
+function loadAtlasStamp(dir) {
+  return JSON.parse(fs.readFileSync(path.join(dir, '.app-atlas', 'atlas.json'), 'utf8')).meta.generatedAt;
+}

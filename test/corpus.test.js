@@ -120,3 +120,46 @@ test('scores policy, payment, and credential findings only at their recorded loc
   });
   assert.deepEqual(result.problems.details.map((problem) => problem.found), [true, false, true, true, false]);
 });
+
+test('scores what the report shows: under the sheet question, on its door or table, never on a fine one', () => {
+  const where = 'supabase/migrations/01.sql:4';
+  const sheet = {
+    id: 'fixture', complete: true,
+    doors: [door('POST', '/notes', 'open-problem'), door('POST', '/private', 'checked')],
+    tables: [{ name: 'profiles', truth: 'owner-only' }],
+    realProblems: [
+      { question: 1, kind: 'door-access', door: door('POST', '/notes') },
+      { question: 2, kind: 'table-rule', table: 'tasks' },
+      { question: 2, kind: 'table-rule', where },
+    ],
+  };
+  const atlas = {
+    nodes: [
+      endpoint('POST', '/notes', { access: { verdict: 'open' } }),
+      endpoint('POST', '/private', { access: { verdict: 'checked' } }),
+      { id: 'type:tasks', kind: 'type', name: 'app.tasks', meta: { typeKind: 'table', tableRules: {} } },
+      { id: 'type:profiles', kind: 'type', name: 'profiles', meta: { typeKind: 'table' } },
+    ],
+    edges: [],
+  };
+  const item = (id, question, nodeId, receipt = [], also) => ({ id, question, kind: 'problem', nodeId, receipt, ...(also ? { also } : {}) });
+  const report = {
+    items: [
+      // Under question 2 mainly, and also under 1: on the report for a question-1 sheet entry.
+      item('other-users:POST /notes', 'other-users', 'POST /notes', [{ path: 'a.ts', line: 1 }], ['strangers']),
+      item('other-users:table app.tasks', 'other-users', 'type:tasks', [{ path: 'b.sql', line: 2 }]),
+      // A problem pointing at a door the sheet says is checked, and a table it says is owner-only.
+      item('strangers:POST /private', 'strangers', 'POST /private'),
+      item('strangers:table profiles', 'strangers', 'type:profiles', [{ path: 'supabase/migrations/01.sql', line: 4 }]),
+    ],
+    lookAtThis: ['strangers:POST /private'],
+  };
+  const result = scoreAtlas(sheet, atlas, report);
+  assert.deepEqual(result.problems.details.map((p) => p.onReport), [true, true, false]);
+  assert.equal(result.report.found, 2);
+  // The receipt matches the third problem's line, but it is under question 1, not 2: not counted.
+  assert.deepEqual(result.report.falseRed.map((red) => red.id), ['strangers:POST /private', 'strangers:table profiles']);
+  assert.deepEqual(result.report.lookWithoutReceipt, ['strangers:POST /private']);
+  // Without a report, the raw measure is unchanged and nothing report-side is claimed.
+  assert.equal(scoreAtlas(sheet, atlas).report, null);
+});

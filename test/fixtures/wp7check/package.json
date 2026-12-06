@@ -1,0 +1,6 @@
+{
+  "name": "wp7check-fixture",
+  "private": true,
+  "version": "0.0.0",
+  "dependencies": { "hono": "^4.6.0", "@prisma/client": "^5.0.0", "better-auth": "^1.0.0" }
+}
