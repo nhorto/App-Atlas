@@ -141,3 +141,62 @@ export function verifyIntent(intent: IntentFile, nodes: AtlasNode[]): string[] {
   }
   return warnings;
 }
+
+/** What `writeIntent` did, for the CLI and the browser to say. */
+export interface IntentWrite {
+  /** The file written, absolute. */
+  file: string;
+  /** False when the entry was already there, so nothing changed on disk. */
+  changed: boolean;
+}
+
+/**
+ * Records one "This is intended" in `atlas.json`: a door with its reason, a guard name,
+ * or a public pattern. Used by `app-atlas intend`, the browser's button and the MCP
+ * tool, so all three write the file the same way.
+ *
+ * It edits the file the analysis would read (the app's folder first, then the repo
+ * root), and creates one in the app's folder when there is none. Keys App Atlas doesn't
+ * own are kept as they were, because the file is the owner's, and an existing reason for
+ * the same door is replaced rather than duplicated. It refuses, with a plain message, a
+ * file that isn't a JSON object rather than overwrite something it doesn't understand.
+ *
+ * Writing the file is the whole job: the next analysis reads it and verifies it against
+ * the code (`verifyIntent`), so an entry never makes a door look checked on its own say-so.
+ */
+export function writeIntent(
+  scopeRoot: string,
+  action: { key: 'intended' | 'guards' | 'public'; value: string; reason?: string },
+  repoRoot?: string | null,
+): IntentWrite {
+  const candidates = [scopeRoot, ...(repoRoot && path.resolve(repoRoot) !== path.resolve(scopeRoot) ? [repoRoot] : [])];
+  const file = candidates.map((dir) => path.join(dir, INTENT_FILE)).find((f) => fs.existsSync(f)) ?? path.join(scopeRoot, INTENT_FILE);
+  let obj: Record<string, unknown> = {};
+  if (fs.existsSync(file)) {
+    const raw: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new Error(`${file} is not a JSON object, so App Atlas won't change it`);
+    }
+    obj = raw as Record<string, unknown>;
+  }
+  const value = action.value.trim();
+  if (!value) throw new Error('Nothing to record: the entry is empty');
+  let changed = false;
+  if (action.key === 'intended') {
+    const reason = (action.reason ?? '').trim();
+    if (!reason) throw new Error(`Say why ${value} is open on purpose; the reason is what a reader sees`);
+    const intended = (obj.intended && typeof obj.intended === 'object' && !Array.isArray(obj.intended) ? obj.intended : {}) as Record<string, string>;
+    if (intended[value] !== reason) {
+      obj.intended = { ...intended, [value]: reason };
+      changed = true;
+    }
+  } else {
+    const list = Array.isArray(obj[action.key]) ? (obj[action.key] as unknown[]).filter((v): v is string => typeof v === 'string') : [];
+    if (!list.includes(value)) {
+      obj[action.key] = [...list, value];
+      changed = true;
+    }
+  }
+  if (changed) fs.writeFileSync(file, JSON.stringify(obj, null, 2) + '\n');
+  return { file, changed };
+}
