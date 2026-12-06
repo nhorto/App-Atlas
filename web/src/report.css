@@ -270,6 +270,38 @@
   font-weight: 650;
 }
 
+.report-draft-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.report-draft-actions button {
+  color: var(--ink);
+  background: var(--surface);
+  padding: 5px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  font: inherit;
+}
+
+.report-question-wrong {
+  padding: 0 0 8px 2.2rem;
+}
+
+.report-question-wrong .report-wrong {
+  color: var(--ink-soft);
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  font-size: 0.75rem;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
 .report-actions .report-primary,
 .report-intent .report-primary {
   color: var(--surface);
@@ -649,4 +681,66 @@ details[open] > summary.report-row {
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
+}
+
+.tables-op {
+  display: none;
+}
+
+/*
+ * On a phone the grid becomes one card per table, its four permissions two by two, and
+ * a cell's evidence opens full width beneath it. As a scrolling table it hid Change and
+ * Delete off-screen and cut the evidence off (Week 4 owner review).
+ */
+@media (max-width: 700px) {
+  .tables-scroll {
+    overflow-x: visible;
+  }
+
+  .tables-grid {
+    min-width: 0;
+  }
+
+  .tables-grid thead {
+    display: none;
+  }
+
+  .tables-grid,
+  .tables-grid tbody,
+  .tables-grid tr,
+  .tables-grid th,
+  .tables-grid td {
+    display: block;
+  }
+
+  .tables-grid tbody tr:not(.tables-detail) {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line-strong);
+  }
+
+  .tables-grid tbody tr:not(.tables-detail) th[scope='row'] {
+    grid-column: 1 / -1;
+    padding: 0 2px;
+    border: 0;
+    font-weight: 650;
+  }
+
+  .tables-grid td {
+    padding: 0;
+    border: 0;
+  }
+
+  .tables-op {
+    display: block;
+    font-style: normal;
+    font-size: 0.72rem;
+    opacity: 0.75;
+  }
+
+  .tables-proof {
+    padding: 8px 4px 16px;
+  }
 }

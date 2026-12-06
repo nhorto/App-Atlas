@@ -14,7 +14,7 @@
  * report; reading files and running git live in the command itself.
  */
 import { skippedLanguagesNote } from '../model/coverage.js';
-import { TABLE_OPERATIONS, TABLE_OPERATION_LABELS } from '../model/tables.js';
+import { TABLE_OPERATIONS, TABLE_OPERATION_LABELS, type TableOperation } from '../model/tables.js';
 import pc from 'picocolors';
 import type { WrongAnswerIssue } from '../model/wrong-answer.js';
 import {
@@ -24,6 +24,7 @@ import {
   type Report,
   type ReportDiff,
   type ReportItem,
+  type ReportTable,
   type WorkspaceReport,
 } from '../model/report.js';
 
@@ -51,7 +52,12 @@ export function renderTables(report: Report | WorkspaceReport, options: RenderOp
     if (!tables.length) out.push('App Atlas found no tables with row rules.');
     else {
       const headings = ['Table', ...TABLE_OPERATIONS.map((op) => TABLE_OPERATION_LABELS[op])];
-      const rows = tables.map((table) => [clean(table.name), ...TABLE_OPERATIONS.map((op) => table.cells[op].label)]);
+      // The status words ride beside the audience, as in the browser: without colour (a
+      // pipe, a CI log) "Signed-in users" alone doesn't say whether it is a problem.
+      const state = (cell: ReportTable['cells'][TableOperation]) => cell.status === 'problem' ? ' · problem'
+        : cell.intended ? ' · intended'
+          : cell.status === 'couldnt-tell' && cell.label !== "Couldn't tell" ? ' · check this' : '';
+      const rows = tables.map((table) => [clean(table.name), ...TABLE_OPERATIONS.map((op) => `${table.cells[op].label}${state(table.cells[op])}`)]);
       const widths = headings.map((heading, col) => rows.reduce((width, row) => Math.max(width, row[col].length), heading.length));
       const line = (row: string[], paint?: Paint[]) => row.map((value, col) =>
         (paint?.[col]?.(value) ?? value) + ' '.repeat(widths[col] - value.length)).join('  ').trimEnd();

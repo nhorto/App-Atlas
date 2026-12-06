@@ -635,9 +635,14 @@ function reportTable(node: AtlasNode, rules: TableRules, findings: ReportItem[],
       : audience ? TABLE_READ_LABEL[audience] : unsure ? "Couldn't tell" : 'Nobody';
     const items = findings.filter((item) => item.tableOperations?.includes(operation));
     const intended = operation === 'select' && tableReadAudience(rule) ? approval : undefined;
+    // A broad read that rides along on a write problem is the write's problem, not its
+    // own: alone it is a "check this" (is it meant to be shared?), so the Read cell says
+    // that rather than turning red beside the write that is.
+    const problem = items.some((item) => item.kind === 'problem'
+      && (operation !== 'select' || !item.tableOperations?.some((op) => op !== 'select')));
     cells[operation] = {
       label,
-      status: label === "Couldn't tell" ? 'couldnt-tell' : items.some((item) => item.kind === 'problem') ? 'problem' : items.length ? 'couldnt-tell' : 'fine',
+      status: label === "Couldn't tell" ? 'couldnt-tell' : problem ? 'problem' : items.length ? 'couldnt-tell' : 'fine',
       rule: rule.kind === 'no-rls'
         ? 'Row rules are off. The table’s permissions decide who can use it.' + (unsure ? ' App Atlas could only confirm some of those permissions.' : '')
         : rule.kind === 'service-only' ? 'No row rule allows people using the app to do this.' : rule.reason,

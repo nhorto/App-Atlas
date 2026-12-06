@@ -39,7 +39,7 @@ export type {
   ReportTable, ReportTableCell, WorkspaceReport, WorkspaceReportApp,
 } from './model/report.js';
 export { renderReport, renderWorkspaceReport, renderTables, renderDiff, renderPrompt, renderWrongAnswer } from './check/render.js';
-export { wrongAnswerIssue, ISSUES_URL } from './model/wrong-answer.js';
+export { wrongAnswerIssue, wrongQuestionIssue, ISSUES_URL } from './model/wrong-answer.js';
 export type { WrongAnswerContext, WrongAnswerIssue } from './model/wrong-answer.js';
 export { writeIntent, loadIntent, parseIntent, verifyIntent } from './analyze/intent.js';
 export type { BoundaryCard, BoundaryFlow, BoundaryView, BoundaryZone } from './model/boundary.js';

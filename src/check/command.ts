@@ -34,7 +34,7 @@ import {
 import type { Atlas } from '../model/types.js';
 import { protectAtlasSource } from '../model/source-disclosure.js';
 import { skippedLanguagesNote } from '../model/coverage.js';
-import { wrongAnswerIssue } from '../model/wrong-answer.js';
+import { wrongAnswerIssue, wrongQuestionIssue } from '../model/wrong-answer.js';
 import { renderDiff, renderPrompt, renderReport, renderTables, renderWorkspaceReport, renderWrongAnswer, workspaceNumbered } from './render.js';
 import { checkoutSnapshot, fillReceiptCode } from './source.js';
 
@@ -163,9 +163,21 @@ async function check(dir: string, options: CheckOptions, deps: CheckDeps): Promi
       deps.err('App Atlas couldn’t finish checking every requested app.');
       return EXIT.error;
     }
+    // `q2` is the whole of question 2: how an owner reports a "No issue found" that
+    // missed something, which has no numbered finding to point at.
+    const asked = /^q([1-6])$/i.exec(options.wrong.trim());
+    if (asked) {
+      if ('kind' in report) {
+        deps.err('In a repo with several apps, add --scope <app> to say which app’s answer is wrong.');
+        return EXIT.error;
+      }
+      const question = report.questions.find((one) => one.number === Number(asked[1]))!;
+      deps.out(renderWrongAnswer(wrongQuestionIssue(question, report.toolVersion)));
+      return EXIT.ok;
+    }
     const item = pick(report, options.wrong);
     if (!item) {
-      deps.err(`No item "${options.wrong}". Run check (with --all) to see the numbers.`);
+      deps.err(`No item "${options.wrong}". Run check (with --all) to see the numbers, or use q1–q6 for a whole question.`);
       return EXIT.error;
     }
     const question = QUESTIONS.find((one) => one.id === item.question)?.question ?? item.question;

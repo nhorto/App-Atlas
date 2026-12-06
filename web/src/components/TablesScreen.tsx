@@ -69,6 +69,7 @@ export function TablesScreen({ report, onReport, onShow }: Props) {
                                 setSelected(operation === op ? null : { table: table.id, operation: op });
                                 setNotice('');
                               }}>
+                              <em className="tables-op" aria-hidden="true">{TABLE_OPERATION_LABELS[op]}</em>
                               {entry.label}
                               {state || entry.intended ? <span>{[state, entry.intended && 'Intended'].filter(Boolean).join(' · ')}</span> : null}
                             </button>

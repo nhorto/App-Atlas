@@ -71,3 +71,11 @@ test('a very long sentence is shortened so the link still opens on GitHub', () =
   assert.ok(issue.url.length <= 6000, `url is ${issue.url.length} characters`);
   assert.match(issue.body, /\(shortened\)/);
 });
+
+test('check --wrong q2 drafts an issue about a whole question, for a missed problem', () => {
+  const demo = path.join(here, '..', 'examples', 'demo-app');
+  const run = spawnSync(process.execPath, [CLI, 'check', demo, '--wrong', 'q2'], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /Wrong answer to question 2 \(App Atlas said: no issue found\)/);
+  assert.match(run.stdout, /Can one user see or change another user’s data\?/);
+});

@@ -73,7 +73,11 @@ GRANT SELECT ON limited TO authenticated;
     assert.equal(read.status, 'couldnt-tell');
     assert.deepEqual(read.itemIds, []);
   }
-  assert.ok(Object.values(cellsFor(report, 'open_rows')).every(({ label, status }) => label === 'Anyone' && status === 'problem'));
+  const open = cellsFor(report, 'open_rows');
+  assert.ok(Object.values(open).every(({ label }) => label === 'Anyone'));
+  // The read rides along on the write problem: on its own it is "check this", as a
+  // read-only table with row security off is, so only the write cells are red.
+  assert.deepEqual(Object.values(open).map(({ status }) => status), ['couldnt-tell', 'problem', 'problem', 'problem']);
   const limited = cellsFor(report, 'limited');
   assert.equal(limited.select.label, 'Signed-in users');
   assert.equal(limited.select.status, 'couldnt-tell');

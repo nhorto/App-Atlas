@@ -17,7 +17,7 @@
  * browser bundle.
  */
 import { redactCredentialValues } from './credentials.js';
-import type { ItemKind, ReportItem } from './report.js';
+import type { ItemKind, QuestionStatus, ReportItem, ReportQuestion } from './report.js';
 
 /** Where issues are filed. */
 export const ISSUES_URL = 'https://github.com/nhorto/App-Atlas/issues/new';
@@ -64,8 +64,33 @@ export function scrubForIssue(text: string): string {
  */
 export function wrongAnswerIssue(item: Pick<ReportItem, 'kind' | 'title' | 'sentence'>, context: WrongAnswerContext): WrongAnswerIssue {
   const said = KIND_TEXT[item.kind] ?? item.kind;
-  const title = scrubForIssue(`Wrong answer for ${item.title} (App Atlas said: ${said})`);
-  const sentence = scrubForIssue(item.sentence.replace(/\n+/g, ' '));
+  return draftIssue(`Wrong answer for ${item.title} (App Atlas said: ${said})`, item.sentence, said, context);
+}
+
+const STATUS_TEXT: Record<QuestionStatus, string> = {
+  problem: 'a problem',
+  'couldnt-tell': 'couldn’t tell',
+  fine: 'no issue found',
+  'not-applicable': 'doesn’t apply',
+  'no-verdict': 'not answered',
+  info: 'for reference',
+};
+
+/**
+ * Drafts the issue for a whole question, for the answer an owner disagrees with that has
+ * no numbered finding to point at, above all a "No issue found" that missed a real
+ * problem. A missed problem is the worst thing App Atlas can do, and the one owners
+ * are best placed to see.
+ */
+export function wrongQuestionIssue(question: Pick<ReportQuestion, 'number' | 'question' | 'answer' | 'status'>, toolVersion: string): WrongAnswerIssue {
+  const said = STATUS_TEXT[question.status] ?? question.status;
+  return draftIssue(`Wrong answer to question ${question.number} (App Atlas said: ${said})`, question.answer, said,
+    { toolVersion, question: question.question });
+}
+
+function draftIssue(heading: string, text: string, said: string, context: WrongAnswerContext): WrongAnswerIssue {
+  const title = scrubForIssue(heading);
+  const sentence = scrubForIssue(text.replace(/\n+/g, ' '));
   const draft = (quoted: string) => [
     `**What App Atlas said** (question: ${context.question})`,
     '',

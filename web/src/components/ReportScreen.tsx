@@ -4,7 +4,7 @@
  */
 import { skippedLanguagesNote } from '../../../src/model/coverage.js';
 import { TABLE_READ_LABEL } from '../../../src/model/tables.js';
-import { wrongAnswerIssue } from '../../../src/model/wrong-answer.js';
+import { wrongAnswerIssue, wrongQuestionIssue, type WrongAnswerIssue } from '../../../src/model/wrong-answer.js';
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { fetchReceiptSource, saveIntent } from '../api';
 import type { QuestionStatus, ReceiptLine, Report, ReportItem, SourceSlice } from '../types';
@@ -160,7 +160,12 @@ export function ReportScreen({ report: liveReport, noDoors, onReport, onShow }: 
             );
             return (
               <li key={question.id}>
-                {slots.length === 0 ? <div className="report-row">{summary}</div> : (
+                {slots.length === 0 ? (
+                  <>
+                    <div className="report-row">{summary}</div>
+                    <QuestionWrong question={question} toolVersion={report.toolVersion} />
+                  </>
+                ) : (
                   <details>
                     <summary className="report-row">{summary}</summary>
                     {question.id === 'data-goes' ? (
@@ -172,6 +177,7 @@ export function ReportScreen({ report: liveReport, noDoors, onReport, onShow }: 
                     ) : (
                       <div className="report-row-items">{slots.map((slot) => show(slot, question.id))}</div>
                     )}
+                    <QuestionWrong question={question} toolVersion={report.toolVersion} />
                   </details>
                 )}
               </li>
@@ -179,6 +185,51 @@ export function ReportScreen({ report: liveReport, noDoors, onReport, onShow }: 
           })}
         </ol>
       </section>
+    </div>
+  );
+}
+
+/**
+ * The "this answer is wrong" draft, shown on the page before anything leaves the
+ * machine: the exact text, a button to copy it, and the link that opens it as a GitHub
+ * draft the owner can still edit.
+ */
+function IssueDraft({ issue }: { issue: WrongAnswerIssue }) {
+  const [copied, setCopied] = useState(false);
+  const text = `${issue.title}\n\n${issue.body}`;
+  async function copyDraft() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  }
+  return (
+    <div className="report-draft">
+      <p>This is what a GitHub issue about it would say. Nothing has been sent, and none of your code is in it.</p>
+      <pre>{text}</pre>
+      <div className="report-draft-actions">
+        <button type="button" onClick={() => void copyDraft()}>{copied ? 'Copied' : 'Copy draft'}</button>
+        <a className="report-draft-open" href={issue.url} target="_blank" rel="noreferrer">Open this draft on GitHub</a>
+        <span>You can edit it there before you submit.</span>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * "Wrong answer?" for a whole question, so a "No issue found" that missed something
+ * can be reported even though there is no finding to point at.
+ */
+function QuestionWrong({ question, toolVersion }: { question: Report['questions'][number]; toolVersion: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="report-question-wrong">
+      <button type="button" className="report-wrong" aria-expanded={open} onClick={() => setOpen(!open)}>
+        Wrong answer?
+      </button>
+      {open ? <IssueDraft issue={wrongQuestionIssue(question, toolVersion)} /> : null}
     </div>
   );
 }
@@ -278,7 +329,8 @@ export function ReportCard({ item, toolVersion, question, label, location, savin
         ) : null}
         {item.intent && allowIntent ? (
           <button type="button" ref={intentButton} aria-expanded={editing} onClick={() => { setError(''); setEditing(!editing); }}>
-            This is intended
+            {/* A table approval covers reading only; saying so keeps it from sounding like it covers the writes too. */}
+            {item.intent.key === 'tables' ? 'Approve read access' : 'This is intended'}
           </button>
         ) : null}
         {item.nodeId ? <button type="button" onClick={() => void showOnMap()}>Show me</button> : null}
@@ -288,14 +340,7 @@ export function ReportCard({ item, toolVersion, question, label, location, savin
           </button>
         ) : null}
       </div>
-      {issue && drafting ? (
-        <div className="report-draft">
-          <p>This is what a GitHub issue about it would say. Nothing has been sent, and none of your code is in it.</p>
-          <pre>{`${issue.title}\n\n${issue.body}`}</pre>
-          <a className="report-draft-open" href={issue.url} target="_blank" rel="noreferrer">Open this draft on GitHub</a>
-          <span> You can edit it there before you submit.</span>
-        </div>
-      ) : null}
+      {issue && drafting ? <IssueDraft issue={issue} /> : null}
       {editing ? (
         <form className="report-intent" onSubmit={(event) => void save(event)}>
           <label>{item.intent?.read ? `Why should ${TABLE_READ_LABEL[item.intent.read].toLowerCase()} be able to read these rows?` : 'Why is this intended?'}

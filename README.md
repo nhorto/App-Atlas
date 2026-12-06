@@ -89,6 +89,9 @@ npx @app-atlas/cli check --open
 - **Report** opens first. See the six answers and use **Copy fix prompt**,
   **This is intended**, or **Show me** on a finding. **Wrong answer?** shows
   the same issue draft as `check --wrong`, before anything leaves your machine.
+- **Tables** (for apps with Supabase migrations) shows who can read, add,
+  change and delete each table's rows, from the row rules App Atlas found in
+  `supabase/migrations`. `npx @app-atlas/cli check --tables` prints the same grid.
 - **Map** groups ways into the app by who can use them. **Show me** takes you
   from a receipt to the code path behind it.
 - **Changes** shows what moved between runs, so you can revisit the parts
