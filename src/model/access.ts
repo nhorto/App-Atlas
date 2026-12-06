@@ -17,7 +17,10 @@
  *     can send POST /x and it will write to the database. I followed the code from A to
  *     B and nothing stops them." That needs the handler itself (not the file it sits
  *     in), a real effect, nothing on the path it could not read, and a framework whose
- *     routing it reads properly.
+ *     routing it reads properly. A real effect is a write, a call to a paid service, or
+ *     a read pointed at somebody — a user id the caller chose. Reading what may well be
+ *     public (a menu, a help page) is not red on its own: "couldn't tell", with the
+ *     sentence written out.
  *
  * The facts all come from the analyzer (`guards` with their `basis`, `open`,
  * `allowListed`, …); nothing here reads code. Getting a door wrong in the green
@@ -60,6 +63,16 @@ export interface IntentFile {
 
 /** Frameworks whose routing App Atlas reads closely enough to ever call a door open. */
 const OPEN_CAPABLE = new Set(['Express', 'Fastify', 'Hono', 'Koa', 'Next.js', 'Next.js App Router']);
+
+/**
+ * A rate limit this tight in front of a paid service — a few calls per visitor per day — is
+ * a free trial somebody chose on purpose, so the door is "couldn't tell", not red. Above
+ * it, the limit only slows a stranger down (and more than one address gets around it).
+ */
+const TRIAL_CALLS_PER_DAY = 20;
+
+/** Calls that only open a connection to a store, which is not the line that touches the data. */
+const CLIENT_SETUP = /^(drizzle|createClient|new \w+|\w*[cC]lient\(|getDb|connect|neon|postgres|knex|mongoose\.connect)/;
 
 /** Services that cost money or send things in the owner's name when called. */
 const PAID_CATEGORIES = new Set(['ai', 'payments', 'email', 'sms']);
@@ -330,13 +343,27 @@ function decide(
     return { verdict: 'intended-open', reason: open.because ?? 'the code marks it open on purpose', receipt: doorSite ? [doorSite] : [], source: 'code' };
   }
   if (convention) {
-    return { verdict: 'intended-open', reason: convention.reason, receipt: doorSite ? [doorSite] : [], source: 'convention' };
+    const receipt = [...(doorSite ? [doorSite] : []), ...(convention.site ? [convention.site] : [])];
+    return { verdict: 'intended-open', reason: convention.reason, receipt, source: 'convention' };
+  }
+
+  // A door whose whole reply is fixed text carries nothing private, whatever stands in
+  // front of it — so an unclear step in front does not make it a question.
+  if (meta.handlerFacts?.fixedReply && meta.handlerFacts.input === 'none' && isRead(meta)) {
+    return {
+      verdict: 'intended-open',
+      reason: 'answers everyone with the same fixed reply, and reads nothing stored',
+      receipt: doorSite ? [doorSite] : [],
+      source: 'convention',
+    };
   }
 
   if (meta.gateUnclear) {
     return {
       verdict: 'unknown',
-      reason: `an app-wide check (${meta.gateUnclear.check}, ${where(meta.gateUnclear)}) lets some requests through on a condition App Atlas couldn't read`,
+      reason: meta.gateUnclear.unread
+        ? `${meta.gateUnclear.check} runs in front of it (${where(meta.gateUnclear)}) and can answer a request by itself, and App Atlas couldn't read whether it turns strangers away`
+        : `an app-wide check (${meta.gateUnclear.check}, ${where(meta.gateUnclear)}) lets some requests through on a condition App Atlas couldn't read`,
       receipt: [site(meta.gateUnclear.path, meta.gateUnclear.line)],
       source: 'code',
     };
@@ -386,8 +413,24 @@ function decide(
 }
 
 /**
+ * A door that only answers questions. A fixed reply from a `POST` or `DELETE` is more
+ * likely a stub whose real work happens somewhere App Atlas didn't see.
+ */
+function isRead(meta: EndpointMeta): boolean {
+  return meta.method === 'GET' || meta.method === 'HEAD';
+}
+
+/**
  * The last step: nothing on the path refuses a stranger. Red only with the stranger
  * sentence; otherwise "couldn't tell", saying which part of the walk was missing.
+ *
+ * Since Week 2 inline handlers are followed on their own, so this is where most red doors
+ * are decided. On top of the walk it reads what the analyzer learned about the handler:
+ * a user id from the request reaching the database turns "write to the database" into
+ * "write to favorite for any user id they choose"; a read with no such id is couldn't tell
+ * (the data may be public); a rate limiter in front of a paid service is named, and a
+ * free-trial-tight one keeps the door from red; a `GET` whose whole reply is fixed text is
+ * open on purpose.
  */
 function openOrUnknown(
   node: AtlasNode,
@@ -397,7 +440,18 @@ function openOrUnknown(
 ): DoorAccess {
   const doorSite = meta.sites[0];
   const receipt = doorSite ? [doorSite] : [];
-  const unknown = (reason: string): DoorAccess => ({ verdict: 'unknown', reason, receipt, source: 'code' });
+  // A user id from the request that reaches the database is worth saying even when the
+  // rest can't be proven: it is the shape where one user reaches another's records.
+  const owner = meta.handlerFacts?.owner;
+  const ownerNote = owner
+    ? `. It also takes a user id from the request (${owner.name}) and uses it to ${owner.writes ? 'change' : 'read'} ${owner.table ?? 'stored data'} (${where(owner.site)}), and App Atlas couldn't see anything check that id is the caller's own`
+    : '';
+  const unknown = (reason: string): DoorAccess => ({
+    verdict: 'unknown',
+    reason: reason + ownerNote,
+    receipt: owner ? [...receipt, owner.site] : receipt,
+    source: 'code',
+  });
 
   if (meta.identityOnly) {
     return unknown(`${meta.identityOnly} runs in front of it and reads who is calling, but turns nobody away — couldn't tell whether anything further in does`);
@@ -423,10 +477,53 @@ function openOrUnknown(
   }
   const effect = effects(node);
   if (!effect) {
+    // `GET /` answering "Hello" to everyone: nothing in it can differ from one caller to
+    // the next, so there is nothing a stranger could get that anyone else couldn't.
+    if (meta.handlerFacts?.fixedReply && meta.handlerFacts.input === 'none' && isRead(meta)) {
+      return {
+        verdict: 'intended-open',
+        reason: 'answers everyone with the same fixed reply, and reads nothing stored',
+        receipt,
+        source: 'convention',
+      };
+    }
     return unknown("nothing found turns a stranger away, but App Atlas didn't see it change data, read a store or call a paid service");
   }
   const door = doorLabel(meta, node);
-  const action = effect.reads ? `read ${effect.target}` : effect.paid ? `call ${effect.target}` : `write to ${effect.target}`;
+  // A rate limiter in front of a paid service bounds the bill, not who gets in. A tight
+  // one — a handful of calls per visitor per day — is a free trial somebody chose, and
+  // whether it is enough is the owner's call, not something App Atlas can prove.
+  let limitNote = '';
+  if (effect.paid && meta.limits?.length) {
+    const unread = meta.limits.find((l) => l.perDay === null);
+    if (unread) {
+      return unknown(`anyone can make it call ${effect.target}, but a rate limit (${unread.name}, ${where(unread.site)}) stands in front of it and App Atlas couldn't read how tight it is`);
+    }
+    const tightest = [...meta.limits].sort((a, b) => (a.perDay ?? 0) - (b.perDay ?? 0))[0];
+    if ((tightest.perDay ?? 0) <= TRIAL_CALLS_PER_DAY) {
+      return unknown(
+        `anyone can make it call ${effect.target}, but only ${tightest.perDay} ${tightest.perDay === 1 ? 'time' : 'times'} a day per visitor ` +
+          `(${tightest.name}, ${where(tightest.site)}) — that looks like a free trial on purpose; couldn't tell whether the limit is enough`,
+      );
+    }
+    limitNote = `. Only a rate limit stands in the way (${tightest.name}: about ${tightest.perDay} calls a day per visitor, ${where(tightest.site)}), and a caller with more than one address gets around it`;
+  }
+  // Reading is not a problem by itself: a help page, a menu or a product list is meant to be
+  // read by anyone, and "anyone can read the guides" would be a false alarm. Red needs the
+  // read to be pointed at somebody — a user id the caller chose picks whose rows come back.
+  if (effect.reads && !effect.paid && !(owner && !owner.writes)) {
+    return unknown(
+      `anyone can ${meta.method === 'PAGE' ? 'open' : 'send'} ${door} and it will read ${effect.target} (${where(effect.site)}) — couldn't tell whether that data is meant to be public`,
+    );
+  }
+  // The favorites shape: the user id comes from the request, so the stranger picks whose
+  // records are read or changed. Said only when the id reaches the same kind of effect the
+  // walk found (a write for a write, a read for a read).
+  const chosen = owner && !effect.paid && owner.writes === !effect.reads ? owner : null;
+  const action = chosen
+    ? `${chosen.writes ? 'write to' : 'read'} ${chosen.table ?? effect.target} for any user id they choose`
+    : effect.reads ? `read ${effect.target}` : effect.paid ? `call ${effect.target}` : `write to ${effect.target}`;
+  const end = chosen ? chosen.site : effect.site;
   const knock =
     meta.method === 'PAGE'
       ? `open the page ${door}`
@@ -437,8 +534,8 @@ function openOrUnknown(
     verdict: 'open',
     reason:
       `anyone can ${knock} and it will ${action}. ` +
-      `App Atlas followed the code from ${where(doorSite)} to ${where(effect.site)} and nothing stops them`,
-    receipt: doorSite ? [doorSite, effect.site] : [effect.site],
+      `App Atlas followed the code from ${where(doorSite)} to ${where(end)} and nothing stops them${limitNote}`,
+    receipt: doorSite ? [doorSite, end] : [end],
     source: 'code',
   };
 }
@@ -448,8 +545,10 @@ function openOrUnknown(
 // ---------------------------------------------------------------------------
 
 interface Convention {
-  kind: 'sign-in' | 'health' | 'token-link';
+  kind: 'sign-in' | 'health' | 'token-link' | 'whoami';
   reason: string;
+  /** The line that shows it, when there is one beyond the door itself. */
+  site?: CodeSite;
 }
 
 /** Words that mean signing in wherever they appear as the last segment. */
@@ -464,6 +563,8 @@ const AUTH_STEP_LAST = /^(register|refresh|refresh-?token|verify|verify-?email|s
 const AUTH_SEGMENT = /^(auth|oauth|sso)$/i;
 const HEALTH = /^\/(api\/)?(v\d+\/)?(health|healthz|healthcheck|health-check|ping|ready|readyz|livez|live|alive|status|version)$/i;
 const TOKEN_PARAM = /^(token|magic[-_]?token|magic[-_]?link|otp|nonce|invite[-_]?token|login[-_]?token)$/i;
+/** The addresses a signed-in app asks "who am I?" at. */
+const WHOAMI_LAST = /^(me|session|whoami|who-?am-?i|current-?user|current-?session|get-?session)$/i;
 
 function segmentsOf(route: string): string[] {
   return route.split('/').filter(Boolean);
@@ -478,6 +579,12 @@ function paramName(segment: string): string | null {
  * Whether a door is public by its nature, read from its address: signing in, up or out,
  * a health check, or a link that carries its own one-time token. Each comes with the
  * plain reason a reader is shown.
+ *
+ * Two also need the handler to have been read (`handlerFacts`), because the address alone
+ * would excuse too much: `GET /me` (or `/session`, `/whoami`) only when all it answers with
+ * is the caller's own sign-in and it reads nothing from the address, query or body; and a
+ * catch-all under `/auth` only when its whole handler hands the request to the sign-in
+ * library (`auth.handler(c.req.raw)`).
  */
 export function conventionFor(meta: EndpointMeta): Convention | null {
   const route = meta.route;
@@ -494,8 +601,22 @@ export function conventionFor(meta: EndpointMeta): Convention | null {
   if (SIGN_IN_LAST.test(last) || authStep) {
     return { kind: 'sign-in', reason: 'part of signing in — it has to work for someone who is not signed in yet' };
   }
+  // `app.on(['GET', 'POST'], '/api/auth/*', (c) => auth.handler(c.req.raw))`: a catch-all
+  // under an auth segment whose whole handler hands the request to the sign-in library.
+  if (/^\*+$/.test(last) && head.some((s) => AUTH_SEGMENT.test(s)) && meta.handlerFacts?.handsOff) {
+    return {
+      kind: 'sign-in',
+      reason: `the sign-in library's own address (${meta.handlerFacts.handsOff}) — it has to work for someone who is not signed in yet`,
+    };
+  }
   if (read && HEALTH.test(route)) {
     return { kind: 'health', reason: 'a health check — it only says whether the app is up' };
+  }
+  // `GET /me`: reads the caller's own sign-in and hands it back to that caller, or null.
+  // Only when the handler was read and that is *all* it answers with — nothing from the
+  // address, the query or the body, so it can never be pointed at somebody else.
+  if (read && WHOAMI_LAST.test(last) && meta.handlerFacts?.selfOnly && meta.handlerFacts.input === 'none') {
+    return { kind: 'whoami', reason: 'tells a visitor who they are signed in as, and nothing else', site: meta.handlerFacts.selfOnly };
   }
   const param = paramName(last);
   if (read && param && TOKEN_PARAM.test(param)) {
@@ -605,7 +726,9 @@ function effectFinder(nodes: AtlasNode[], edges: AtlasEdge[]): (node: AtlasNode)
       // The line that does it, when the store or service recorded one in this function;
       // the function's own first line otherwise.
       const sites = ((target.meta as { sites?: CodeSite[] }).sites ?? []).filter((s) => s.nodeId === fnId);
-      const at = sites[0] ?? site(fn?.path ?? null, fn?.startLine ?? null);
+      // `drizzle(c.env.DB)` only opens the connection; the line after it is the one that
+      // reads or writes, and it is the line a reader should be sent to.
+      const at = sites.find((s) => !CLIENT_SETUP.test(s.snippet ?? '')) ?? sites[0] ?? site(fn?.path ?? null, fn?.startLine ?? null);
       const name = /^(database|db|the database)$/i.test(target.name) ? 'the database' : target.name;
       if (target.kind === 'store') {
         const effect = { target: name, site: at, reads: edge.kind === 'reads-from', paid: false };

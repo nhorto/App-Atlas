@@ -48,9 +48,12 @@ test('a Hono Worker’s shape: every requireX door is checked, with the throw as
 });
 
 test('/api/me reads the session and turns nobody away: never checked, never red', () => {
+  // Since Week 2 the handler is read on its own: it hands back only what the caller's own
+  // sign-in says, and reads nothing from the address, query or body — open on purpose.
   const me = H.get('GET /api/me');
-  assert.equal(me.verdict, 'unknown', JSON.stringify(me));
-  assert.ok(me.reason.length > 20);
+  assert.equal(me.verdict, 'intended-open', JSON.stringify(me));
+  assert.equal(me.source, 'convention');
+  assert.match(me.reason, /who they are signed in as, and nothing else/);
 });
 
 test('signing in, signing out, a health check and an emailed token link are open on purpose', () => {
@@ -62,7 +65,7 @@ test('signing in, signing out, a health check and an emailed token link are open
   }
 });
 
-test('an app made of inline handlers is never red: the handler was not followed on its own', () => {
+test('an app made of inline handlers whose doors are all checked or open on purpose has no red door', () => {
   assert.equal([...H.values()].filter((a) => a.verdict === 'open').length, 0);
   assert.equal(hono.meta.stats.access.open, 0);
 });
@@ -71,8 +74,8 @@ test('the stats count each verdict once, and the counts add up to the doors', ()
   const { access } = hono.meta.stats;
   assert.equal(access.checked + access.intendedOpen + access.unknown + access.open, H.size);
   assert.equal(access.checked, 4);
-  assert.equal(access.intendedOpen, 5);
-  assert.equal(access.unknown, 1);
+  assert.equal(access.intendedOpen, 6);
+  assert.equal(access.unknown, 0);
 });
 
 test('a Fastify gate’s shape: the onRequest gate checks every door except the ones it lets through by name', () => {

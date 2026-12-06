@@ -271,12 +271,15 @@ test('the doors nothing guards are named, with the file and line to go and look 
   const result = call(exposure.dir, 'unguarded_doors');
   const { unguarded } = result.structuredContent;
 
-  assert.equal(result.structuredContent.unguardedCount, 3);
+  // `/api/export` only reads, and reading is not red unless the caller picks whose rows
+  // come back (Week 2): it is listed as couldn't tell, with the same file and line.
+  assert.equal(result.structuredContent.unguardedCount, 2);
   assert.deepEqual(
     new Set(unguarded.map((door) => door.route)),
-    new Set(['/admin', '/api/report', '/api/export']),
+    new Set(['/admin', '/api/report']),
   );
-  for (const door of unguarded) {
+  assert.ok(result.structuredContent.couldntTell.some((door) => door.route === '/api/export'));
+  for (const door of [...unguarded, ...result.structuredContent.couldntTell]) {
     assert.ok(door.sites[0].path, `${door.route} was reported without a file`);
     assert.ok(door.sites[0].line > 0, `${door.route} was reported without a line`);
   }
@@ -543,7 +546,7 @@ test('a re-analysis while the server is running is picked up by the next call', 
   const source = new AtlasSource(dir);
 
   persistAtlas(dir, exposure.atlas);
-  assert.equal(callMcpTool(source, 'unguarded_doors', {}).structuredContent.unguardedCount, 3);
+  assert.equal(callMcpTool(source, 'unguarded_doors', {}).structuredContent.unguardedCount, 2);
 
   persistAtlas(dir, library.atlas);
   assert.equal(callMcpTool(source, 'unguarded_doors', {}).structuredContent.nothingToGuard, true);
@@ -569,7 +572,7 @@ test('the server speaks the protocol on a real pipe and puts nothing else on std
   assert.deepEqual(messages.map((message) => message.id), [1, 2, 3]);
   for (const message of messages) assert.equal(message.jsonrpc, '2.0');
   assert.equal(messages[1].result.tools.length, MCP_TOOLS.length);
-  assert.match(messages[2].result.content[0].text, /7 doors: 1 checked · 3 open on purpose · 0 couldn't tell · 3 open/);
+  assert.match(messages[2].result.content[0].text, /7 doors: 1 checked · 3 open on purpose · 1 couldn't tell · 2 open/);
 });
 
 test('the command prints nothing of its own — not a banner, not a progress line', async () => {

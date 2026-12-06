@@ -40,6 +40,7 @@ import { makeEdgeId, makeFileId, makeFunctionId, makeTypeId } from '../../model/
 import { hashParts, hashText } from '../../util/hash.js';
 import { extOf, toPosix } from '../../util/paths.js';
 import { detectBoundaries } from '../boundaries/index.js';
+import { inlineRouteHandlers } from '../boundaries/handlers.js';
 import { workerExportObject } from '../wrangler.js';
 import type { BoundaryFinding } from '../boundaries/types.js';
 import type { FileSlice, LanguagePlugin, PluginContext, PluginResult } from '../plugin.js';
@@ -221,6 +222,12 @@ export function analyzeTypeScript(ctx: PluginContext): PluginResult {
               registered,
               fileId,
             ),
+            declaredId: (node) => {
+              const key = normPath(node.getSourceFile().getFilePath());
+              return registered.byPosition.get(`${key}|${node.getStart()}`)
+                ?? (Node.isVariableDeclaration(node.getParent()) ? registered.byPosition.get(`${key}|${node.getParent()!.getStart()}`) : undefined)
+                ?? null;
+            },
           }),
         );
       } catch (err) {
@@ -414,6 +421,35 @@ function extractFile(
     functionCount++;
   }
 
+  // --- functions written inline in a route registration ---
+  // `app.post('/notes', async (c) => { … })` is how most agent-built servers answer a
+  // door, and the function has no name. Giving it a box here, named after the door, is
+  // what lets everything written inside it — the table it writes, the paid service it
+  // calls — be credited to that door rather than to the whole file (see handlers.ts).
+  const inlineHandlers: { node: AtlasNode; fn: Node }[] = [];
+  for (const { fn, name } of inlineRouteHandlers(sf)) {
+    if (declared.positions.some(([pos]) => pos === fn.getStart())) continue;
+    const id = uniqueId(makeFunctionId(ref.relPath, name), usedIds);
+    const node = functionNode({
+      id,
+      name,
+      fileId,
+      ref,
+      decl: fn,
+      params: fn.getParameters(),
+      returnType: fn.getReturnTypeNode()?.getText() ?? 'unknown',
+      isAsync: fn.isAsync(),
+      isExported: false,
+      docText: null,
+    });
+    // The source never named this; every screen that marks generated names can mark it.
+    node.meta.synthesized = 'route-handler';
+    nodes.push(node);
+    inlineHandlers.push({ node, fn });
+    register(id, fn.getStart());
+    functionCount++;
+  }
+
   // --- service objects: an object literal whose properties are functions ---
   // `export const cellarService = { async getCellar() { … } }` is how a great deal
   // of real app code — especially agent-written code — organizes its data layer.
@@ -567,6 +603,16 @@ function extractFile(
     typeCount++;
   }
 
+  // An inline handler written inside a setup function (`registerRoutes(app) { app.get(…,
+  // (req, res) => …) }`) sits inside that function on the map, the way it does in the code.
+  if (inlineHandlers.length > 0) {
+    const byStart = new Map(declared.positions);
+    for (const { node, fn } of inlineHandlers) {
+      const outer = fn.getAncestors().map((a) => byStart.get(a.getStart())).find((id) => id !== undefined && id !== node.id);
+      if (outer && outer.startsWith('func:')) node.parentId = outer;
+    }
+  }
+
   fileNode.meta.exportedNames = exportedNames.sort();
   fileNode.meta.functionCount = functionCount;
   fileNode.meta.typeCount = typeCount;
@@ -578,7 +624,7 @@ interface FunctionNodeInput {
   name: string;
   fileId: string;
   ref: SourceFileRef;
-  decl: FunctionDeclaration | VariableDeclaration | MethodDeclaration | PropertyAssignment;
+  decl: FunctionDeclaration | VariableDeclaration | MethodDeclaration | PropertyAssignment | ArrowFunction | FunctionExpression;
   params: ParameterDeclaration[];
   returnType: string;
   isAsync: boolean;

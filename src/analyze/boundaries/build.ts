@@ -55,6 +55,7 @@ import {
   servicesThroughWrappers,
 } from './reach.js';
 import type { ReachedGuard } from './reach.js';
+import { mergeFacts } from './handlerfacts.js';
 import type {
   ArgPosition,
   AuthAliasFinding,
@@ -550,6 +551,11 @@ function collectEndpoints(input: BuildInput): Map<string, MergedEndpoint> {
       if (finding.firstCalls?.length) {
         existing.meta.firstCalls = [...new Set([...(existing.meta.firstCalls ?? []), ...finding.firstCalls])];
       }
+      // Two registrations of one door: what is known about its handler has to hold for both.
+      const facts = mergeFacts(existing.meta.handlerFacts, finding.handlerFacts);
+      if (facts) existing.meta.handlerFacts = facts;
+      else delete existing.meta.handlerFacts;
+      if (finding.limits?.length) existing.meta.limits = [...(existing.meta.limits ?? []), ...finding.limits];
       return;
     }
     merged.set(id, {
@@ -571,6 +577,8 @@ function collectEndpoints(input: BuildInput): Map<string, MergedEndpoint> {
         ...(declaredInTest(finding) ? { declaredInTest: true } : {}),
         ...(finding.supabaseFunction ? { supabaseFunction: finding.supabaseFunction } : {}),
         ...(finding.firstCalls?.length ? { firstCalls: [...finding.firstCalls] } : {}),
+        ...(finding.handlerFacts ? { handlerFacts: finding.handlerFacts } : {}),
+        ...(finding.limits?.length ? { limits: [...finding.limits] } : {}),
         sites: [finding.site],
       },
       handlerIds: new Set(finding.handlerId ? [finding.handlerId] : []),
@@ -1287,12 +1295,15 @@ function applyGuards(
       // An app-wide check that lets some requests through on a condition App Atlas could
       // not read. Whether this door is one of them is not known, so it is not checked.
       if (guard.exceptUnread || partial) {
+        // An unread step only stands in front of the doors registered after it.
+        if (guard.unreadStep && above(endpoint, guard)) continue;
         if (!endpoint.meta.declaredInTest) {
           endpoint.meta.gateUnclear ??= {
             path: guard.guard.path ?? '',
             line: guard.guard.line ?? 1,
             nodeId: null,
             check: guard.guard.name,
+            ...(guard.unreadStep ? { unread: true } : {}),
           };
         }
         continue;
@@ -1944,6 +1955,17 @@ function guardConfidence(endpoint: MergedEndpoint, guard: GuardFinding): Confide
     if (!endpoint.scopeIds.has(guard.nodeId)) return 'certain';
     return null;
   }
+  // A door whose handler is pinned to a function of its own (an inline handler with its
+  // own box, or a named handler) takes a check only by a route the code shows: written in
+  // that function, handed to the registration, `use`d on its router, or reached through a
+  // call. A check-shaped call somewhere else in the registering file is none of those —
+  // `deny(res)` inside an `app.use` that waves every GET through was lent to the GET doors
+  // below it as a check the moment those doors stopped being "the whole file".
+  // Asked only of the routers whose registrations this pass pins (Next.js and the
+  // decorator frameworks keep the rule they had).
+  const pinned = /^(Express|Fastify|Hono|Koa)$/.test(endpoint.meta.framework) && endpoint.handlerIds.size > 0 &&
+    [...endpoint.handlerIds].every((id) => !endpoint.scopeIds.has(id) && !id.startsWith('file:'));
+  if (pinned && guard.nodeId?.startsWith('file:')) return null;
   // A module-scope check runs for everything the file declares.
   if (guard.nodeId?.startsWith('file:')) return 'likely';
   // We only pinned the handler down as far as its file, so anything in that file may
@@ -2004,6 +2026,16 @@ function pushGuard(endpoint: MergedEndpoint, guard: GuardInfo): void {
       (g.path !== null && g.path === guard.path && g.line !== null && g.line === guard.line),
   );
   if (already) {
+    // The same check, read twice: once as a bare name and once with the line that turns a
+    // stranger away. The reading with the refusal is the one that proves anything, so it
+    // wins whichever arrived first. Order used to decide this by accident — a router's
+    // `router.use('/menu', authenticate(db))` came in as a refusal before the file-wide
+    // name, until inline handlers got boxes of their own and the name arrived first.
+    const proves = (g: GuardInfo) => g.basis === 'refusal' || g.basis === 'library';
+    if (!proves(already) && proves(guard)) {
+      Object.assign(already, guard);
+      return;
+    }
     if (already.confidence === 'likely' && guard.confidence === 'certain') already.confidence = 'certain';
     // Keep the one that shows its working, evidence link and all. A name with a chain on
     // it was found where the refusal lives and says how the route reaches it; a bare one

@@ -22,12 +22,11 @@ import type {
   SourceFile,
   VariableDeclaration,
 } from 'ts-morph';
-import type { GuardInfo } from '../../model/types.js';
+import type { GuardInfo, HandlerFacts } from '../../model/types.js';
 import {
   argAt,
   dottedName,
   exactConstantString,
-  functionArg,
   hasDirective,
   isRouterCallee,
   literalString,
@@ -40,6 +39,8 @@ import { unreadHead } from './address.js';
 import { guardAt, guardFromName } from './auth.js';
 import { nextIdentityRefusal } from './next-auth.js';
 import { nextMetadataAddress, nextMetadataDoor } from './next-metadata.js';
+import { inlineFunction, pinnedHandler } from './handlers.js';
+import { readHandler, routeLimits } from './handlerfacts.js';
 import { declarationStops, handlerFunction, middlewareStop, routeStops, stopAtTop, stopGuard } from './stops.js';
 import type {
   ArgPosition,
@@ -347,6 +348,7 @@ export const nodeRoutesDetector: BoundaryDetector = {
   visit(node, ctx) {
     if (Node.isCallExpression(node)) {
       routeCall(node, ctx);
+      honoOnCall(node, ctx);
       fastifyRouteObject(node, ctx);
       restivusRoute(node, ctx);
       routerMount(node, ctx);
@@ -1280,6 +1282,10 @@ function routeCall(call: CallExpression, ctx: DetectorContext): void {
   // The stop-the-caller rule: middleware that refuses, or a call at the top of the
   // handler whose function refuses (`requirePerson(c)` → `throw new HttpError(401)`).
   const stops = routeStops(call, named ? 1 : 0, ctx);
+  const args = call.getArguments();
+  const pin = pinnedHandler(args[args.length - 1], call, ctx);
+  const facts = pin.handlerIsScope ? null : factsFor(args[args.length - 1], ctx);
+  const limits = routeLimits(args.slice((named ? 1 : 0) + 1, -1), ctx);
   const finding: EndpointFinding = {
     type: 'endpoint',
     endpointKind: 'http-route',
@@ -1292,9 +1298,12 @@ function routeCall(call: CallExpression, ctx: DetectorContext): void {
     guards: mergeStops(middlewareGuards(call, ctx), stops.guards),
     firstCalls: stops.firstCalls,
     site: ctx.site(call, `${dotted}('${route}', …)`),
-    handlerId: guessHandlerId(call, ctx),
-    // `guessHandlerId` can only ever answer with the enclosing scope here — see #255.
-    handlerIsScope: true,
+    // The function that answers this door: an inline handler's own box, or a named
+    // handler wherever it is declared. Only when neither can be found does the door fall
+    // back to the scope it was registered in, marked as only that (#255).
+    ...pin,
+    ...(facts ? { handlerFacts: facts } : {}),
+    ...(limits.length > 0 ? { limits } : {}),
     // Which router this hangs off, so whatever prefix that router was mounted under
     // becomes part of the address before anything is merged.
     routerVar: holder,
@@ -1312,6 +1321,48 @@ function routeCall(call: CallExpression, ctx: DetectorContext): void {
   // while `new Router({prefix: '/api'})` concatenates to `/apidocuments.list` — both
   // measured against koa-router, and a printed `…/` would be picking one.
   ctx.emit(relative ? unreadHead(finding, [ctx.ref.relPath, holder], null) : finding);
+}
+
+/**
+ * Hono's `app.on(['GET', 'POST'], '/api/auth/*', handler)`: several methods (or several
+ * paths) answered by one handler. Better Auth's own setup guide mounts its handler this
+ * way, so without it the door people sign in through was missing from the map.
+ */
+function honoOnCall(call: CallExpression, ctx: DetectorContext): void {
+  const dotted = dottedName(call.getExpression());
+  if (!dotted || !dotted.endsWith('.on')) return;
+  const parts = dotted.split('.');
+  const holder = parts[parts.length - 2];
+  if (!looksLikeRouter(holder, ctx)) return;
+  const bound = frameworkFor(holder, ctx);
+  if (bound !== 'Hono' && !(bound === null && serverFrameworks(ctx).includes('Hono'))) return;
+  const methods = stringArray(argAt(call, 0)).map((m) => m.toUpperCase()).filter((m) => HTTP_METHODS.includes(m));
+  const routes = stringArray(argAt(call, 1)).filter((r) => r.startsWith('/'));
+  if (methods.length === 0 || routes.length === 0 || !handsOverAHandler(call, 1)) return;
+  const stops = routeStops(call, 1, ctx);
+  const args = call.getArguments();
+  const pin = pinnedHandler(args[args.length - 1], call, ctx);
+  const facts = pin.handlerIsScope ? null : factsFor(args[args.length - 1], ctx);
+  for (const route of routes) {
+    for (const method of methods) {
+      ctx.emit({
+        type: 'endpoint',
+        endpointKind: 'http-route',
+        key: `${method} ${route}`,
+        name: `${method} ${route}`,
+        method,
+        route,
+        framework: 'Hono',
+        writes: WRITE_METHODS.has(method),
+        guards: mergeStops(middlewareGuards(call, ctx), stops.guards),
+        firstCalls: stops.firstCalls,
+        site: ctx.site(call, `${dotted}(…, '${route}', …)`),
+        ...pin,
+        ...(facts ? { handlerFacts: facts } : {}),
+        routerVar: holder,
+      });
+    }
+  }
 }
 
 /** `fastify.route({ method: 'GET', url: '/users', handler })` */
@@ -1355,10 +1406,22 @@ function fastifyRouteObject(call: CallExpression, ctx: DetectorContext): void {
           : [],
       firstCalls: stops.firstCalls,
       site: ctx.site(call, `route({ method: '${method}', url: '${route}' })`),
-      handlerId: ctx.enclosing(call),
-      handlerIsScope: true,
+      ...fastifyPin(objectProp(config, 'handler'), call, ctx),
     });
   }
+}
+
+/** The handler of a `fastify.route({ … })` object, pinned, with what it does with the request. */
+function fastifyPin(handler: Node | undefined, call: CallExpression, ctx: DetectorContext) {
+  const pin = pinnedHandler(handler, call, ctx);
+  const facts = pin.handlerIsScope ? null : factsFor(handler, ctx);
+  return { ...pin, ...(facts ? { handlerFacts: facts } : {}) };
+}
+
+/** What a pinned handler does with the request — see `handlerfacts.ts`. */
+function factsFor(handler: Node | undefined, ctx: DetectorContext): HandlerFacts | null {
+  const fn = inlineFunction(handler) ?? handlerFunction(handler);
+  return fn ? readHandler(fn, ctx) : null;
 }
 
 /**
@@ -2041,14 +2104,6 @@ function frameworkFor(name: string, ctx: DetectorContext): string | null {
   return null;
 }
 
-/**
- * The handler is usually an inline arrow, which is not a node in the atlas, so we
- * attribute the door to whatever *is*: the function or file the route is declared in.
- */
-function guessHandlerId(call: CallExpression, ctx: DetectorContext): string {
-  const handler = functionArg(call);
-  return ctx.enclosing(handler ?? call);
-}
 
 // ---------------------------------------------------------------------------
 // tRPC — procedures are routes without URLs

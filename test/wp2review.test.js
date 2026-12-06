@@ -52,8 +52,10 @@ test('a gate that refuses everywhere except the paths it names: those paths are 
 });
 
 test('identity the caller types into the request, and a 401 without a return, are not checks', () => {
-  assert.equal(f3.get('POST /api/e'), 'unknown'); // userId from the body
-  assert.equal(f3.get('POST /api/f'), 'unknown'); // res.status(401) and the write still runs
+  // Never checked. Since Week 2 the inline handlers are followed on their own, and both
+  // stranger sentences hold, so both are red rather than couldn't tell.
+  assert.equal(f3.get('POST /api/e'), 'open'); // userId from the body picks whose items are deleted
+  assert.equal(f3.get('POST /api/f'), 'open'); // res.status(401) and the write still runs
   assert.equal(f4.get('DELETE /api/k'), 'open'); // ?userId= from the query string, then a delete
   assert.equal(f7.get('POST /api/notes/del'), 'open'); // owner check against a body-supplied userId
 });

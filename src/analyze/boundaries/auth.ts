@@ -34,6 +34,7 @@ import {
 import type { BoundaryDetector, DetectorContext } from './types.js';
 import { nextMatcherConfig } from './next-middleware.js';
 import { gateStop, middlewareFunction, projectFunction, refusalIn } from './stops.js';
+import { transparentMiddleware } from './handlers.js';
 import type { Stop } from './stops.js';
 
 /** Function names that exist to answer "is this person allowed in?". */
@@ -643,7 +644,35 @@ function routerMiddleware(call: CallExpression, dotted: string, ctx: DetectorCon
       });
       continue;
     }
-    if (!name) continue;
+    // A step the project wrote that could answer a request itself, and that none of the
+    // readers above could classify — see `transparentMiddleware`.
+    const unreadStep = () => {
+      if (!fn || transparentMiddleware(fn)) return;
+      ctx.emit({
+        type: 'guard',
+        guard: {
+          name: name ? name.replace(/^require\./, '') : 'an unnamed step',
+          how: 'middleware',
+          provider: 'custom',
+          path: ctx.ref.relPath,
+          line: call.getStartLineNumber(),
+          confidence: 'possible',
+          basis: 'name',
+        },
+        scope: 'matcher',
+        nodeId: null,
+        matchers,
+        routerVar: hostVar,
+        coversFrom: { path: ctx.ref.relPath, line: call.getStartLineNumber() },
+        exceptUnread: true,
+        unreadStep: true,
+        sourceId: ctx.fileId,
+      });
+    };
+    if (!name) {
+      unreadStep();
+      continue;
+    }
     const guard = guardFromName(name, ctx, target);
     if (!guard) {
       // Named like a check and demonstrably not one. It reached every door this
@@ -669,6 +698,8 @@ function routerMiddleware(call: CallExpression, dotted: string, ctx: DetectorCon
           parsesOnly: true,
           sourceId: ctx.fileId,
         });
+      } else {
+        unreadStep();
       }
       continue;
     }

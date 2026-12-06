@@ -61,7 +61,9 @@ test('a refusal at the end of the function, after a loop that returns on a match
 
 test('a helper that checks ownership reaches the sign-in refusal two hops away', () => {
   const card = hono.named('GET /api/cards/:id');
-  const guard = card.meta.guards.find((g) => g.name === 'ownCard');
+  // Since Week 2 the inline handler is followed on its own, so the check also arrives
+  // through the reference walk and is named with its chain (`ownCard → requirePerson`).
+  const guard = card.meta.guards.find((g) => g.name.split(' → ')[0] === 'ownCard');
   assert.ok(guard, JSON.stringify(card.meta.guards));
   assert.equal(guard.basis, 'refusal');
 });

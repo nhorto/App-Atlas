@@ -11,6 +11,8 @@ import type { SupabaseFunctionEvidence } from '../../model/supabase-functions.js
 import type { Node, SourceFile } from 'ts-morph';
 import type {
   CodeSite,
+  HandlerFacts,
+  RouteLimit,
   EndpointKind,
   GuardInfo,
   ServiceCategory,
@@ -119,6 +121,10 @@ export interface EndpointFinding {
   firstCalls?: string[];
   /** Caller checks and effects proved inside a Supabase handler. */
   supabaseFunction?: SupabaseFunctionEvidence;
+  /** What the handler does with the request, when it was pinned to a function of its own. */
+  handlerFacts?: HandlerFacts;
+  /** Rate limiters handed to the route — see EndpointMeta. */
+  limits?: RouteLimit[];
 }
 
 /** A third party the app talks to. */
@@ -271,6 +277,12 @@ export interface GuardFinding {
    * cannot say which doors it really covers. Those doors become "couldn't tell".
    */
   exceptUnread?: boolean;
+  /**
+   * Not a check App Atlas recognised at all: a `use(…)` step the project wrote that could
+   * answer a request itself (see `transparentMiddleware`). It only reaches doors registered
+   * after it, and those become "couldn't tell" — never checked, never red.
+   */
+  unreadStep?: boolean;
   /** The atlas node that implements the check, for the `protected-by` edge. */
   sourceId: string;
 }
@@ -992,6 +1004,12 @@ export interface DetectorContext {
   locals: Map<string, LocalBinding>;
   /** The atlas node (usually a function) a syntax node sits inside. */
   enclosing(node: Node): string;
+  /**
+   * The atlas node for a declaration anywhere in the project — not only in this file — or
+   * null when it has none. `app.post('/notes', createNote)` needs the box for `createNote`,
+   * which usually lives in a controller file next door. Only the TypeScript reader offers it.
+   */
+  declaredId?(node: Node): string | null;
   site(node: Node, snippet?: string): CodeSite;
   emit(finding: BoundaryFinding): void;
 }
