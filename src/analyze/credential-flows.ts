@@ -10,6 +10,11 @@
  * function — ends the trace, so a key id, a last-four or a "has a key" flag never reads
  * as a credential. When the trace holds but App Atlas can't name the door it leaves by,
  * the finding is a "couldn't tell" rather than a problem.
+ *
+ * Objects are read field by field in the order JavaScript builds them, so a later field
+ * replaces an earlier one (`{ ...row, apiKey: mask(row.apiKey) }` carries no key). Every
+ * credential a value carries is kept: a response holding two keys is two findings, each
+ * with its own approval.
  */
 import path from 'node:path';
 import { ts } from 'ts-morph';
@@ -58,6 +63,35 @@ interface Traced {
   shape: 'value' | 'object' | 'list';
   /** Where the credential was read (the decrypt call, the `.token` read, the env read). */
   sites: ts.Node[];
+  /**
+   * For an object (or a list of objects): the field the credential sits in, when App Atlas
+   * built that object and knows (`{ apiKey: … }`). A later field of the same name replaces
+   * it, so `{ ...row, apiKey: mask(row.apiKey) }` no longer carries the plain key.
+   */
+  field?: string;
+  /** What sits in `field` itself: the key alone, an object holding keys, or a list. */
+  fieldShape?: 'value' | 'object' | 'list';
+}
+
+/** Every credential a value carries, each once. An empty list means App Atlas can't show it carries one. */
+type Hits = Traced[];
+
+/** Drops repeats of the same credential reaching the same place by the same route. */
+function distinct(hits: Hits): Hits {
+  const seen = new Set<string>();
+  return hits.filter((hit) => {
+    const key = `${hit.credential.kind}|${hit.credential.envName ?? ''}|${hit.name}|${hit.shape}|${hit.field ?? ''}|${hit.sites.map((site) => site.pos).join(',')}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/** A property or element name written plainly (`apiKey`, `'api_key'`), or undefined for a computed one. */
+function staticName(name: ts.PropertyName | undefined): string | undefined {
+  if (!name) return undefined;
+  if (ts.isIdentifier(name) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name) || ts.isPrivateIdentifier(name)) return name.text;
+  return undefined;
 }
 
 /** Property names that are about a credential without being one: ids, hashes, masks, flags. */
@@ -254,7 +288,7 @@ class TracerPool {
  * refers back to itself stops the trace rather than looping.
  */
 class Tracer {
-  private cache = new Map<ts.Node, Traced | null>();
+  private cache = new Map<ts.Node, Hits>();
   private open = new Set<ts.Node>();
 
   constructor(
@@ -263,12 +297,15 @@ class Tracer {
     private readonly pool?: TracerPool,
   ) {}
 
-  /** The credential an expression carries, or null when App Atlas can't show it carries one. */
-  trace(node: ts.Expression): Traced | null {
+  /**
+   * Every credential an expression carries, each with how it got there; empty when App
+   * Atlas can't show it carries one. A response holding two keys yields both.
+   */
+  trace(node: ts.Expression): Hits {
     if (this.cache.has(node)) return this.cache.get(node)!;
-    if (this.open.has(node) || this.open.size > 40) return null;
+    if (this.open.has(node) || this.open.size > 40) return [];
     this.open.add(node);
-    const result = this.read(node);
+    const result = distinct(this.read(node));
     this.open.delete(node);
     // Inside a followed call the answer may have been cut short by the hop limit, so
     // only answers reached from the top are remembered.
@@ -276,55 +313,58 @@ class Tracer {
     return result;
   }
 
-  private read(raw: ts.Expression): Traced | null {
+  private read(raw: ts.Expression): Hits {
     const node = stripped(raw);
     if (node !== raw) return this.trace(node);
     if (ts.isIdentifier(node)) return this.identifier(node);
     if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
       const name = propertyName(node);
-      return name === undefined ? null : this.property(node.expression, name, node);
+      return name === undefined ? [] : this.property(node.expression, name, node);
     }
     if (ts.isCallExpression(node)) return this.call(node);
-    if (ts.isObjectLiteralExpression(node)) {
-      for (const property of node.properties) {
-        let hit: Traced | null = null;
-        if (ts.isPropertyAssignment(property)) hit = this.trace(property.initializer);
-        else if (ts.isShorthandPropertyAssignment(property)) hit = this.identifier(property.name);
-        else if (ts.isSpreadAssignment(property)) hit = this.trace(property.expression);
-        if (hit) return { ...hit, shape: hit.shape === 'list' ? 'list' : 'object' };
-      }
-      return null;
-    }
+    if (ts.isObjectLiteralExpression(node)) return this.objectFields(node);
     if (ts.isArrayLiteralExpression(node)) {
-      for (const element of node.elements) {
-        const hit = this.trace(ts.isSpreadElement(element) ? element.expression : element);
-        if (hit) return { ...hit, shape: 'list', credential: { ...hit.credential, many: true } };
-      }
-      return null;
+      return node.elements.flatMap((element) => this.trace(ts.isSpreadElement(element) ? element.expression : element))
+        .map((hit) => ({ ...hit, shape: 'list' as const, credential: { ...hit.credential, many: true } }));
     }
-    if (ts.isConditionalExpression(node)) return this.trace(node.whenTrue) ?? this.trace(node.whenFalse);
+    if (ts.isConditionalExpression(node)) return [...this.trace(node.whenTrue), ...this.trace(node.whenFalse)];
     if (ts.isBinaryExpression(node)) {
       const op = node.operatorToken.kind;
-      if (op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.BarBarToken) return this.trace(node.left) ?? this.trace(node.right);
+      if (op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.BarBarToken) return [...this.trace(node.left), ...this.trace(node.right)];
       if (op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.CommaToken) return this.trace(node.right);
-      if (op === ts.SyntaxKind.PlusToken) {
-        const hit = this.trace(node.left) ?? this.trace(node.right);
-        return hit && hit.shape === 'value' ? hit : null;
-      }
-      return null;
+      if (op === ts.SyntaxKind.PlusToken) return values([...this.trace(node.left), ...this.trace(node.right)]);
+      return [];
     }
-    if (ts.isTemplateExpression(node)) {
-      for (const span of node.templateSpans) {
-        const hit = this.trace(span.expression);
-        if (hit && hit.shape === 'value') return hit;
-      }
-    }
-    return null;
+    if (ts.isTemplateExpression(node)) return values(node.templateSpans.flatMap((span) => this.trace(span.expression)));
+    return [];
   }
 
-  private identifier(id: ts.Identifier): Traced | null {
+  /**
+   * The credentials an object built here carries, read field by field in order, the way
+   * JavaScript builds it: a later field of the same name replaces an earlier one, including
+   * one a spread brought in. So `{ ...row, apiKey: mask(row.apiKey) }` carries no key, and
+   * `{ apiKey: mask(row.apiKey), ...row }` carries the row's plain key. A spread of
+   * something whose fields App Atlas doesn't know is never assumed to replace anything.
+   */
+  private objectFields(node: ts.ObjectLiteralExpression): Hits {
+    let hits: Hits = [];
+    for (const property of node.properties) {
+      if (ts.isSpreadAssignment(property)) {
+        hits.push(...this.trace(property.expression).map((hit) => ({ ...hit, shape: hit.shape === 'list' ? 'list' as const : 'object' as const })));
+        continue;
+      }
+      const key = staticName(property.name);
+      if (key !== undefined) hits = hits.filter((hit) => hit.field !== key);
+      const found = ts.isPropertyAssignment(property) ? this.trace(property.initializer)
+        : ts.isShorthandPropertyAssignment(property) ? this.identifier(property.name) : [];
+      hits.push(...found.map((hit) => ({ ...hit, shape: hit.shape === 'list' ? 'list' as const : 'object' as const, field: key, fieldShape: hit.shape })));
+    }
+    return hits;
+  }
+
+  private identifier(id: ts.Identifier): Hits {
     const bound = declarationOf(id);
-    if (!bound) return null;
+    if (!bound) return [];
     if (ts.isParameter(bound.parent) || (ts.isBindingElement(bound.parent) && this.parameterOf(bound))) {
       return this.element(bound);
     }
@@ -332,17 +372,13 @@ class Tracer {
     if (!from?.declaration.initializer) {
       // `for (const row of rows)`: one element of the list.
       const loop = from?.declaration.parent?.parent;
-      if (loop && ts.isForOfStatement(loop)) {
-        const list = this.trace(loop.expression);
-        return list ? { ...list, shape: 'object' } : null;
-      }
-      return null;
+      if (loop && ts.isForOfStatement(loop)) return elements(this.trace(loop.expression));
+      return [];
     }
     const init = from.declaration.initializer;
     if (from.property !== undefined) return this.property(init, from.property, undefined);
-    const hit = this.trace(init);
-    if (hit && from.element) return { ...hit, shape: 'object' };
-    return hit;
+    const hits = this.trace(init);
+    return from.element ? elements(hits) : hits;
   }
 
   private parameterOf(bound: ts.Node): ts.ParameterDeclaration | undefined {
@@ -354,15 +390,14 @@ class Tracer {
   }
 
   /** A callback's parameter is one element of the list it is called on (`sessions.map((s) => …)`). */
-  private element(bound: ts.Node): Traced | null {
+  private element(bound: ts.Node): Hits {
     const parameter = ts.isParameter(bound.parent) ? bound.parent : this.parameterOf(bound);
     const fn = parameter?.parent;
-    if (!fn || !isFunctionLike(fn) || fn.parameters[0] !== parameter) return null;
+    if (!fn || !isFunctionLike(fn) || fn.parameters[0] !== parameter) return [];
     const call = fn.parent;
-    if (!call || !ts.isCallExpression(call) || !ts.isPropertyAccessExpression(call.expression)) return null;
-    if (!ITERATE.has(call.expression.name.text)) return null;
-    const list = this.trace(call.expression.expression);
-    return list && list.shape === 'list' ? { ...list, shape: 'object' } : null;
+    if (!call || !ts.isCallExpression(call) || !ts.isPropertyAccessExpression(call.expression)) return [];
+    if (!ITERATE.has(call.expression.name.text)) return [];
+    return elements(this.trace(call.expression.expression).filter((hit) => hit.shape === 'list'));
   }
 
   /** Whether an expression is a sign-in session, or one of a list of them, by how the code names it. */
@@ -449,42 +484,39 @@ class Tracer {
   }
 
   /** `receiver.name`: a credential named so, or a field of something already traced. */
-  private property(receiver: ts.Expression, name: string, at: ts.Node | undefined): Traced | null {
+  private property(receiver: ts.Expression, name: string, at: ts.Node | undefined): Hits {
     const site = at ?? receiver;
-    if (NOT_A_CREDENTIAL.test(name)) return null;
+    if (NOT_A_CREDENTIAL.test(name)) return [];
     const recv = stripped(receiver);
     // A secret environment variable: `process.env.X`, `import.meta.env.X`, a Worker's `c.env.X`.
     const envReceiver = recv.getText(this.source);
     if (/^[A-Z][A-Z0-9_]*$/.test(name) && /(?:^|\.)env$/.test(envReceiver) && this.secretEnv(name)) {
-      return { credential: { kind: 'env-key', envName: name }, name, shape: 'value', sites: [site] };
+      return [{ credential: { kind: 'env-key', envName: name }, name, shape: 'value', sites: [site] }];
     }
     if (SESSION_TOKEN.test(name)) {
       const session = this.sessionish(recv);
-      if (session) return { credential: { kind: 'session-token', many: session.many }, name, shape: 'value', sites: [site] };
+      if (session) return [{ credential: { kind: 'session-token', many: session.many }, name, shape: 'value', sites: [site] }];
     }
     if (PROVIDER_TOKEN.test(name) && /account/i.test(envReceiver) && this.storedRow(recv)) {
-      return { credential: { kind: 'provider-token' }, name, shape: 'value', sites: [site] };
+      return [{ credential: { kind: 'provider-token' }, name, shape: 'value', sites: [site] }];
     }
     if (STORED_KEY.test(name) && this.storedRow(recv)) {
-      return { credential: { kind: 'stored-key' }, name, shape: 'value', sites: [site] };
+      return [{ credential: { kind: 'stored-key' }, name, shape: 'value', sites: [site] }];
     }
-    // A field of an object built right here: follow that field alone.
+    // A field of an object built right here: what ends up in that field, after every
+    // later field and spread has had its say. It keeps the name it had where it was read.
     const literal = this.objectLiteral(recv);
     if (literal) {
-      for (const property of literal.properties) {
-        const key = property.name && (ts.isIdentifier(property.name) || ts.isStringLiteralLike(property.name)) ? property.name.text : undefined;
-        if (key !== name) continue;
-        if (ts.isPropertyAssignment(property)) return this.trace(property.initializer);
-        if (ts.isShorthandPropertyAssignment(property)) return this.identifier(property.name);
-      }
-      return null;
+      return this.objectFields(literal).filter((hit) => hit.field === name)
+        .map((hit) => ({ ...hit, shape: hit.fieldShape ?? 'value', field: undefined, fieldShape: undefined }));
     }
-    // A field of something already known to hold credentials (a decrypted set of secrets).
-    if (CREDENTIAL_WORD.test(name)) {
-      const holder = this.trace(recv);
-      if (holder && holder.shape === 'object') return { ...holder, name, shape: 'value' };
-    }
-    return null;
+    // A field of something already known to hold credentials (a decrypted set of secrets,
+    // a helper's return value), named by the field the code reads. When App Atlas knows
+    // which field holds the credential, only that field does; otherwise any key-named one.
+    if (!CREDENTIAL_WORD.test(name)) return [];
+    return this.trace(recv)
+      .filter((holder) => holder.shape === 'object' && (holder.field === undefined || holder.field === name))
+      .map((holder) => ({ ...holder, name, shape: holder.fieldShape ?? 'value', field: undefined, fieldShape: undefined }));
   }
 
   private objectLiteral(node: ts.Expression, depth = 0): ts.ObjectLiteralExpression | undefined {
@@ -496,22 +528,22 @@ class Tracer {
     return declaration?.initializer ? this.objectLiteral(declaration.initializer, depth + 1) : undefined;
   }
 
-  private call(node: ts.CallExpression): Traced | null {
+  private call(node: ts.CallExpression): Hits {
     const name = calleeName(node) ?? '';
     // Decrypting something stored under a key's name: the plain key comes out.
     const args = node.arguments.map((arg) => arg.getText(this.source)).join(' ');
     if (/decrypt/i.test(name) && (CREDENTIAL_WORD.test(name) || CREDENTIAL_WORD.test(args)) && !ENROLLMENT.test(`${name} ${args}`)) {
       const many = /(?:secrets|credentials|keys|tokens)$/i.test(name);
       const secret = /secret/i.test(`${name} ${args}`) && !/key/i.test(`${name} ${args}`);
-      return {
+      return [{
         credential: { kind: 'stored-key', ...(secret ? { secret } : {}), ...(many ? { many } : {}) },
         name: secret ? 'decrypted secret' : 'decrypted key',
         shape: many ? 'object' : 'value',
         sites: [node],
-      };
+      }];
     }
     if ((name === 'stringify' && node.expression.getText(this.source) === 'JSON.stringify') || (name === 'String' && ts.isIdentifier(node.expression))) {
-      return node.arguments[0] ? this.trace(node.arguments[0]) : null;
+      return node.arguments[0] ? this.trace(node.arguments[0]) : [];
     }
     // The project's own function (`loadProviderCredentials(db, id)`): what it returns.
     if (ts.isIdentifier(node.expression) && this.pool && this.pool.hops < MAX_HOPS) {
@@ -519,39 +551,39 @@ class Tracer {
       if (target) {
         this.pool.hops++;
         try {
-          for (const expression of target.returns) {
-            const hit = target.tracer.trace(expression);
-            if (hit) return hit;
-          }
+          return target.returns.flatMap((expression) => target.tracer.trace(expression));
         } finally {
           this.pool.hops--;
         }
       }
-      return null;
+      return [];
     }
-    if (!ts.isPropertyAccessExpression(node.expression)) return null;
+    if (!ts.isPropertyAccessExpression(node.expression)) return [];
     const receiver = node.expression.expression;
     if (name === 'map' || name === 'flatMap') {
       const callback = node.arguments[0];
-      if (!callback || !(ts.isArrowFunction(callback) || ts.isFunctionExpression(callback))) return null;
+      if (!callback || !(ts.isArrowFunction(callback) || ts.isFunctionExpression(callback))) return [];
       const returned = ts.isBlock(callback.body) ? returnedExpressions(callback.body) : [callback.body];
-      for (const expression of returned) {
-        const hit = this.trace(expression);
-        if (hit) return { ...hit, shape: 'list', credential: { ...hit.credential, many: true } };
-      }
-      return null;
+      return returned.flatMap((expression) => this.trace(expression))
+        .map((hit) => ({ ...hit, shape: 'list' as const, credential: { ...hit.credential, many: true } }));
     }
     if (KEEPS_LIST.has(name) || name === 'find' || name === 'findLast' || name === 'at') {
-      const list = this.trace(receiver);
-      if (!list || list.shape !== 'list') return null;
-      return KEEPS_LIST.has(name) ? list : { ...list, shape: 'object' };
+      const lists = this.trace(receiver).filter((hit) => hit.shape === 'list');
+      return KEEPS_LIST.has(name) ? lists : elements(lists);
     }
-    if (name === 'toString' || name === 'trim') {
-      const value = this.trace(receiver);
-      return value && value.shape === 'value' ? value : null;
-    }
-    return null;
+    if (name === 'toString' || name === 'trim') return values(this.trace(receiver));
+    return [];
   }
+}
+
+/** The hits that are a single value (text glued onto a key is still the key); objects and lists are dropped. */
+function values(hits: Hits): Hits {
+  return hits.filter((hit) => hit.shape === 'value').map((hit) => ({ ...hit, field: undefined, fieldShape: undefined }));
+}
+
+/** One element of each list: `rows[0]`, `for (const row of rows)`, a `.map` callback's parameter. */
+function elements(hits: Hits): Hits {
+  return hits.map((hit) => ({ ...hit, shape: 'object' as const }));
 }
 
 /** The expressions a function body returns, without looking into functions nested in it. */
@@ -695,6 +727,7 @@ function findingName(traced: Traced): string {
 /**
  * Reads every server file for credentials handed to the browser. Returns `sent-to-browser`
  * findings: tied to a door they are problems, otherwise couldn't-tells (see `door`).
+ * One finding per credential per door (the key `atlas.json` approvals use).
  *
  * Runs once per analysis, after the doors are known (so a response can be tied to the door
  * that sends it) and before the report is built. Session tokens count only as a list —
@@ -719,9 +752,21 @@ export function readCredentialFlows(input: FlowInput): SecretFinding[] {
     const helpers = jsonHelpers(source);
     const clients = /\.[jt]sx$/i.test(file.path) ? clientImports(file, input) : new Map<string, string>();
     const seen = new Set<string>();
+    // Each credential that leaves by one door is its own finding: a response that holds two
+    // keys is two findings, so approving one never covers the other. The same credential
+    // read in two places on the way out is one finding whose trace shows both reads.
+    const addAll = (hits: Hits, sink: ts.Node, via: NonNullable<SecretFinding['via']>, door: FlowDoor | undefined, component?: string) => {
+      const byName = new Map<string, Traced>();
+      for (const hit of hits) {
+        // One session's own token, handed back to that session, is how sign-in works.
+        if (hit.credential.kind === 'session-token' && !hit.credential.many) continue;
+        const name = findingName(hit);
+        const earlier = byName.get(name);
+        byName.set(name, earlier ? { ...earlier, sites: [...earlier.sites, ...hit.sites] } : hit);
+      }
+      for (const traced of byName.values()) add(traced, sink, via, door, component);
+    };
     const add = (traced: Traced, sink: ts.Node, via: NonNullable<SecretFinding['via']>, door: FlowDoor | undefined, component?: string) => {
-      // One session's own token, handed back to that session, is how sign-in works.
-      if (traced.credential.kind === 'session-token' && !traced.credential.many) return;
       const at = (node: ts.Node) => {
         const home = node.getSourceFile();
         return { path: home.fileName, line: lineOf(home, node), source: home };
@@ -734,7 +779,8 @@ export function readCredentialFlows(input: FlowInput): SecretFinding[] {
       const sites = [...reads, at(sink), ...(doorSite ? [doorSite] : [])]
         .filter((site, i, all) => all.findIndex((other) => other.path === site.path && other.line === site.line) === i);
       const line = doorSite?.line ?? (sites.find((site) => site.path === file.path) ?? at(sink)).line;
-      const key = `${door?.title ?? ''}|${via}|${component ?? ''}|${traced.credential.kind}|${findingName(traced)}`;
+      // The same key the report's item and an `atlas.json` approval use: the door and the credential.
+      const key = `${door?.title ?? `${file.path}:${line}`}#${findingName(traced)}`;
       if (seen.has(key)) return;
       seen.add(key);
       findings.push({
@@ -752,14 +798,12 @@ export function readCredentialFlows(input: FlowInput): SecretFinding[] {
     const visit = (node: ts.Node): void => {
       const body = responseBody(node, helpers);
       if (body) {
-        const traced = tracer.trace(body);
-        if (traced) add(traced, node, 'response', doorFor(node, source, doors.filter((door) => door.kind === 'http-route')));
+        addAll(tracer.trace(body), node, 'response', doorFor(node, source, doors.filter((door) => door.kind === 'http-route')));
       }
       if (ts.isReturnStatement(node) && node.expression) {
         const fn = enclosingFunction(node);
         if (fn && (hasUseServer(fn) || (file.useServer && exported(fn)))) {
-          const traced = tracer.trace(node.expression);
-          if (traced) add(traced, node, 'server-action', doorFor(node, source, doors.filter((door) => door.kind === 'server-action')));
+          addAll(tracer.trace(node.expression), node, 'server-action', doorFor(node, source, doors.filter((door) => door.kind === 'server-action')));
         }
       }
       if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && ts.isIdentifier(node.tagName) && clients.has(node.tagName.text)) {
@@ -767,8 +811,7 @@ export function readCredentialFlows(input: FlowInput): SecretFinding[] {
           const expression = ts.isJsxAttribute(attribute)
             ? attribute.initializer && ts.isJsxExpression(attribute.initializer) ? attribute.initializer.expression : undefined
             : attribute.expression;
-          const traced = expression ? tracer.trace(expression) : null;
-          if (traced) add(traced, attribute, 'client-props', doorFor(node, source, doors.filter((door) => door.kind === 'page')), node.tagName.text);
+          if (expression) addAll(tracer.trace(expression), attribute, 'client-props', doorFor(node, source, doors.filter((door) => door.kind === 'page')), node.tagName.text);
         }
       }
       ts.forEachChild(node, visit);
