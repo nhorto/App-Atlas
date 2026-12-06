@@ -184,10 +184,17 @@ function appPage(ctx: DetectorContext, rest: string): void {
 }
 
 function nextHandlerStops(decl: Node, ctx: DetectorContext): ReturnType<typeof declarationStops> {
-  const stops = declarationStops(decl, ctx);
-  if (stops.guards.length) return stops;
   const refusal = nextIdentityRefusal(decl, ctx);
-  return refusal ? { ...stops, guards: [refusal] } : stops;
+  const stops = declarationStops(decl, ctx);
+  if (!refusal) return stops;
+  if (refusal.basis === 'refusal') return { ...stops, guards: [refusal] };
+  const rejected = stops.guards.filter((guard) =>
+    guard.refusal?.path === refusal.refusal?.path && guard.refusal?.line === refusal.refusal?.line);
+  return {
+    ...stops,
+    guards: [...stops.guards.filter((guard) => !rejected.includes(guard)), refusal],
+    notRefusing: [...(stops.notRefusing ?? []), ...rejected.map((guard) => guard.name)],
+  };
 }
 
 function pagesRouterFile(ctx: DetectorContext, rest: string): void {

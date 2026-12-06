@@ -377,9 +377,12 @@ function decide(
     };
   }
 
+  const cookieSession = meta.guards.find((g) => g.basis === 'session-read' && g.refusal);
+
   // atlas.json: a check the project names, called first in this handler — unless it is a
   // session read or code App Atlas read and saw let callers through (`rejectedGuard`).
-  const named = intent?.guards.find((name) => (meta.firstCalls ?? []).some((call) => sameName(call, name)) && !rejectedGuard(name, meta));
+  const named = !cookieSession && intent?.guards.find((name) =>
+    (meta.firstCalls ?? []).some((call) => sameName(call, name)) && !rejectedGuard(name, meta));
   if (named) {
     return {
       verdict: 'checked',
@@ -398,6 +401,15 @@ function decide(
     return {
       verdict: 'intended-open', reason: declared, receipt: doorSite ? [doorSite] : [], source: 'intent-file',
       ...(effect?.paid ? { effect: { kind: 'paid' as const, target: effect.target }, receipt: doorSite ? [doorSite, effect.site] : [effect.site] } : {}),
+    };
+  }
+
+  if (cookieSession?.refusal) {
+    return {
+      verdict: 'unknown',
+      reason: 'this door uses the sign-in session from the request cookie without verifying who is calling',
+      receipt: [site(cookieSession.path, cookieSession.line, 'auth.getSession()'), cookieSession.refusal],
+      source: 'code',
     };
   }
 

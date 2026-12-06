@@ -2025,6 +2025,13 @@ function pushGuard(endpoint: MergedEndpoint, guard: GuardInfo): void {
   // `.use` matcher carries its *registration* site as its path and #25 already drops it.
   if (endpoint.meta.declaredInTest) return;
 
+  // The Next.js reader traced this refusal to an unverified Supabase cookie session.
+  // A generic reader may have picked up the same 401 or redirect through a reference.
+  const at = guard.refusal ?? guard;
+  if (endpoint.meta.guards.some((reader) =>
+    reader.basis === 'session-read' && reader.refusal?.path === at.path &&
+    reader.refusal?.line === at.line)) return;
+
   // Two guards pointing at one line of one file are one check, whatever each of them
   // decided to call it. A controller that declares `@UseGuards(SessionGuard)` reaches
   // this twice — once as the decorator, once as the chain that inherits it — and
@@ -2045,6 +2052,7 @@ function pushGuard(endpoint: MergedEndpoint, guard: GuardInfo): void {
       (g.path !== null && g.path === guard.path && g.line !== null && g.line === guard.line),
   );
   if (already) {
+    if (already.basis === 'session-read' && already.refusal) return;
     // The same check, read twice: once as a bare name and once with the line that turns a
     // stranger away. The reading with the refusal is the one that proves anything, so it
     // wins whichever arrived first. Order used to decide this by accident — a router's
