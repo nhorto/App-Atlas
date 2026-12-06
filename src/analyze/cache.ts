@@ -12,8 +12,9 @@
  *   any order and never collide.
  * - **Editing a file also invalidates whatever imports it.** Renaming an export in
  *   `db.ts` changes the id its callers point at, and only re-reading those callers can
- *   notice. A reference cannot cross a module boundary without an import, so one hop
- *   back along the import graph is enough; it does not need to be transitive.
+ *   notice. One hop is enough for ordinary references. Next.js checks can be proved
+ *   through an imported identity reader and client factory, so those runs follow
+ *   imports back far enough to invalidate the proof as well.
  *
  * Anything project-wide that could change an answer — the tool version, the analysis
  * flags, the dependency list the boundary detectors are gated on, what the config files
@@ -45,10 +46,14 @@ export interface CachePlan {
 /**
  * Bumped when a detector starts writing findings an older run could not have, inside the
  * same tool version — so a cache from before the change is read again rather than
- * restored without them. `stops-1` is the stop-the-caller rule (Week 1).
+ * restored without them. `stops-1` is the stop-the-caller rule (Week 1);
+ * `supabase-functions-1` adds Supabase table rules and edge-function checks; `next-2`
+ * adds Next.js identity and metadata findings; `handlers-1` gives inline route handlers
+ * their own box and points doors at named handlers in other files (Week 2).
  */
-const DETECTION_REVISION = 'stops-1';
+const DETECTION_REVISION = 'supabase-functions-1+next-2+handlers-1';
 
+/** A shared key for project settings that can change the findings in any cached file. */
 export function fingerprintProject(project: ProjectInfo, toolVersion: string, options: PluginOptions): string {
   const deps = project.packageJson
     ? {
@@ -91,9 +96,10 @@ export class AnalysisCache {
   /**
    * Decides what has to be read again. Hashing every file costs one pass over the
    * bytes; parsing one costs orders of magnitude more, so this trade is always worth
-   * making — even on a first run, where it just finds nothing to reuse.
+   * making — even on a first run, where it just finds nothing to reuse. Importers
+   * are re-read up to the distance the active detector can follow.
    */
-  plan(files: SourceFileRef[]): CachePlan {
+  plan(files: SourceFileRef[], importHops = 1): CachePlan {
     const hashes = new Map<string, string>();
     for (const file of files) {
       hashes.set(file.relPath, hashFile(file.absPath));
@@ -110,10 +116,15 @@ export class AnalysisCache {
     // A file that vanished still invalidates whoever imported it.
     const gone = [...index.keys()].filter((relPath) => !present.has(relPath));
 
-    const changed = new Set([...stale, ...gone]);
-    for (const [relPath, entry] of index) {
-      if (stale.has(relPath) || !present.has(relPath)) continue;
-      if (entry.imports.some((target) => changed.has(target))) stale.add(relPath);
+    let changed = new Set([...stale, ...gone]);
+    for (let hop = 0; hop < importHops && changed.size > 0; hop++) {
+      const importers = new Set<string>();
+      for (const [relPath, entry] of index) {
+        if (stale.has(relPath) || !present.has(relPath)) continue;
+        if (entry.imports.some((target) => changed.has(target))) importers.add(relPath);
+      }
+      for (const relPath of importers) stale.add(relPath);
+      changed = importers;
     }
 
     const reusablePaths = files.map((f) => f.relPath).filter((relPath) => !stale.has(relPath));

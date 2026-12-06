@@ -1,0 +1,7 @@
+{
+  "name": "wp4express-fixture",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "dependencies": { "express": "^4.21.0", "express-rate-limit": "^7.4.0", "@prisma/client": "^5.0.0" }
+}

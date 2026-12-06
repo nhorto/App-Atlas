@@ -69,6 +69,13 @@ test('reads functions with signatures, including arrow consts', () => {
   assert.equal(helper.meta.isExported, false);
 });
 
+/** registerRoutes itself, or an inline route handler written inside it. */
+function insideRegisterRoutes(id) {
+  if (id.includes('registerRoutes')) return true;
+  const node = atlas.nodes.find((n) => n.id === id);
+  return Boolean(node?.meta?.synthesized === 'route-handler' && node.parentId?.includes('registerRoutes'));
+}
+
 test('reads service-object methods as functions', () => {
   const load = find('function', 'load');
   assert.ok(load, 'shorthand methods of an exported object literal should be captured');
@@ -83,9 +90,11 @@ test('reads service-object methods as functions', () => {
   assert.equal(save.meta.ownerName, 'userStore');
   assert.equal(save.meta.isAsync, true);
 
+  // The call is written in the inline handler of `GET /users/:id`, which is a box of its
+  // own inside registerRoutes (Week 2): the reference starts there.
   const callers = atlas.edges.filter((e) => e.kind === 'references' && e.toId === load.id);
   assert.ok(
-    callers.some((e) => e.fromId.includes('registerRoutes')),
+    callers.some((e) => insideRegisterRoutes(e.fromId)),
     'calling userStore.load should count as a reference to the method',
   );
 });
@@ -134,7 +143,7 @@ test('traces symbol references across files', () => {
 
   const callersOfFormatName = references.filter((e) => e.toId === formatNameId);
   assert.ok(
-    callersOfFormatName.some((e) => e.fromId.includes('registerRoutes')),
+    callersOfFormatName.some((e) => insideRegisterRoutes(e.fromId)),
     'registerRoutes calls formatName',
   );
   assert.ok(

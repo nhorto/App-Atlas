@@ -15,6 +15,7 @@
  *   - **Bounded.** Every list is capped. A map that does not fit in a context window
  *     is not a map, and the atlas itself is one command away for anything deeper.
  */
+import { TABLE_OPERATIONS, tableRuleLine, writableEntitlementLine } from '../model/tables.js';
 import type { AtlasGraph } from '../model/graph.js';
 import { describeChanges } from '../model/changes.js';
 import type { AtlasChanges, DoorChange } from '../model/types.js';
@@ -217,6 +218,30 @@ export function renderAtlasMarkdown(graph: AtlasGraph, options: MarkdownOptions 
           service.evidence.length > 0 ? ` via ${service.evidence.slice(0, 2).join(', ')}` : ''
         }`,
       );
+    }
+    out.push('');
+  }
+
+  const policyTables = insights.tables.list.filter((table) => table.tableRules);
+  if (policyTables.length > 0) {
+    out.push('## Supabase table access', '', 'These are rules from the migrations. Table grants also control which operations the Data API exposes.', '');
+    for (const table of policyTables) {
+      out.push(`- **${table.name}**`);
+      for (const operation of TABLE_OPERATIONS) {
+        out.push(`  - ${tableRuleLine(table.name, operation, table.tableRules![operation])}`);
+      }
+      for (const finding of table.writableEntitlements ?? []) {
+        out.push(`  - **${writableEntitlementLine(table.name, finding)}**`);
+      }
+    }
+    out.push('');
+  }
+
+  if (graph.meta.secretFindings?.length) {
+    out.push('## Secret references', '');
+    for (const { name, kind, path, line } of graph.meta.secretFindings) {
+      const label = kind === 'source-literal' ? 'Credential literal in committed source' : 'Server-only setting referenced in browser code';
+      out.push(`- ${label} · \`${name}\` · \`${path}:${line}\``);
     }
     out.push('');
   }

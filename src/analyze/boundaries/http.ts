@@ -10,6 +10,7 @@
  * All three converge on the same finding, so a project mixing them still gets one
  * honest list of every way in.
  */
+import { readSupabaseFunction } from './supabase-function.js';
 import { Node, SyntaxKind } from 'ts-morph';
 import type {
   ArrowFunction,
@@ -21,12 +22,11 @@ import type {
   SourceFile,
   VariableDeclaration,
 } from 'ts-morph';
-import type { GuardInfo } from '../../model/types.js';
+import type { GuardInfo, HandlerFacts } from '../../model/types.js';
 import {
   argAt,
   dottedName,
   exactConstantString,
-  functionArg,
   hasDirective,
   isRouterCallee,
   literalString,
@@ -37,6 +37,10 @@ import {
 } from './ast.js';
 import { unreadHead } from './address.js';
 import { guardAt, guardFromName } from './auth.js';
+import { nextIdentityRefusal } from './next-auth.js';
+import { nextMetadataAddress, nextMetadataDoor } from './next-metadata.js';
+import { inlineFunction, pinnedHandler } from './handlers.js';
+import { readHandler, routeLimits } from './handlerfacts.js';
 import { declarationStops, handlerFunction, middlewareStop, routeStops, stopAtTop, stopGuard } from './stops.js';
 import type {
   ArgPosition,
@@ -57,6 +61,7 @@ const ROUTER_METHODS = new Set([...HTTP_METHODS.map((m) => m.toLowerCase()), 'al
 // Next.js — the file system is the router
 // ---------------------------------------------------------------------------
 
+/** Finds Next.js doors at their reserved route files and exported server actions. */
 export const nextRoutesDetector: BoundaryDetector = {
   id: 'next-routes',
   enabled: (ctx) => Boolean(ctx.signals.nextAppDir || ctx.signals.nextPagesDir),
@@ -70,6 +75,23 @@ export const nextRoutesDetector: BoundaryDetector = {
       const base = fileBase(rest);
       if (base === 'route') return appRouteHandlers(ctx, rest);
       if (base === 'page') return appPage(ctx, rest);
+      const address = nextMetadataAddress(rest);
+      if (address) {
+        const variant = address === '/sitemap.xml' ? 'generateSitemaps' : 'generateImageMetadata';
+        if (ctx.sf.getExportedDeclarations().has(variant)) return;
+        const local = defaultExport(ctx.sf);
+        const reExport = ctx.sf.getExportDeclarations().find((decl) => decl.getNamedExports().some((name) =>
+          (name.getAliasNode()?.getText() ?? name.getName()) === 'default'));
+        const component = local ?? (reExport ? ctx.sf.getExportedDeclarations().get('default')?.[0] : undefined);
+        if (component && !component.getSourceFile().isDeclarationFile()) {
+          const { guards } = nextHandlerStops(component, ctx);
+          const handlerId = ctx.enclosing(component);
+          const metadata = nextMetadataDoor(address, ctx.site(local ?? reExport ?? ctx.sf, address), guards, 'function', handlerId);
+          if (handlerId === ctx.fileId && reExport && !local) metadata.handlerUnlinked = true;
+          ctx.emit(metadata);
+          return;
+        }
+      }
     }
 
     if (pagesDir && isUnder(relPath, pagesDir)) {
@@ -92,7 +114,7 @@ function appRouteHandlers(ctx: DetectorContext, rest: string): void {
     if (!decl) continue;
     found = true;
     // The stop-the-caller rule on the handler's own top: `if (!session) return 401`.
-    const stops = declarationStops(decl, ctx);
+    const stops = nextHandlerStops(decl, ctx);
     ctx.emit({
       type: 'endpoint',
       endpointKind: 'http-route',
@@ -136,7 +158,7 @@ function appPage(ctx: DetectorContext, rest: string): void {
   const component = defaultExport(ctx.sf);
   // A page refuses by redirecting to sign-in (or `notFound()`) when nobody is signed in.
   // Reading the session and rendering anyway is not that, and earns nothing here.
-  const stops = component ? declarationStops(component, ctx) : { guards: [], firstCalls: [] };
+  const stops = component ? nextHandlerStops(component, ctx) : { guards: [], firstCalls: [] };
   ctx.emit({
     type: 'endpoint',
     endpointKind: 'http-route',
@@ -154,6 +176,13 @@ function appPage(ctx: DetectorContext, rest: string): void {
     handlerId: component ? ctx.enclosing(component) : ctx.fileId,
   });
   serverActions(ctx);
+}
+
+function nextHandlerStops(decl: Node, ctx: DetectorContext): ReturnType<typeof declarationStops> {
+  const stops = declarationStops(decl, ctx);
+  if (stops.guards.length) return stops;
+  const refusal = nextIdentityRefusal(decl, ctx);
+  return refusal ? { ...stops, guards: [refusal] } : stops;
 }
 
 function pagesRouterFile(ctx: DetectorContext, rest: string): void {
@@ -181,7 +210,8 @@ function pagesRouterFile(ctx: DetectorContext, rest: string): void {
 /**
  * Server actions are the quietest door in a Next.js app: an exported async function
  * that any browser can invoke. Worth surfacing precisely because they do not look
- * like an endpoint.
+ * like an endpoint. Read their own missing-sign-in branch before following their
+ * references, so a session lookup linked from elsewhere cannot stand in for a refusal.
  */
 function serverActions(ctx: DetectorContext): void {
   const fileLevel = fileHasDirective(ctx.sf, 'use server');
@@ -190,6 +220,7 @@ function serverActions(ctx: DetectorContext): void {
     if (!fn.isExported() && !fn.isDefaultExport()) continue;
     if (!fileLevel && !hasDirective(fn, 'use server')) continue;
     const name = fn.getName() ?? 'default';
+    const refusal = nextIdentityRefusal(fn, ctx);
     ctx.emit({
       type: 'endpoint',
       endpointKind: 'server-action',
@@ -199,7 +230,7 @@ function serverActions(ctx: DetectorContext): void {
       route: null,
       framework: 'Next.js',
       writes: true,
-      guards: [],
+      guards: refusal ? [refusal] : [],
       site: ctx.site(fn, `${name}()`),
       handlerId: ctx.enclosing(fn),
     });
@@ -210,6 +241,7 @@ function serverActions(ctx: DetectorContext): void {
     if (!init || !(Node.isArrowFunction(init) || Node.isFunctionExpression(init))) continue;
     if (!decl.getVariableStatement()?.isExported()) continue;
     if (!fileLevel && !hasDirective(init, 'use server')) continue;
+    const refusal = nextIdentityRefusal(decl, ctx);
     ctx.emit({
       type: 'endpoint',
       endpointKind: 'server-action',
@@ -219,7 +251,7 @@ function serverActions(ctx: DetectorContext): void {
       route: null,
       framework: 'Next.js',
       writes: true,
-      guards: [],
+      guards: refusal ? [refusal] : [],
       site: ctx.site(decl, `${decl.getName()}()`),
       handlerId: ctx.enclosing(decl),
     });
@@ -316,6 +348,7 @@ export const nodeRoutesDetector: BoundaryDetector = {
   visit(node, ctx) {
     if (Node.isCallExpression(node)) {
       routeCall(node, ctx);
+      honoOnCall(node, ctx);
       fastifyRouteObject(node, ctx);
       restivusRoute(node, ctx);
       routerMount(node, ctx);
@@ -1083,14 +1116,25 @@ function mountTarget(name: string, ctx: DetectorContext): { module: string | nul
  * matches on the tail anyway.
  */
 function importedModule(fromRelPath: string, specifier: string): string {
-  if (!specifier.startsWith('.')) return withoutExtension(specifier.replace(/^[@~#]\/?/, ''));
+  if (!specifier.startsWith('.')) return withoutIndex(withoutExtension(specifier.replace(/^[@~#]\/?/, '')));
   const parts = fromRelPath.split('/').slice(0, -1);
   for (const segment of withoutExtension(specifier).split('/')) {
     if (segment === '.' || segment === '') continue;
     if (segment === '..') parts.pop();
     else parts.push(segment);
   }
-  return parts.join('/');
+  return withoutIndex(parts.join('/'));
+}
+
+/**
+ * `./routes/index.js` names the same module as `./routes`, and the router built in
+ * `routes/index.ts` is keyed by the folder (`moduleOf`). Spelling the `index` out — which
+ * ESM imports with an extension have to do — used to leave the mount pointing at a module
+ * nothing answered to, and every door under it lost the prefix in front (`/accounts`
+ * instead of `/api/v1/accounts`).
+ */
+function withoutIndex(module: string): string {
+  return module.replace(/(^|\/)index$/, '');
 }
 
 /**
@@ -1238,6 +1282,10 @@ function routeCall(call: CallExpression, ctx: DetectorContext): void {
   // The stop-the-caller rule: middleware that refuses, or a call at the top of the
   // handler whose function refuses (`requirePerson(c)` → `throw new HttpError(401)`).
   const stops = routeStops(call, named ? 1 : 0, ctx);
+  const args = call.getArguments();
+  const pin = pinnedHandler(args[args.length - 1], call, ctx);
+  const facts = pin.handlerIsScope ? null : factsFor(args[args.length - 1], ctx);
+  const limits = routeLimits(args.slice((named ? 1 : 0) + 1, -1), ctx);
   const finding: EndpointFinding = {
     type: 'endpoint',
     endpointKind: 'http-route',
@@ -1250,9 +1298,12 @@ function routeCall(call: CallExpression, ctx: DetectorContext): void {
     guards: mergeStops(middlewareGuards(call, ctx), stops.guards),
     firstCalls: stops.firstCalls,
     site: ctx.site(call, `${dotted}('${route}', …)`),
-    handlerId: guessHandlerId(call, ctx),
-    // `guessHandlerId` can only ever answer with the enclosing scope here — see #255.
-    handlerIsScope: true,
+    // The function that answers this door: an inline handler's own box, or a named
+    // handler wherever it is declared. Only when neither can be found does the door fall
+    // back to the scope it was registered in, marked as only that (#255).
+    ...pin,
+    ...(facts ? { handlerFacts: facts } : {}),
+    ...(limits.length > 0 ? { limits } : {}),
     // Which router this hangs off, so whatever prefix that router was mounted under
     // becomes part of the address before anything is merged.
     routerVar: holder,
@@ -1270,6 +1321,48 @@ function routeCall(call: CallExpression, ctx: DetectorContext): void {
   // while `new Router({prefix: '/api'})` concatenates to `/apidocuments.list` — both
   // measured against koa-router, and a printed `…/` would be picking one.
   ctx.emit(relative ? unreadHead(finding, [ctx.ref.relPath, holder], null) : finding);
+}
+
+/**
+ * Hono's `app.on(['GET', 'POST'], '/api/auth/*', handler)`: several methods (or several
+ * paths) answered by one handler. Better Auth's own setup guide mounts its handler this
+ * way, so without it the door people sign in through was missing from the map.
+ */
+function honoOnCall(call: CallExpression, ctx: DetectorContext): void {
+  const dotted = dottedName(call.getExpression());
+  if (!dotted || !dotted.endsWith('.on')) return;
+  const parts = dotted.split('.');
+  const holder = parts[parts.length - 2];
+  if (!looksLikeRouter(holder, ctx)) return;
+  const bound = frameworkFor(holder, ctx);
+  if (bound !== 'Hono' && !(bound === null && serverFrameworks(ctx).includes('Hono'))) return;
+  const methods = stringArray(argAt(call, 0)).map((m) => m.toUpperCase()).filter((m) => HTTP_METHODS.includes(m));
+  const routes = stringArray(argAt(call, 1)).filter((r) => r.startsWith('/'));
+  if (methods.length === 0 || routes.length === 0 || !handsOverAHandler(call, 1)) return;
+  const stops = routeStops(call, 1, ctx);
+  const args = call.getArguments();
+  const pin = pinnedHandler(args[args.length - 1], call, ctx);
+  const facts = pin.handlerIsScope ? null : factsFor(args[args.length - 1], ctx);
+  for (const route of routes) {
+    for (const method of methods) {
+      ctx.emit({
+        type: 'endpoint',
+        endpointKind: 'http-route',
+        key: `${method} ${route}`,
+        name: `${method} ${route}`,
+        method,
+        route,
+        framework: 'Hono',
+        writes: WRITE_METHODS.has(method),
+        guards: mergeStops(middlewareGuards(call, ctx), stops.guards),
+        firstCalls: stops.firstCalls,
+        site: ctx.site(call, `${dotted}(…, '${route}', …)`),
+        ...pin,
+        ...(facts ? { handlerFacts: facts } : {}),
+        routerVar: holder,
+      });
+    }
+  }
 }
 
 /** `fastify.route({ method: 'GET', url: '/users', handler })` */
@@ -1313,10 +1406,22 @@ function fastifyRouteObject(call: CallExpression, ctx: DetectorContext): void {
           : [],
       firstCalls: stops.firstCalls,
       site: ctx.site(call, `route({ method: '${method}', url: '${route}' })`),
-      handlerId: ctx.enclosing(call),
-      handlerIsScope: true,
+      ...fastifyPin(objectProp(config, 'handler'), call, ctx),
     });
   }
+}
+
+/** The handler of a `fastify.route({ … })` object, pinned, with what it does with the request. */
+function fastifyPin(handler: Node | undefined, call: CallExpression, ctx: DetectorContext) {
+  const pin = pinnedHandler(handler, call, ctx);
+  const facts = pin.handlerIsScope ? null : factsFor(handler, ctx);
+  return { ...pin, ...(facts ? { handlerFacts: facts } : {}) };
+}
+
+/** What a pinned handler does with the request — see `handlerfacts.ts`. */
+function factsFor(handler: Node | undefined, ctx: DetectorContext): HandlerFacts | null {
+  const fn = inlineFunction(handler) ?? handlerFunction(handler);
+  return fn ? readHandler(fn, ctx) : null;
 }
 
 /**
@@ -1832,7 +1937,8 @@ function strapiInPlay(ctx: DetectorContext): boolean {
 /**
  * A file under `supabase/functions/<name>/` that calls `Deno.serve(handler)` — or the
  * older `serve(handler)` from the Deno std library — answers HTTP at
- * `/functions/v1/<name>` once deployed. No package.json dependency announces this,
+ * `/functions/v1/<name>` once deployed. Some projects declare the handler as the
+ * default export of the function's entry file. No package.json dependency announces this,
  * so it is gated on the path convention instead: that directory layout *is* the
  * deployment contract.
  */
@@ -1840,11 +1946,14 @@ export const edgeFunctionDetector: BoundaryDetector = {
   id: 'supabase-edge-functions',
   enabled: () => true,
   visit(node, ctx) {
-    if (!Node.isCallExpression(node)) return;
     const name = edgeFunctionName(ctx.ref.relPath);
     if (!name) return;
-    const dotted = dottedName(node.getExpression());
-    if (dotted !== 'Deno.serve' && dotted !== 'serve') return;
+    const call = Node.isCallExpression(node) ? node : null;
+    const dotted = call && dottedName(call.getExpression());
+    const defaultHandler = Node.isExportAssignment(node) && !node.isExportEquals() &&
+      ctx.ref.relPath.endsWith(`/functions/${name}/index.ts`);
+    if (dotted !== 'Deno.serve' && dotted !== 'serve' && !defaultHandler) return;
+    const handler = call?.getArguments().at(-1) ?? (Node.isExportAssignment(node) ? node.getExpression() : undefined);
 
     const route = `/functions/v1/${name}`;
     ctx.emit({
@@ -1855,6 +1964,7 @@ export const edgeFunctionDetector: BoundaryDetector = {
       method: 'ANY',
       route,
       framework: 'Supabase Edge Function',
+      supabaseFunction: readSupabaseFunction(handler, ctx),
       // The handler takes every method, and what it does inside is its own business.
       writes: false,
       // Supabase verifies the caller's JWT before the function runs unless the
@@ -1870,7 +1980,7 @@ export const edgeFunctionDetector: BoundaryDetector = {
           confidence: 'likely',
         },
       ],
-      site: ctx.site(node, `${dotted}(handler)`),
+      site: ctx.site(node, dotted ? `${dotted}(handler)` : 'default edge handler export'),
       handlerId: ctx.enclosing(node),
     });
   },
@@ -1878,7 +1988,7 @@ export const edgeFunctionDetector: BoundaryDetector = {
 
 function edgeFunctionName(relPath: string): string | null {
   const match = /(?:^|\/)supabase\/functions\/([^/]+)\//.exec(relPath);
-  return match ? match[1] : null;
+  return match && !match[1].startsWith('_') ? match[1] : null;
 }
 
 function decoratorGuards(decorator: ReturnType<ClassDeclaration['getDecorator']>, ctx: DetectorContext): GuardInfo[] {
@@ -1994,14 +2104,6 @@ function frameworkFor(name: string, ctx: DetectorContext): string | null {
   return null;
 }
 
-/**
- * The handler is usually an inline arrow, which is not a node in the atlas, so we
- * attribute the door to whatever *is*: the function or file the route is declared in.
- */
-function guessHandlerId(call: CallExpression, ctx: DetectorContext): string {
-  const handler = functionArg(call);
-  return ctx.enclosing(handler ?? call);
-}
 
 // ---------------------------------------------------------------------------
 // tRPC — procedures are routes without URLs

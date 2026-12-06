@@ -19,6 +19,7 @@
  * same facts as data, keyed the way `.app-atlas/atlas.json` keys them, so an agent that
  * reads both never has to learn two vocabularies.
  */
+import { TABLE_OPERATIONS, tableRuleLine, writableEntitlementLine } from '../model/tables.js';
 import type { AtlasGraph } from '../model/graph.js';
 import { traceError } from '../model/errortrace.js';
 import type { PlacedFrame, UnplacedReason } from '../model/errortrace.js';
@@ -236,7 +237,7 @@ export const MCP_TOOLS: ToolDefinition[] = [
     name: 'data_stores',
     description:
       'Where this app keeps data: every database, cache, bucket and browser store, the client library it goes ' +
-      'through, the tables named in queries, and how much is read versus written. Also reports row-level security ' +
+      'through, the tables named in queries, and how much is read versus written. Includes Supabase table rules per operation, their migration receipts, and owner-editable entitlements used in access checks. Also reports row-level security ' +
       'per table as the SQL migrations state it — and reports "not stated" as unknown rather than as off, because a ' +
       'table created in a dashboard may be fully protected by policies no migration ever recorded. Flags tables ' +
       'whose column names suggest personal data, matched on the name alone with no value ever read: treat it as a ' +
@@ -246,6 +247,7 @@ export const MCP_TOOLS: ToolDefinition[] = [
   {
     name: 'env_vars',
     description:
+      'Browser secret references and committed credential literals are reported by name and source location. ' +
       'Every environment variable this code reads, where it is read, whether the name looks like a credential, and ' +
       'whether it is written down in the project\'s `.env.example`. Variables the hosting platform sets are marked ' +
       'as such rather than counted as forgotten.',
@@ -1016,6 +1018,14 @@ function dataStores(graph: AtlasGraph, app: AtlasApp, apps: AtlasApp[]): ToolRes
     );
     for (const table of insights.tables.list) {
       lines.push(`  ${table.name}  ·  ${rlsPhrase(table.rls, table.declared)}${table.path ? `  ·  ${table.path}${table.line ? `:${table.line}` : ''}` : ''}`);
+      if (table.tableRules) {
+        for (const operation of TABLE_OPERATIONS) {
+          lines.push(`    ${tableRuleLine(table.name, operation, table.tableRules[operation])}`);
+        }
+        for (const finding of table.writableEntitlements ?? []) {
+          lines.push(`    ${writableEntitlementLine(table.name, finding)}`);
+        }
+      }
     }
     if (insights.tables.unknown > 0) {
       lines.push('');
@@ -1076,9 +1086,13 @@ function envVars(graph: AtlasGraph, app: AtlasApp, apps: AtlasApp[], undocumente
   const shown = undocumentedOnly ? env.undocumented : env.vars;
   const lines: string[] = [];
 
+  const secretFindings = graph.meta.secretFindings ?? [];
+  for (const { name, kind, path, line } of secretFindings) {
+    lines.push(`  ${name}  ·  ${kind === 'source-literal' ? 'credential literal in committed source' : 'server-only setting referenced in browser code'}  ·  ${path}:${line}`);
+  }
   if (env.total === 0) {
     lines.push(`${app.name} reads no environment variables.`);
-    return answer(lines, provenance(app, apps, graph), { ...envelope(app, graph), total: 0, vars: [] });
+    return answer(lines, provenance(app, apps, graph), { ...envelope(app, graph), total: 0, vars: [], secretFindings });
   }
 
   lines.push(
@@ -1100,6 +1114,7 @@ function envVars(graph: AtlasGraph, app: AtlasApp, apps: AtlasApp[], undocumente
     exampleFile: env.exampleFile,
     total: env.total,
     undocumentedCount: env.undocumented.length,
+    secretFindings,
     vars: shown.map((variable) => ({
       name: variable.name,
       documented: variable.documented,

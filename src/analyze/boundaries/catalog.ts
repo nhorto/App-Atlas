@@ -35,6 +35,7 @@ const PACKAGE_SERVICES: Record<string, ServiceDef> = {
   '@paypal/checkout-server-sdk': { name: 'PayPal', category: 'payments' },
   // ai
   openai: { name: 'OpenAI', category: 'ai' },
+  '@elevenlabs/elevenlabs-js': { name: 'ElevenLabs', category: 'ai' },
   '@anthropic-ai/sdk': { name: 'Anthropic', category: 'ai' },
   '@google/generative-ai': { name: 'Google Gemini', category: 'ai' },
   '@google/genai': { name: 'Google Gemini', category: 'ai' },
@@ -178,6 +179,14 @@ const HOST_SERVICES: { pattern: RegExp; def: ServiceDef }[] = [
   { pattern: /(^|\.)stripe\.com$/, def: { name: 'Stripe', category: 'payments' } },
   { pattern: /(^|\.)openai\.com$/, def: { name: 'OpenAI', category: 'ai' } },
   { pattern: /(^|\.)anthropic\.com$/, def: { name: 'Anthropic', category: 'ai' } },
+  { pattern: /(^|\.)perplexity\.ai$/, def: { name: 'Perplexity', category: 'ai' } },
+  { pattern: /(^|\.)elevenlabs\.io$/, def: { name: 'ElevenLabs', category: 'ai' } },
+  { pattern: /^ai\.gateway\.lovable\.dev$/, def: { name: 'Lovable AI Gateway', category: 'ai' } },
+  { pattern: /(^|\.)replicate\.com$/, def: { name: 'Replicate', category: 'ai' } },
+  // Gemini's REST address, called with plain `fetch` by apps that skip the SDK. Listed
+  // before the catch-all below so it is named as the paid AI service it is.
+  { pattern: /^generativelanguage\.googleapis\.com$/, def: { name: 'Google Gemini', category: 'ai' } },
+  { pattern: /(^|[.-])aiplatform\.googleapis\.com$/, def: { name: 'Google Vertex AI', category: 'ai' } },
   { pattern: /(^|\.)googleapis\.com$/, def: { name: 'Google APIs', category: 'other' } },
   { pattern: /(^|\.)github\.com$/, def: { name: 'GitHub', category: 'other' } },
   { pattern: /(^|\.)slack\.com$/, def: { name: 'Slack', category: 'other' } },

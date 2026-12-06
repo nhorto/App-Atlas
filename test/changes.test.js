@@ -73,7 +73,9 @@ function addOpenRoute(dir) {
   edit(dir, 'src/api/routes.ts', (text, eol) =>
     text.replace(
       "  app.get('/me'",
-      `  app.post('/wipe', (_req, res) => res.json({ ok: true }));${eol}  app.get('/me'`,
+      // Reads the request, so it is not a fixed reply (which is open on purpose since
+      // Week 2) — and does nothing App Atlas can see, so it is a door nobody can vouch for.
+      `  app.post('/wipe', (req, res) => res.json({ ok: req.body.confirm === true }));${eol}  app.get('/me'`,
     ),
   );
 }

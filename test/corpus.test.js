@@ -93,3 +93,30 @@ test('scores named infrastructure and requires evidence for a table or service p
   assert.deepEqual(result.env.extra, []);
   assert.equal(result.problems.found, 2);
 });
+
+test('scores policy, payment, and credential findings only at their recorded locations', () => {
+  const where = 'migrations/01.sql:4';
+  const policy = (line) => ({ path: 'migrations/01.sql', line });
+  const result = scoreAtlas({
+    id: 'fixture', doors: [], realProblems: [
+      { question: 5, kind: 'table-rule', where },
+      { question: 2, kind: 'table-rule', where: 'migrations/01.sql:8' },
+      { question: 2, kind: 'privilege-escalation', where: 'migrations/01.sql:12' },
+      { question: 3, kind: 'secret-in-source', where: 'backend.ts:17' },
+      { question: 3, kind: 'secret-in-source', where: 'backend.ts:18' },
+    ],
+  }, {
+    meta: { secretFindings: [{ name: 'credential', kind: 'source-literal', path: 'backend.ts', line: 17 }] },
+    nodes: [{
+      kind: 'type', name: 'people', meta: { typeKind: 'table',
+        tableRules: {
+          insert: { kind: 'public-write', receipt: [policy(4)] },
+          delete: { kind: 'owner-only', receipt: [policy(8)] },
+        },
+        writableEntitlements: [{ column: 'plan', receipt: [policy(12)] }],
+      },
+    }],
+    edges: [],
+  });
+  assert.deepEqual(result.problems.details.map((problem) => problem.found), [true, false, true, true, false]);
+});

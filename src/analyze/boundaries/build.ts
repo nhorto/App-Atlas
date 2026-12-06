@@ -44,6 +44,7 @@ import { declaredWorkerServices } from './outbound.js';
 import { workerEnvDoc, workerForFile } from './env.js';
 import { classifyZone } from '../zones.js';
 import { isCatchAllMatcher, matcherMatches } from './auth.js';
+import { nextMatcherCoverage } from './next-middleware.js';
 import { allowCovers } from './stops.js';
 import { answersTo, composeRoutePrefixes, moduleOf, mountGraph, routerKey as moduleRouterKey } from './mounts.js';
 import {
@@ -54,6 +55,7 @@ import {
   servicesThroughWrappers,
 } from './reach.js';
 import type { ReachedGuard } from './reach.js';
+import { mergeFacts } from './handlerfacts.js';
 import type {
   ArgPosition,
   AuthAliasFinding,
@@ -535,6 +537,8 @@ function collectEndpoints(input: BuildInput): Map<string, MergedEndpoint> {
       if (!declaredInTest(finding)) delete existing.meta.declaredInTest;
       existing.meta.sites.push(finding.site);
       existing.meta.writes = existing.meta.writes || finding.writes;
+      // An ordinary route also claiming this address cancels the metadata convention.
+      if (existing.meta.nextMetadata !== finding.nextMetadata) delete existing.meta.nextMetadata;
       for (const guard of finding.guards) existing.meta.guards.push(guard);
       if (finding.handlerId) existing.handlerIds.add(finding.handlerId);
       if (finding.handlerId && finding.handlerIsScope) existing.scopeIds.add(finding.handlerId);
@@ -547,6 +551,11 @@ function collectEndpoints(input: BuildInput): Map<string, MergedEndpoint> {
       if (finding.firstCalls?.length) {
         existing.meta.firstCalls = [...new Set([...(existing.meta.firstCalls ?? []), ...finding.firstCalls])];
       }
+      // Two registrations of one door: what is known about its handler has to hold for both.
+      const facts = mergeFacts(existing.meta.handlerFacts, finding.handlerFacts);
+      if (facts) existing.meta.handlerFacts = facts;
+      else delete existing.meta.handlerFacts;
+      if (finding.limits?.length) existing.meta.limits = [...(existing.meta.limits ?? []), ...finding.limits];
       return;
     }
     merged.set(id, {
@@ -564,8 +573,12 @@ function collectEndpoints(input: BuildInput): Map<string, MergedEndpoint> {
         ...(finding.generatedEntry ? { generatedEntry: true } : {}),
         ...(finding.handlerUnlinked ? { handlerUnlinked: true } : {}),
         ...(finding.declaredPublic ? { declaredPublic: true } : {}),
+        ...(finding.nextMetadata ? { nextMetadata: finding.nextMetadata } : {}),
         ...(declaredInTest(finding) ? { declaredInTest: true } : {}),
+        ...(finding.supabaseFunction ? { supabaseFunction: finding.supabaseFunction } : {}),
         ...(finding.firstCalls?.length ? { firstCalls: [...finding.firstCalls] } : {}),
+        ...(finding.handlerFacts ? { handlerFacts: finding.handlerFacts } : {}),
+        ...(finding.limits?.length ? { limits: [...finding.limits] } : {}),
         sites: [finding.site],
       },
       handlerIds: new Set(finding.handlerId ? [finding.handlerId] : []),
@@ -992,11 +1005,8 @@ const POSTGREST_VERBS: { method: string; writes: boolean }[] = [
  * which is exactly why they are easy to forget and why they turn up in the data-leak
  * stories this tool exists to prevent.
  *
- * The lock is RLS, and it is readable from the same migrations: a table with row level
- * security enabled is guarded, a table without it is open to anyone holding the anon
- * key — which ships to the browser. The guard is only ever `likely`, because a policy
- * that exists is not necessarily a policy that is correct, and this is the last place
- * in the tool that should round up.
+ * Migrations describe both row policies and database grants. Keep the policy count
+ * for older atlas readers. The access verdict reads the rules for each operation.
  */
 function addPostgrestDoors(input: BuildInput, add: (finding: EndpointFinding) => void): void {
   const schema = input.signals.sqlSchema;
@@ -1017,7 +1027,7 @@ function addPostgrestDoors(input: BuildInput, add: (finding: EndpointFinding) =>
 
     const site: CodeSite = {
       path: table.path,
-      line: 1,
+      line: table.line,
       nodeId: null,
       snippet: table.rlsEnabled
         ? `${bare} · row level security enabled`
@@ -1149,6 +1159,7 @@ function applyGuards(
   handoffs: RouterHandoffFinding[],
 ): void {
   const byFile = new Map<string, GuardFinding[]>();
+  const byHandler = new Map<string, GuardFinding[]>();
   const matchers: GuardFinding[] = [];
 
   const mountedAt = mountGraph(builds, mounts);
@@ -1164,6 +1175,11 @@ function applyGuards(
     const list = byFile.get(file);
     if (list) list.push(guard);
     else byFile.set(file, [guard]);
+    if (guard.nodeId && guard.scope === 'node') {
+      const entries = byHandler.get(guard.nodeId);
+      if (entries) entries.push(guard);
+      else byHandler.set(guard.nodeId, [guard]);
+    }
   }
 
   const above = registeredAboveTheGate(mountedAt, builds, handoffs);
@@ -1179,11 +1195,16 @@ function applyGuards(
     // APP_GUARD means, and immich's 46 unresolved-prefix routes are exactly as
     // behind its global AuthGuard as the 224 readable ones. HTTP routes only —
     // a server action or an IPC channel is not what a route middleware serves.
-    const covers = (guard: GuardFinding): boolean =>
-      onRouter(endpoint, guard) &&
-      (addressable
+    const nextCoverage = (guard: GuardFinding) => guard.matchers.map((matcher) => nextMatcherCoverage(matcher, route));
+    const covers = (guard: GuardFinding): boolean => {
+      if (guard.nextMiddleware) {
+        return (endpoint.kind === 'http-route' || endpoint.kind === 'webhook') &&
+          endpoint.meta.framework === 'Next.js' && nextCoverage(guard).some((coverage) => coverage !== 'none');
+      }
+      return onRouter(endpoint, guard) && (addressable
         ? guard.matchers.some((matcher) => matcherMatches(matcher, route as string) || isCatchAllMatcher(matcher))
         : endpoint.kind === 'http-route' && guard.matchers.some(isCatchAllMatcher));
+    };
 
     // Asked once, and answered for the whole endpoint rather than for one of the ways
     // its check reaches it. `app.use(requireAuth)` in the file that also *defines*
@@ -1231,11 +1252,25 @@ function applyGuards(
       }
     }
 
+    // The reference walk says a handler *mentions* a check somewhere — not that the check
+    // runs first. For Express, Fastify, Hono and Koa doors, whose handlers are read with the
+    // stop-the-caller rule (the top of the handler, and the project functions called there,
+    // two hops deep), that rule is the evidence. A sign-in handler calling `unauthorized(c)`
+    // after a wrong password, or any handler calling it after it has already written, is not
+    // checked — and only stopped looking so once inline handlers got boxes of their own.
+    const readByStops = /^(Express|Fastify|Hono|Koa)$/.test(endpoint.meta.framework) && endpoint.kind === 'http-route';
     for (const handlerId of endpoint.handlerIds) {
       // A reference out of the *scope* a route was registered in is not a reference out
       // of its handler (#255). `mountAdmin` imports `requireAdmin` for the door on the
       // line above; the door below it references nothing and is guarded by nothing.
-      if (endpoint.scopeIds.has(handlerId)) continue;
+      if (endpoint.scopeIds.has(handlerId) || readByStops) continue;
+      if (endpoint.meta.nextMetadata === 'function') {
+        // The metadata file can re-export a handler. Match that handler's own
+        // checks even when the public route and the implementation are in different files.
+        for (const guard of byHandler.get(handlerId) ?? []) {
+          if (!gated.has(head(guard.guard.name))) pushGuard(endpoint, guard.guard);
+        }
+      }
       for (const hop of reached.get(handlerId) ?? []) {
         const through = guardThroughHops(hop);
         if (gated.has(head(through.name))) continue;
@@ -1255,7 +1290,9 @@ function applyGuards(
       }
       // An app-wide check that waves this door through by name (a `PUBLIC` set in an `onRequest` hook).
       // The door is open on purpose, and the allow-list line is its receipt.
-      if (guard.except && addressable && guard.except.some((entry) => allowCovers(entry, route as string))) {
+      const partial = guard.nextMiddleware &&
+        (guard.exceptUnread || !nextCoverage(guard).includes('all'));
+      if (!partial && guard.except && addressable && guard.except.some((entry) => allowCovers(entry, route as string))) {
         if (!endpoint.meta.declaredInTest) {
           const at = guard.exceptAt ?? { path: guard.guard.path ?? '', line: guard.guard.line ?? 1 };
           endpoint.meta.allowListed ??= { path: at.path, line: at.line, nodeId: null, check: guard.guard.name };
@@ -1264,13 +1301,16 @@ function applyGuards(
       }
       // An app-wide check that lets some requests through on a condition App Atlas could
       // not read. Whether this door is one of them is not known, so it is not checked.
-      if (guard.exceptUnread) {
+      if (guard.exceptUnread || partial) {
+        // An unread step only stands in front of the doors registered after it.
+        if (guard.unreadStep && above(endpoint, guard)) continue;
         if (!endpoint.meta.declaredInTest) {
           endpoint.meta.gateUnclear ??= {
             path: guard.guard.path ?? '',
             line: guard.guard.line ?? 1,
             nodeId: null,
             check: guard.guard.name,
+            ...(guard.unreadStep ? { unread: true } : {}),
           };
         }
         continue;
@@ -1922,6 +1962,17 @@ function guardConfidence(endpoint: MergedEndpoint, guard: GuardFinding): Confide
     if (!endpoint.scopeIds.has(guard.nodeId)) return 'certain';
     return null;
   }
+  // A door whose handler is pinned to a function of its own (an inline handler with its
+  // own box, or a named handler) takes a check only by a route the code shows: written in
+  // that function, handed to the registration, `use`d on its router, or reached through a
+  // call. A check-shaped call somewhere else in the registering file is none of those —
+  // `deny(res)` inside an `app.use` that waves every GET through was lent to the GET doors
+  // below it as a check the moment those doors stopped being "the whole file".
+  // Asked only of the routers whose registrations this pass pins (Next.js and the
+  // decorator frameworks keep the rule they had).
+  const pinned = /^(Express|Fastify|Hono|Koa)$/.test(endpoint.meta.framework) && endpoint.handlerIds.size > 0 &&
+    [...endpoint.handlerIds].every((id) => !endpoint.scopeIds.has(id) && !id.startsWith('file:'));
+  if (pinned && guard.nodeId?.startsWith('file:')) return null;
   // A module-scope check runs for everything the file declares.
   if (guard.nodeId?.startsWith('file:')) return 'likely';
   // We only pinned the handler down as far as its file, so anything in that file may
@@ -1982,6 +2033,16 @@ function pushGuard(endpoint: MergedEndpoint, guard: GuardInfo): void {
       (g.path !== null && g.path === guard.path && g.line !== null && g.line === guard.line),
   );
   if (already) {
+    // The same check, read twice: once as a bare name and once with the line that turns a
+    // stranger away. The reading with the refusal is the one that proves anything, so it
+    // wins whichever arrived first. Order used to decide this by accident — a router's
+    // `router.use('/menu', authenticate(db))` came in as a refusal before the file-wide
+    // name, until inline handlers got boxes of their own and the name arrived first.
+    const proves = (g: GuardInfo) => g.basis === 'refusal' || g.basis === 'library';
+    if (!proves(already) && proves(guard)) {
+      Object.assign(already, guard);
+      return;
+    }
     if (already.confidence === 'likely' && guard.confidence === 'certain') already.confidence = 'certain';
     // Keep the one that shows its working, evidence link and all. A name with a chain on
     // it was found where the refusal lives and says how the route reaches it; a bare one

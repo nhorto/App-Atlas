@@ -125,6 +125,13 @@ export function constantString(node: Node | undefined, depth = 0): string | null
   if (Node.isAsExpression(node) || Node.isParenthesizedExpression(node)) {
     return constantString(node.getExpression(), depth + 1);
   }
+  // `` `${BASE}/${model}:generateContent` `` with `BASE` a constant URL: the template opens
+  // with the constant, so its fixed prefix is the constant plus the text up to the next gap.
+  if (Node.isTemplateExpression(node)) {
+    const first = node.getTemplateSpans()[0];
+    const value = first ? constantString(first.getExpression(), depth + 1) : null;
+    return value ? value + first.getLiteral().getLiteralText() : null;
+  }
   if (Node.isIdentifier(node)) {
     return constantString(constantValue(node), depth + 1);
   }

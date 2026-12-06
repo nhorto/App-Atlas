@@ -114,7 +114,9 @@ test('the set-aside leaves the denominator, and is said out loud rather than ded
   assert.equal(stats.routes, 9, 'every door is still on the map and still counted');
   assert.equal(stats.testRoutes, 5);
   const headline = authHeadline(stats);
-  assert.equal(headline?.headline, "4 doors: 0 checked · 1 open on purpose · 3 couldn't tell · 0 open");
+  // `/events` and `/telemetry` answer `res.json([])` to everyone: a fixed reply, open on
+  // purpose since Week 2. The split moved; the denominator and the caveat did not.
+  assert.equal(headline?.headline, "4 doors: 0 checked · 3 open on purpose · 1 couldn't tell · 0 open");
   assert.deepEqual(headline?.caveats, [
     '5 more are declared by the test suite rather than by the app; they are in no number above',
   ]);

@@ -6,6 +6,7 @@
  * functions/types), and produces a complete Atlas. This is the only place that knows
  * the whole pipeline.
  */
+import { markLegacySupabaseJwt, readSecretFindings } from './browser-secrets.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
@@ -13,12 +14,14 @@ import type {
   AtlasEdge,
   AtlasNode,
   AtlasStats,
+  CodeSite,
   EndpointMeta,
   SignInCall,
   Zone,
 } from '../model/types.js';
 import { classifyOpenDoors, isAuthRelevant, tallyOpenDoors } from '../model/exposure.js';
 import { accessGateFor, computeAccess, tallyAccess } from '../model/access.js';
+import { nextStaticMetadata } from './boundaries/next-metadata.js';
 import { loadIntent, verifyIntent } from './intent.js';
 import { authProviderForPackage } from './boundaries/catalog.js';
 import { countStaleDocs } from '../model/staleness.js';
@@ -340,7 +343,8 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
       ? null
       : AnalysisCache.open(rootDir, fingerprintProject(project, TOOL_VERSION, pluginOptions));
   if (cache && caching === 'refresh') cache.clear();
-  const plan = cache?.plan(project.files) ?? null;
+  const next = Boolean(project.signals.nextAppDir || project.signals.nextPagesDir);
+  const plan = cache?.plan(project.files, next ? 3 : 1) ?? null;
 
   const warnings = [...project.warnings];
   const nodes: AtlasNode[] = [];
@@ -461,6 +465,7 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
   // Merged once across every language, so a Python route and a TypeScript route land
   // in the same list rather than two parallel ones.
   if (detectBoundaries) {
+    appendAll(findings, nextStaticMetadata(project));
     const boundary = buildBoundaryGraph({
       findings,
       appId,
@@ -572,10 +577,19 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
   const unreadRouteFindings = findings.filter(
     (f): f is RouteUnreadFinding => f.type === 'route-unread' && !testFiles.has(f.path),
   );
+  const secrets = readSecretFindings(project);
+  markLegacySupabaseJwt(nodes, secrets.legacyPublicJwt);
+  const unreadByFramework = new Map<string, { count: number; first: CodeSite }>();
+  for (const { framework, path, line } of unreadRouteFindings) {
+    const group = unreadByFramework.get(framework);
+    if (group) group.count++;
+    else unreadByFramework.set(framework, { count: 1, first: { path, line, nodeId: null } });
+  }
   const accessGate = accessGateFor(nodes, {
     frameworks: project.frameworks,
     unreadFrameworks: frameworksWithoutRouteReader(project.frameworks),
     unreadRoutes: unreadRouteFindings.length,
+    unreadByFramework,
     firstUnreadRoute: unreadRouteFindings[0]
       ? { path: unreadRouteFindings[0].path, line: unreadRouteFindings[0].line, nodeId: null }
       : null,
@@ -647,12 +661,14 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
       // this is here to make possible rather than a substitute for it.
       ...(commit ? { vcs: { commit } } : {}),
       ...(intent ? { intentFile: { ...intent, problems: intentProblems } } : {}),
+      ...(secrets.findings.length ? { secretFindings: secrets.findings } : {}),
       warnings,
     },
     nodes: nodes.sort((a, b) => a.id.localeCompare(b.id)),
     edges: liveEdges.sort((a, b) => a.id.localeCompare(b.id)),
   };
 
+  secrets.redact(atlas);
   return { atlas, project };
 }
 

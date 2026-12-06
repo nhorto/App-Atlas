@@ -79,6 +79,8 @@ export interface BoundaryInput {
   signals: ProjectSignals;
   /** Maps a syntax node to the atlas node that contains it. */
   enclosing(node: Node): string;
+  /** Maps a declaration in any file of the project to its atlas node, when it has one. */
+  declaredId?(node: Node): string | null;
 }
 
 export function detectBoundaries(input: BoundaryInput): BoundaryFinding[] {
@@ -100,6 +102,7 @@ export function detectBoundaries(input: BoundaryInput): BoundaryFinding[] {
     packages,
     locals: buildLocals(input.sf, imports),
     enclosing: input.enclosing,
+    ...(input.declaredId ? { declaredId: input.declaredId } : {}),
     site: (node, snippet) => ({
       path: input.ref.relPath,
       line: node.getStartLineNumber(),

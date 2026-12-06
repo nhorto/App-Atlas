@@ -8,6 +8,9 @@
  * See SPEC.md section 5.4.
  */
 
+import type { SupabaseFunctionEvidence } from './supabase-functions.js';
+import type { TableRules, WritableEntitlement } from './tables.js';
+
 /** Every kind of thing an atlas can contain. */
 export type NodeKind =
   | 'app'
@@ -200,6 +203,10 @@ export interface TypeMeta {
    * created in a dashboard may well be protected by policies we never saw.
    */
   rls?: TableRlsInfo;
+  /** What Supabase migrations allow for each table operation. */
+  tableRules?: TableRules;
+  /** Owner-editable columns used to decide access to other data. */
+  writableEntitlements?: WritableEntitlement[];
 }
 
 /** What the migrations say protects a table's rows. */
@@ -442,6 +449,10 @@ export interface SignInCall {
 }
 
 export interface EndpointMeta {
+  /** Caller checks and reachable effects inside a Supabase handler. */
+  supabaseFunction?: SupabaseFunctionEvidence;
+  /** The repo uses the legacy public JWT that the platform's gateway accepts. */
+  supabaseLegacyPublicJwt?: boolean;
   endpointKind: EndpointKind;
   /** GET/POST/… where the boundary has a verb. */
   method: string | null;
@@ -517,6 +528,8 @@ export interface EndpointMeta {
    * decisions on the worry list. Neither is what the author wrote down.
    */
   declaredPublic?: boolean;
+  /** The App Router serves this metadata file directly or generates it from a function. */
+  nextMetadata?: 'static' | 'function';
   /**
    * The suite declared this door, not the app (#247). Nobody can knock on it: it exists
    * for the length of a test run, inside a server the harness stood up.
@@ -559,7 +572,11 @@ export interface EndpointMeta {
    * An app-wide check covers this door, but it lets some requests through on a condition
    * App Atlas could not read, so whether this door is one of them is unknown.
    */
-  gateUnclear?: CodeSite & { check: string };
+  gateUnclear?: CodeSite & {
+    check: string;
+    /** It was not recognised as a check at all: a step in front of the door that can answer by itself. */
+    unread?: boolean;
+  };
   /**
    * The functions the handler calls first, before it writes anything or returns — what
    * `atlas.json`'s `guards` list is matched against. Names as written: `requireAgent`.
@@ -567,11 +584,22 @@ export interface EndpointMeta {
   firstCalls?: string[];
   /**
    * The code answering this door was only pinned down to the scope that registered it
-   * (an inline handler inside a file or a setup function), not to a function of its own.
+   * (the file or setup function), not to a function of its own. Since Week 2 an inline
+   * handler gets a box of its own and a named one is found wherever it is declared, so
+   * this is left for what is still out of reach — a handler inside a wrapper that might
+   * decide who gets in (`withAccount(async (req, res) => …)`), or one built at runtime.
    * What that scope does is not what this door does, so a door like this is never
    * called open — only checked, open on purpose, or couldn't tell.
    */
   handlerIsScope?: boolean;
+  /**
+   * What the handler was seen to do with the request, read when it was pinned down to a
+   * function of its own (see `analyze/boundaries/handlerfacts.ts`). Only ever used to
+   * choose between "open on purpose", the wording of a red door, and "couldn't tell".
+   */
+  handlerFacts?: HandlerFacts;
+  /** Rate limiters handed to the route in front of the handler (`aiLimit`). */
+  limits?: RouteLimit[];
   /** Cron expression, when a scheduler is what knocks. */
   schedule?: string;
   /** Only on the single `env` endpoint. */
@@ -607,6 +635,46 @@ export interface StoreMeta {
   reads: number;
   writes: number;
   sites: CodeSite[];
+}
+
+/** What a door's handler was seen to do with the request. */
+export interface HandlerFacts {
+  /**
+   * Whether the handler — or a project function it hands the request to, up to three
+   * calls deep — reads the address's parameters, the query string or the body. Headers
+   * and cookies don't count: that is how a caller says who they are. `unknown` when the
+   * request went somewhere App Atlas couldn't follow.
+   */
+  input: 'none' | 'some' | 'unknown';
+  /**
+   * The reply, when all the handler answers with is what the caller's own sign-in gave
+   * back — `return c.json({ person: p ? toPerson(p) : null })` after
+   * `const p = await currentPerson(c)`. Only set when `input` is `none`.
+   */
+  selfOnly?: CodeSite;
+  /**
+   * A user id taken from the request (`:userId`, `body.userId`, `?userId=`) that reaches
+   * a database call, in the handler or in a function it passes the id to (two calls deep).
+   * `table` is the table that call names, when it names one.
+   */
+  owner?: { name: string; table: string | null; writes: boolean; site: CodeSite };
+  /** Answers everyone with the same literal reply (or a fixed file), and calls nothing of the project's. */
+  fixedReply?: boolean;
+  /**
+   * The whole handler hands the raw request to a library's own request handler —
+   * `(c) => auth.handler(c.req.raw)`, which is how Better Auth mounts itself. What it was
+   * handed to, as written.
+   */
+  handsOff?: string;
+}
+
+/** A rate limiter handed to a route: `aiLimit`, built by `rateLimit({ windowMs, max })`. */
+export interface RouteLimit {
+  /** As written in the registration. */
+  name: string;
+  /** Calls one visitor may make in a day, when the limiter's settings could be read. */
+  perDay: number | null;
+  site: CodeSite;
 }
 
 /** meta for kind === 'zone' (the two boundary containers) */
@@ -911,7 +979,18 @@ export interface AtlasCoverage {
   unreadFormats: { ext: string; count: number }[];
 }
 
+/** The name and location of a credential reference that needs review. */
+export interface SecretFinding {
+  name: string;
+  kind: 'browser-secret-reference' | 'source-literal';
+  path: string;
+  line: number;
+}
+
+/** A portable record of which code this atlas covers and what it found. */
 export interface AtlasMeta {
+  /** A credential name or literal kind and its location. Values are never stored. */
+  secretFindings?: SecretFinding[];
   /** Bumped when the on-disk shape changes incompatibly. */
   formatVersion: number;
   toolVersion: string;
