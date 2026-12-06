@@ -16,8 +16,14 @@ import type { RankedFile } from './rank.js';
 import type { ChangeReport } from './changes.js';
 import { findUnimported } from './unimported.js';
 import type { UnimportedView } from './unimported.js';
+import { isMapPlumbing, mapFacts, type MapMark } from './map.js';
 
 export interface LevelNode extends AtlasNode {
+  /** Reading cues and default visibility for the Files view. */
+  mapMark?: MapMark;
+  plumbing?: boolean;
+  /** Folder previews to show while config, tests, and generated files are hidden. */
+  appPreview?: string[];
   childCount: number;
   drillable: boolean;
   /** Connections to things outside the level currently on screen. */
@@ -58,6 +64,7 @@ export interface OutsideFlow {
  */
 export interface OutsideNeighbor {
   node: AtlasNode;
+  mapMark?: MapMark;
   flows: OutsideFlow[];
   total: number;
 }
@@ -82,8 +89,9 @@ export interface NeighborLink {
 
 export interface NodeView {
   node: AtlasNode;
+  mapMark?: MapMark;
   breadcrumb: AtlasNode[];
-  children: AtlasNode[];
+  children: (AtlasNode & { plumbing?: boolean })[];
   incoming: NeighborLink[];
   outgoing: NeighborLink[];
   incomingTotal: number;
@@ -143,11 +151,14 @@ export class AtlasGraph {
   private readonly incoming = new Map<string, AtlasEdge[]>();
   private readonly outgoing = new Map<string, AtlasEdge[]>();
   private readonly pathCache = new Map<string, string[]>();
+  private readonly fileVisibility = new Map<string, boolean>();
+  private readonly mapFacts: ReturnType<typeof mapFacts>;
   /** Built on the first stack-frame lookup and kept; most runs never ask for it. */
   private pathIndex: Map<string, AtlasNode[]> | null = null;
 
   constructor(atlas: Atlas) {
     this.meta = atlas.meta;
+    this.mapFacts = mapFacts(atlas.meta);
     for (const node of atlas.nodes) this.nodes.set(node.id, node);
 
     for (const node of atlas.nodes) {
@@ -237,6 +248,18 @@ export class AtlasGraph {
     return this.children.get(id) ?? [];
   }
 
+  /** A folder can be hidden only when everything under it can be hidden. */
+  private isPlumbing(node: AtlasNode): boolean {
+    const cached = this.fileVisibility.get(node.id);
+    if (cached !== undefined) return cached;
+    const kids = this.childrenOf(node.id);
+    const hidden = node.kind === 'module'
+      ? kids.length > 0 && kids.every((child) => this.isPlumbing(child))
+      : isMapPlumbing(node, this.mapFacts.mark(node));
+    this.fileVisibility.set(node.id, hidden);
+    return hidden;
+  }
+
   /** One screen's worth of graph: the children of `levelId` and the edges between them. */
   getLevel(levelId: string): LevelView {
     const self = this.nodes.get(levelId) ?? null;
@@ -264,7 +287,7 @@ export class AtlasGraph {
       if (!world || world.id === levelId || visibleIds.has(world.id)) return;
       let entry = outside.get(world.id);
       if (!entry) {
-        entry = { node: world, flows: [], total: 0 };
+        entry = { node: world, mapMark: this.mapFacts.mark(world), flows: [], total: 0 };
         outside.set(world.id, entry);
       }
       entry.total += weight;
@@ -302,13 +325,17 @@ export class AtlasGraph {
 
     const nodes: LevelNode[] = visible.map((node) => {
       const kids = this.childrenOf(node.id);
+      const orderedKids = [...kids].sort(compareForDisplay);
       return {
         ...node,
+        mapMark: this.mapFacts.mark(node),
+        plumbing: this.isPlumbing(node),
+        appPreview: orderedKids.filter((kid) => !this.isPlumbing(kid)).slice(0, 5).map((kid) => kid.name),
         childCount: kids.length,
         drillable: CONTAINER_KINDS.has(node.kind) && kids.length > 0,
         outsideIn: outsideIn.get(node.id) ?? 0,
         outsideOut: outsideOut.get(node.id) ?? 0,
-        preview: [...kids].sort(compareForDisplay).slice(0, 5).map((k) => k.name),
+        preview: orderedKids.slice(0, 5).map((k) => k.name),
       };
     });
 
@@ -371,8 +398,10 @@ export class AtlasGraph {
 
     return {
       node,
+      mapMark: this.mapFacts.mark(node),
       breadcrumb: this.breadcrumb(id),
-      children: [...this.childrenOf(id)].sort(compareForDisplay).slice(0, 300),
+      children: [...this.childrenOf(id)].sort(compareForDisplay).slice(0, 300)
+        .map((child) => ({ ...child, plumbing: this.isPlumbing(child) })),
       incoming,
       outgoing,
       incomingTotal: incomingAll.length,
