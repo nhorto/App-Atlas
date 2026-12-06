@@ -256,6 +256,24 @@ function paidSdk(call: CallExpression): string | undefined {
   return undefined;
 }
 
+/**
+ * Whether a database call is pointed at a user the caller named: its chain filters on a
+ * user column (`.eq('user_id', userId)`, `.eq('email', email)`) with a value taken from the
+ * request's body or address. That is the shape where whoever sends the request picks whose
+ * rows are changed — recorded on the effect so the report can say "for any user they name".
+ */
+function filtersOnSuppliedUser(call: CallExpression): boolean {
+  const chain = call.getFirstAncestor((ancestor) => Node.isAwaitExpression(ancestor)) ?? call.getParent();
+  if (!chain) return false;
+  return chain.getDescendantsOfKind(SyntaxKind.CallExpression).some((item) => {
+    if (!/\.(?:eq|match)$/.test(item.getExpression().getText())) return false;
+    const [column, value] = item.getArguments();
+    if (!column || !value || !/^['"](?:user_?id|owner_?id|user_email|email|id)['"]$/.test(column.getText())) return false;
+    const source = suppliedText(value);
+    return IDENTITY_VALUE.test(source) && /\.json\(|searchParams|\.query\b/.test(source);
+  });
+}
+
 function effectOf(call: CallExpression, ctx: DetectorContext): (SupabaseEffect & { privileged?: boolean }) | undefined {
   const callee = call.getExpression();
   const text = callee.getText();
@@ -279,7 +297,9 @@ function effectOf(call: CallExpression, ctx: DetectorContext): (SupabaseEffect &
   if (!from || !Node.isPropertyAccessExpression(fromMethod) || !supabaseClient(fromMethod.getExpression())) return undefined;
   const privileged = serviceClient(fromMethod.getExpression());
   const target = textValue(from.getArguments()[0]) ?? 'the database';
-  if (verb !== 'select') return { kind: 'write', target, site: ctx.site(call, 'Supabase write'), privileged };
+  if (verb !== 'select') {
+    return { kind: 'write', target, site: ctx.site(call, 'Supabase write'), privileged, ...(filtersOnSuppliedUser(call) ? { anyUserId: true } : {}) };
+  }
   // A select used to look up a role is not itself a disclosure. Only follow
   // rows scoped with a supplied identity when the selected result is returned.
   const binding = call.getFirstAncestorByKind(SyntaxKind.VariableDeclaration)?.getNameNode();
@@ -292,7 +312,8 @@ function effectOf(call: CallExpression, ctx: DetectorContext): (SupabaseEffect &
     (item.getPropertyNameNode() ?? item.getNameNode()).getText() === 'data').map((item) => item.getName()) : [binding.getText()]);
   if (selected.some((name) => /^\w+$/.test(name) && block.getDescendantsOfKind(SyntaxKind.ReturnStatement).some((ret) =>
     /(?:Response|json)\(/.test(ret.getText()) && new RegExp(`\\b${name}\\b`).test(ret.getText())))) {
-    return { kind: 'read', target, site: ctx.site(call, 'Supabase read'), privileged };
+    // Only reads scoped by an identity the request supplied get here, so the caller chose whose rows these are.
+    return { kind: 'read', target, site: ctx.site(call, 'Supabase read'), privileged, anyUserId: true };
   }
   return undefined;
 }
@@ -372,7 +393,7 @@ export function readSupabaseFunction(handler: Node | undefined, ctx: DetectorCon
       if (effect) {
         observed.push(gate);
         if (!gate && effect.privileged !== false) {
-          open.push({ kind: effect.kind, target: effect.target, site: site(call) });
+          open.push({ kind: effect.kind, target: effect.target, site: site(call), ...(effect.anyUserId ? { anyUserId: true } : {}) });
         }
       }
       const helper = functionBody(callee);

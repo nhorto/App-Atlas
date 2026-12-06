@@ -20,7 +20,7 @@ import type {
   Zone,
 } from '../model/types.js';
 import { classifyOpenDoors, isAuthRelevant, tallyOpenDoors } from '../model/exposure.js';
-import { accessGateFor, computeAccess, tallyAccess } from '../model/access.js';
+import { accessGateFor, computeAccess, tableEntryMatches, tallyAccess } from '../model/access.js';
 import { nextStaticMetadata } from './boundaries/next-metadata.js';
 import { loadIntent, verifyIntent } from './intent.js';
 import { authProviderForPackage } from './boundaries/catalog.js';
@@ -601,6 +601,16 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
   for (const [id, access] of computeAccess(nodes, liveEdges, { gate: accessGate, intent })) {
     const node = byId.get(id);
     if (node) node.meta.access = access;
+  }
+  // Tables the owner says are shared on purpose. Stamped on the table, not decided here:
+  // the rules are still read and kept, and the report shows the owner's reason instead
+  // of raising them.
+  for (const [entry, reason] of Object.entries(intent?.tables ?? {})) {
+    for (const node of nodes) {
+      if (node.kind === 'type' && node.meta.typeKind === 'table' && tableEntryMatches(entry, node.name)) {
+        node.meta.sharedOnPurpose = { reason, file: intent!.path };
+      }
+    }
   }
   const intentProblems = [...intentWarnings, ...(intent ? verifyIntent(intent, nodes) : [])];
   warnings.unshift(...intentProblems);

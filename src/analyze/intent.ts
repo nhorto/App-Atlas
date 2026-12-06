@@ -6,7 +6,8 @@
  * {
  *   "guards": ["requireAgent", "requireOrch", "requirePerson"],
  *   "public": ["/api/auth/*", "/api/e/:token"],
- *   "intended": { "GET /api/me": "Returns null when signed out; that is fine." }
+ *   "intended": { "GET /api/me": "Returns null when signed out; that is fine." },
+ *   "tables": { "menu": "The menu is meant to be read by anyone." }
  * }
  * ```
  *
@@ -19,7 +20,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { IntentFile } from '../model/access.js';
-import { patternMatches } from '../model/access.js';
+import { patternMatches, tableEntryMatches } from '../model/access.js';
 import type { AtlasNode, EndpointMeta } from '../model/types.js';
 import { toPosix } from '../util/paths.js';
 
@@ -29,6 +30,9 @@ import { toPosix } from '../util/paths.js';
  * export App Atlas writes for itself.
  */
 export const INTENT_FILE = 'atlas.json';
+
+/** The keys App Atlas reads in `atlas.json`. A file with none of them is somebody else's. */
+const KNOWN_KEYS = ['guards', 'public', 'intended', 'tables'];
 
 /**
  * The result of looking for `atlas.json`: the usable part of the file, or nothing, and
@@ -81,7 +85,7 @@ export function parseIntent(raw: unknown, shown: string): LoadedIntent {
   }
   const obj = raw as Record<string, unknown>;
   // Somebody else's `atlas.json` (a MongoDB Atlas config, say) is not ours to complain about.
-  if (!['guards', 'public', 'intended'].some((key) => key in obj)) return { intent: null, warnings: [] };
+  if (!KNOWN_KEYS.some((key) => key in obj)) return { intent: null, warnings: [] };
   const strings = (key: string): string[] => {
     const value = obj[key];
     if (value === undefined) return [];
@@ -93,27 +97,30 @@ export function parseIntent(raw: unknown, shown: string): LoadedIntent {
   };
   const guards = strings('guards');
   const publicPaths = strings('public');
-  let intended: Record<string, string> = {};
-  if (obj.intended !== undefined) {
-    const value = obj.intended;
+  const reasons = (key: string, what: string): Record<string, string> => {
+    const value = obj[key];
+    if (value === undefined) return {};
     if (!value || typeof value !== 'object' || Array.isArray(value) || Object.values(value).some((v) => typeof v !== 'string')) {
-      warnings.push(`${shown}: "intended" should map a door to the reason it is open, so it was ignored`);
-    } else {
-      intended = value as Record<string, string>;
+      warnings.push(`${shown}: "${key}" should map ${what}, so it was ignored`);
+      return {};
     }
-  }
+    return value as Record<string, string>;
+  };
+  const intended = reasons('intended', 'a door to the reason it is open');
+  const tables = reasons('tables', 'a table to the reason its rows are shared');
   for (const key of Object.keys(obj)) {
-    if (!['guards', 'public', 'intended', '$schema'].includes(key)) {
-      warnings.push(`${shown}: "${key}" is not something App Atlas reads (it knows guards, public and intended)`);
+    if (![...KNOWN_KEYS, '$schema'].includes(key)) {
+      warnings.push(`${shown}: "${key}" is not something App Atlas reads (it knows guards, public, intended and tables)`);
     }
   }
-  return { intent: { path: shown, guards, public: publicPaths, intended }, warnings };
+  return { intent: { path: shown, guards, public: publicPaths, intended, tables }, warnings };
 }
 
 /**
  * The entries that match nothing in this run — "atlas.json says requireFoo is a check,
  * but no handler calls it", "atlas.json says /api/old is public, but no door is at that
- * address". Worked out after the doors are known, every run, so an entry that went stale
+ * address", "atlas.json says the menu table is shared on purpose, but there is no such
+ * table". Worked out after the doors are known, every run, so an entry that went stale
  * when the code moved is said out loud rather than trusted.
  */
 export function verifyIntent(intent: IntentFile, nodes: AtlasNode[]): string[] {
@@ -139,6 +146,12 @@ export function verifyIntent(intent: IntentFile, nodes: AtlasNode[]): string[] {
       warnings.push(`${intent.path} explains ${pattern}, but no door matches it`);
     }
   }
+  const tables = nodes.filter((node) => node.kind === 'type' && node.meta.typeKind === 'table').map((node) => node.name);
+  for (const entry of Object.keys(intent.tables ?? {})) {
+    if (!tables.some((table) => tableEntryMatches(entry, table))) {
+      warnings.push(`${intent.path} says the ${entry} table is shared on purpose, but App Atlas found no table by that name`);
+    }
+  }
   return warnings;
 }
 
@@ -152,13 +165,13 @@ export interface IntentWrite {
 
 /**
  * Records one "This is intended" in `atlas.json`: a door with its reason, a guard name,
- * or a public pattern. Used by `app-atlas intend`, the browser's button and the MCP
+ * a public pattern, or a table whose rows are shared on purpose (with its reason). Used by `app-atlas intend`, the browser's button and the MCP
  * tool, so all three write the file the same way.
  *
  * It edits the file the analysis would read (the app's folder first, then the repo
  * root), and creates one in the app's folder when there is none. Keys App Atlas doesn't
  * own are kept as they were, because the file is the owner's, and an existing reason for
- * the same door is replaced rather than duplicated. It refuses, with a plain message, a
+ * the same door (or table) is replaced rather than duplicated. It refuses, with a plain message, a
  * file that isn't a JSON object rather than overwrite something it doesn't understand.
  *
  * Writing the file is the whole job: the next analysis reads it and verifies it against
@@ -166,7 +179,7 @@ export interface IntentWrite {
  */
 export function writeIntent(
   scopeRoot: string,
-  action: { key: 'intended' | 'guards' | 'public'; value: string; reason?: string },
+  action: { key: 'intended' | 'guards' | 'public' | 'tables'; value: string; reason?: string },
   repoRoot?: string | null,
 ): IntentWrite {
   const candidates = [scopeRoot, ...(repoRoot && path.resolve(repoRoot) !== path.resolve(scopeRoot) ? [repoRoot] : [])];
@@ -182,12 +195,17 @@ export function writeIntent(
   const value = action.value.trim();
   if (!value) throw new Error('Nothing to record: the entry is empty');
   let changed = false;
-  if (action.key === 'intended') {
+  if (action.key === 'intended' || action.key === 'tables') {
     const reason = (action.reason ?? '').trim();
-    if (!reason) throw new Error(`Say why ${value} is open on purpose; the reason is what a reader sees`);
-    const intended = (obj.intended && typeof obj.intended === 'object' && !Array.isArray(obj.intended) ? obj.intended : {}) as Record<string, string>;
-    if (intended[value] !== reason) {
-      obj.intended = { ...intended, [value]: reason };
+    if (!reason) {
+      throw new Error(action.key === 'tables'
+        ? `Say why the ${value} table is shared on purpose; the reason is what a reader sees`
+        : `Say why ${value} is open on purpose; the reason is what a reader sees`);
+    }
+    const current = obj[action.key];
+    const map = (current && typeof current === 'object' && !Array.isArray(current) ? current : {}) as Record<string, string>;
+    if (map[value] !== reason) {
+      obj[action.key] = { ...map, [value]: reason };
       changed = true;
     }
   } else {

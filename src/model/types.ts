@@ -207,6 +207,13 @@ export interface TypeMeta {
   tableRules?: TableRules;
   /** Owner-editable columns used to decide access to other data. */
   writableEntitlements?: WritableEntitlement[];
+  /**
+   * The project's `atlas.json` says this table is shared on purpose (`"tables": { "menu":
+   * "the menu is public" }`), with the owner's reason and where the file is. Set by the
+   * analyzer on every run from the file; the report then stops raising the table's broad
+   * row rules and shows the reason instead. The rules themselves are still read and kept.
+   */
+  sharedOnPurpose?: { reason: string; file: string };
 }
 
 /** What the migrations say protects a table's rows. */
@@ -334,6 +341,33 @@ export interface DoorAccess {
    * than its evidence (#116).
    */
   matched?: boolean;
+  /**
+   * What the door does that matters, as far as the analyzer followed it — set on `open`
+   * doors, and on `unknown` ones whenever the walk reached a real effect before it ran
+   * out of certainty. The report reads this, never the wording of `reason`, to decide
+   * which of the six questions a door answers: a paid service is "can someone run up
+   * your bill", a user id the caller chooses is "can one user reach another's data".
+   *
+   *   - `kind`: `write` (changes stored data), `read` (reads it) or `paid` (calls a
+   *     service that costs money or acts in the owner's name).
+   *   - `target`: the table, store or service, as a reader would name it.
+   *   - `anyUserId`: the caller picks whose records it touches — a user id (or email)
+   *     taken from the request reaches the effect and nothing checks it is their own.
+   */
+  effect?: DoorEffect;
+  /**
+   * For `unknown`: the check-like function the path calls first that App Atlas couldn't
+   * read far enough to see refuse anybody (`requireTeam`). It is the name an agent should
+   * read, and the one "This is intended" would record as the project's own check.
+   */
+  unreadCheck?: string;
+}
+
+/** What a door does that matters: see `DoorAccess.effect`. */
+export interface DoorEffect {
+  kind: 'write' | 'read' | 'paid';
+  target: string;
+  anyUserId?: boolean;
 }
 
 /**
@@ -1052,7 +1086,7 @@ export interface AtlasMeta {
    * The project's `atlas.json`, when it has one: where it is and what in it matched
    * nothing this run (those lines are also first among `warnings`).
    */
-  intentFile?: { path: string; guards: string[]; public: string[]; intended: Record<string, string>; problems: string[] };
+  intentFile?: { path: string; guards: string[]; public: string[]; intended: Record<string, string>; tables?: Record<string, string>; problems: string[] };
   /** Non-fatal problems worth surfacing in the UI. */
   warnings: string[];
 }

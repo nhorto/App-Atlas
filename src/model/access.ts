@@ -37,6 +37,7 @@ import type {
   AtlasNode,
   CodeSite,
   DoorAccess,
+  DoorEffect,
   EndpointMeta,
   GuardInfo,
   ServiceMeta,
@@ -59,6 +60,23 @@ export interface IntentFile {
   public: string[];
   /** One door each, with the reason it is open on purpose: `"GET /api/me": "…"`. */
   intended: Record<string, string>;
+  /**
+   * Tables whose rows are shared on purpose, with the reason: `"menu": "the menu is
+   * public"`. A table's name, with or without its schema (`tasks` or `app.tasks`). Read
+   * by the report, which stops raising that table's broad row rules — the answer to a
+   * couldn't-tell like "anyone can read every row in menu" that only the owner can give.
+   */
+  tables: Record<string, string>;
+}
+
+/**
+ * Whether an `atlas.json` table entry names this table: its full name (`app.tasks`), or
+ * its name without the schema (`tasks`), which is how a person would write it.
+ */
+export function tableEntryMatches(entry: string, table: string): boolean {
+  const wanted = entry.trim().toLowerCase();
+  const name = table.toLowerCase();
+  return wanted === name || wanted === name.slice(name.lastIndexOf('.') + 1);
 }
 
 /** Frameworks whose routing App Atlas reads closely enough to ever call a door open. */
@@ -72,7 +90,7 @@ const OPEN_CAPABLE = new Set(['Express', 'Fastify', 'Hono', 'Koa', 'Next.js', 'N
 const TRIAL_CALLS_PER_DAY = 20;
 
 /** Calls that only open a connection to a store, which is not the line that touches the data. */
-const CLIENT_SETUP = /^(drizzle|createClient|new \w+|\w*[cC]lient\(|getDb|connect|neon|postgres|knex|mongoose\.connect)/;
+const CLIENT_SETUP = /^(drizzle|createClient|new \w+|\w*[cC]lient\(|getDb|connect|neon|postgres|knex|mongoose\.connect)\b/;
 
 /** Services that cost money or send things in the owner's name when called. */
 const PAID_CATEGORIES = new Set(['ai', 'payments', 'email', 'sms']);
@@ -192,6 +210,7 @@ export function computeAccess(
         reason: options.gate.reason ?? "I can't read how this app registers routes yet",
         receipt: access.receipt,
         source: 'code',
+        ...(access.effect ? { effect: access.effect } : {}),
       };
     }
     out.set(node.id, access);
@@ -399,6 +418,7 @@ function decide(
         reason: `a page anyone can open that reads ${effect.target} — couldn't tell whether that data is private`,
         receipt: doorSite ? [doorSite, effect.site] : [effect.site],
         source: 'code',
+        effect: { kind: 'read', target: effect.target },
       };
     }
     return {
@@ -446,12 +466,22 @@ function openOrUnknown(
   const ownerNote = owner
     ? `. It also takes a user id from the request (${owner.name}) and uses it to ${owner.writes ? 'change' : 'read'} ${owner.table ?? 'stored data'} (${where(owner.site)}), and App Atlas couldn't see anything check that id is the caller's own`
     : '';
-  const unknown = (reason: string): DoorAccess => ({
-    verdict: 'unknown',
-    reason: reason + ownerNote,
-    receipt: owner ? [...receipt, owner.site] : receipt,
-    source: 'code',
-  });
+  // The owner shape is the one effect known before the walk below: the id from the request
+  // reaches a store. A walk that finds more replaces it.
+  const ownerEffect: DoorEffect | undefined = owner
+    ? { kind: owner.writes ? 'write' : 'read', target: owner.table ?? 'stored data', anyUserId: true }
+    : undefined;
+  const unknown = (reason: string, extra: { effect?: DoorEffect; unreadCheck?: string } = {}): DoorAccess => {
+    const effect = extra.effect ?? ownerEffect;
+    return {
+      verdict: 'unknown',
+      reason: reason + ownerNote,
+      receipt: owner ? [...receipt, owner.site] : receipt,
+      source: 'code',
+      ...(effect ? { effect } : {}),
+      ...(extra.unreadCheck ? { unreadCheck: extra.unreadCheck } : {}),
+    };
+  };
 
   if (meta.identityOnly) {
     return unknown(`${meta.identityOnly} runs in front of it and reads who is calling, but turns nobody away — couldn't tell whether anything further in does`);
@@ -461,6 +491,7 @@ function openOrUnknown(
       reader.basis === 'name'
         ? `calls ${reader.name}, which is named like a check, but App Atlas couldn't read it to see whether it turns anyone away`
         : `reads who is signed in (${reader.name}) but never turns a signed-out caller away that App Atlas could see`,
+      reader.basis === 'name' ? { unreadCheck: reader.name } : {},
     );
   }
   if (!OPEN_CAPABLE.has(meta.framework)) {
@@ -470,7 +501,7 @@ function openOrUnknown(
   // Atlas couldn't read, or a helper it couldn't follow. Not proof of an open door.
   const suspect = (meta.firstCalls ?? []).find((call) => CHECK_LIKE.test(call.split('.').pop() ?? call));
   if (suspect) {
-    return unknown(`calls ${suspect} first, and App Atlas couldn't follow it far enough to tell whether it turns strangers away`);
+    return unknown(`calls ${suspect} first, and App Atlas couldn't follow it far enough to tell whether it turns strangers away`, { unreadCheck: suspect });
   }
   if (meta.handlerIsScope) {
     return unknown("nothing in the handler turns a stranger away, but App Atlas couldn't follow the handler on its own to see what it does");
@@ -490,6 +521,7 @@ function openOrUnknown(
     return unknown("nothing found turns a stranger away, but App Atlas didn't see it change data, read a store or call a paid service");
   }
   const door = doorLabel(meta, node);
+  const found: DoorEffect = { kind: effect.paid ? 'paid' : effect.reads ? 'read' : 'write', target: effect.target };
   // A rate limiter in front of a paid service bounds the bill, not who gets in. A tight
   // one — a handful of calls per visitor per day — is a free trial somebody chose, and
   // whether it is enough is the owner's call, not something App Atlas can prove.
@@ -497,13 +529,14 @@ function openOrUnknown(
   if (effect.paid && meta.limits?.length) {
     const unread = meta.limits.find((l) => l.perDay === null);
     if (unread) {
-      return unknown(`anyone can make it call ${effect.target}, but a rate limit (${unread.name}, ${where(unread.site)}) stands in front of it and App Atlas couldn't read how tight it is`);
+      return unknown(`anyone can make it call ${effect.target}, but a rate limit (${unread.name}, ${where(unread.site)}) stands in front of it and App Atlas couldn't read how tight it is`, { effect: found });
     }
     const tightest = [...meta.limits].sort((a, b) => (a.perDay ?? 0) - (b.perDay ?? 0))[0];
     if ((tightest.perDay ?? 0) <= TRIAL_CALLS_PER_DAY) {
       return unknown(
         `anyone can make it call ${effect.target}, but only ${tightest.perDay} ${tightest.perDay === 1 ? 'time' : 'times'} a day per visitor ` +
           `(${tightest.name}, ${where(tightest.site)}) — that looks like a free trial on purpose; couldn't tell whether the limit is enough`,
+        { effect: found },
       );
     }
     limitNote = `. Only a rate limit stands in the way (${tightest.name}: about ${tightest.perDay} calls a day per visitor, ${where(tightest.site)}), and a caller with more than one address gets around it`;
@@ -514,6 +547,8 @@ function openOrUnknown(
   if (effect.reads && !effect.paid && !(owner && !owner.writes)) {
     return unknown(
       `anyone can ${meta.method === 'PAGE' ? 'open' : 'send'} ${door} and it will read ${effect.target} (${where(effect.site)}) — couldn't tell whether that data is meant to be public`,
+      // A write the owner id reaches is the more serious shape, and the one the note names.
+      { effect: ownerEffect ?? found },
     );
   }
   // The favorites shape: the user id comes from the request, so the stranger picks whose
@@ -537,6 +572,9 @@ function openOrUnknown(
       `App Atlas followed the code from ${where(doorSite)} to ${where(end)} and nothing stops them${limitNote}`,
     receipt: doorSite ? [doorSite, end] : [end],
     source: 'code',
+    effect: chosen
+      ? { kind: chosen.writes ? 'write' : 'read', target: chosen.table ?? effect.target, anyUserId: true }
+      : found,
   };
 }
 
@@ -848,7 +886,7 @@ export function accessGateFor(nodes: AtlasNode[], facts: GateFacts): AccessGate 
       return {
         readable: false,
         reason:
-          `I found ${framework} and only ${count} ${count === 1 ? 'route' : 'routes'} in ${codeFiles} files, ` +
+          `I found ${framework} and ${count === 0 ? 'no routes' : `only ${count} ${count === 1 ? 'route' : 'routes'}`} in ${codeFiles} files, ` +
           "so I can't read how this app registers routes yet",
       };
     }
