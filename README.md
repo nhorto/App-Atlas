@@ -12,7 +12,7 @@ you can ask your agent to fix.
 
 ## The 30-second check
 
-From a terminal in your app's folder, run this with Node.js 22.5 or later.
+From a terminal in your app's folder, run this with Node.js 22.13 or later.
 
 ```sh
 npx @app-atlas/cli check

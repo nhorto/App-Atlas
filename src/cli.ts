@@ -7,7 +7,7 @@
  * hoisted above every statement written beside it — so neither could live in the
  * command without being too late to work.
  *
- * 1. **Node's version.** `engines` says 22.5 and means it: the atlas is kept in the
+ * 1. **Node's version.** `engines` says 22.13 and means it: the atlas is kept in the
  *    SQLite that ships inside Node, which is what makes installing App Atlas free of
  *    anything that has to compile (M1). `npx` and `npm install` do not enforce
  *    `engines`, so without this the floor was announced by a `node:sqlite` stack trace

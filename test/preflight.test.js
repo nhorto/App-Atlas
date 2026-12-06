@@ -63,7 +63,7 @@ test('an old Node gets a sentence, not a stack trace', async () => {
   // which nobody reads as "my Node is old".
   const { code, stderr } = await withNodeVersion('20.11.0');
   assert.equal(code, 1, 'and it exits non-zero, so a script knows too');
-  assert.match(stderr, /needs Node 22\.5 or newer/);
+  assert.match(stderr, /needs Node 22\.13 or newer/);
   assert.match(stderr, /you have 20\.11\.0/, 'the version they have is named');
   assert.doesNotMatch(stderr, /DatabaseSync|SyntaxError|at .*\.js:\d+/, 'no stack trace survives');
 });
@@ -72,9 +72,9 @@ test('the floor is a floor, not an equality', async () => {
   // 22.4 is below it and 24 is above it. A check written as a string compare would
   // get the second of these wrong, and "24" < "22.5" is exactly the shape of bug that
   // ships quietly.
-  assert.equal((await withNodeVersion('22.4.0')).code, 1);
+  assert.equal((await withNodeVersion('22.12.0')).code, 1, 'node:sqlite still needs a flag on 22.12');
   assert.equal((await withNodeVersion('24.0.0')).code, 0);
-  assert.equal((await withNodeVersion('22.5.0')).code, 0, 'the floor itself is allowed');
+  assert.equal((await withNodeVersion('22.13.0')).code, 0, 'the floor itself is allowed');
 });
 
 // ---------------------------------------------------------------------------
@@ -105,7 +105,10 @@ test('the floor is compared as numbers, not as text', () => {
   // unsupported one — quietly, for everybody, on the day 24 shipped.
   assert.equal(nodeIsTooOld('20.11.0'), true);
   assert.equal(nodeIsTooOld('22.4.9'), true);
-  assert.equal(nodeIsTooOld('22.5.0'), false, 'the floor itself is allowed');
+  assert.equal(nodeIsTooOld('22.5.0'), true, 'node:sqlite needs a flag before 22.13');
+  assert.equal(nodeIsTooOld('22.13.0'), false, 'the floor itself is allowed');
+  assert.equal(nodeIsTooOld('23.3.0'), true, 'the odd line needed the flag until 23.4');
+  assert.equal(nodeIsTooOld('23.4.0'), false);
   assert.equal(nodeIsTooOld('24.0.0'), false);
   assert.equal(nodeIsTooOld('100.0.0'), false);
 });
