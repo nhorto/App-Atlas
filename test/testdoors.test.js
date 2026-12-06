@@ -114,7 +114,7 @@ test('the set-aside leaves the denominator, and is said out loud rather than ded
   assert.equal(stats.routes, 9, 'every door is still on the map and still counted');
   assert.equal(stats.testRoutes, 5);
   const headline = authHeadline(stats);
-  assert.equal(headline?.headline, '4 of 4 routes have no auth check App Atlas can see');
+  assert.equal(headline?.headline, "4 doors: 0 checked · 1 open on purpose · 3 couldn't tell · 0 open");
   assert.deepEqual(headline?.caveats, [
     '5 more are declared by the test suite rather than by the app; they are in no number above',
   ]);
@@ -163,7 +163,13 @@ test('a door the suite declared is set aside, and the count is taken over doors'
   assert.deepEqual(verdicts.map((verdict) => verdict.kind), ['in-test']);
   assert.equal(stats.routes, 2);
   assert.equal(stats.testRoutes, 1);
-  assert.equal(authHeadline(stats)?.headline, 'the one route has an auth check — matched, not proven');
+  const line = authHeadline(stats);
+  assert.equal(line?.headline, "1 door: 1 checked · 0 open on purpose · 0 couldn't tell · 0 open");
+  // Not "matched, not proven" any more: the stop-the-caller rule read the refusal, and
+  // the receipt is the line that turns a stranger away.
+  const admin = guarded.atlas.nodes.find((node) => node.name === 'GET /admin/settings');
+  assert.equal(admin.meta.access.receipt[0].path, 'src/authenticate.ts');
+  assert.match(admin.meta.access.receipt[0].snippet, /401/);
 });
 
 test('the hedge counts the routes the headline is about', () => {

@@ -33,6 +33,7 @@ import {
 } from './http.js';
 import { jobsDetector } from './jobs.js';
 import { outboundDetector } from './outbound.js';
+import { workerCronDetector } from '../wrangler.js';
 import type {
   BoundaryDetector,
   BoundaryFinding,
@@ -60,6 +61,7 @@ const DETECTORS: BoundaryDetector[] = [
   trpcDetector,
   edgeFunctionDetector,
   jobsDetector,
+  workerCronDetector,
   storeDetector,
   outboundDetector,
   authDetector,

@@ -357,6 +357,13 @@ export interface AuthHeadline {
  * whose doors were never looked at.
  */
 export function authHeadline(stats: AtlasStats): AuthHeadline | null {
+  // An atlas written with access verdicts says what those verdicts say, and nothing
+  // older below gets a word in. The rest of this function is the reading of atlases
+  // written before verdicts existed.
+  if (stats.access) {
+    const fromAccess = accessHeadline(stats);
+    if (fromAccess) return fromAccess;
+  }
   const { routes } = stats;
   const open = stats.unprotectedRoutes;
   const unknown = stats.unreadableRoutes ?? 0;
@@ -595,6 +602,100 @@ export function authHeadline(stats: AtlasStats): AuthHeadline | null {
     caveats,
     hedged,
   };
+}
+
+/**
+ * The headline from the access verdicts: "25 doors: 20 checked · 4 open on purpose ·
+ * 1 couldn't tell · 0 open" — or, when App Atlas cannot read how the app registers its
+ * routes, that sentence instead and no count at all.
+ *
+ * "Couldn't tell" sits in the sentence as itself. It is not open, it is not red and it
+ * is never folded into a number about unprotected doors; it is the honest middle.
+ * Returns `null` when there are no doors to talk about, so the older zero-door
+ * sentences (an unread language, a framework with no route reader) still speak.
+ */
+export function accessHeadline(stats: AtlasStats): AuthHeadline | null {
+  const access = stats.access;
+  if (!access) return null;
+  const total = access.checked + access.intendedOpen + access.unknown + access.open;
+  if (total === 0) return null;
+
+  const unread = Math.max(0, (stats.unreadFiles ?? 0) - (stats.unreadTestFiles ?? 0));
+  const backbone = unreadBackbone(stats.unreadLanguages, stats.files);
+  const unreadFrameworks = stats.unreadFrameworks ?? [];
+  const inTest = stats.testRoutes ?? 0;
+  const caveats: string[] = [];
+
+  const gate = stats.accessGate;
+  if (gate && !gate.readable) {
+    return {
+      tone: 'warn',
+      headline: gate.reason ?? "I can't read how this app registers routes yet",
+      caveats: [
+        `${total} ${total === 1 ? 'door was' : 'doors were'} found, and none is called safe or unsafe until the rest can be read`,
+      ],
+      hedged: false,
+    };
+  }
+
+  const headline = `${countDoors(total)}: ${access.checked} checked · ${access.intendedOpen} open on purpose · ${access.unknown} couldn't tell · ${access.open} open`;
+  // A clean sweep must not read greener than its evidence (#116): checks recognised by a
+  // framework's pattern rather than by reading code that refuses are said to be that.
+  const matched = access.matched ?? 0;
+  if (matched > 0) {
+    caveats.push(
+      matched === access.checked
+        ? 'every check was matched by a pattern rather than read — open the doors and read what guards them'
+        : `${matched} of the checks were matched by a pattern rather than read — worth reading those doors yourself`,
+    );
+  }
+  // Named, not just counted (#284): what stands in front of the doors App Atlas
+  // couldn't tell about, when it is something that reads who is calling and refuses nobody.
+  const identityOnly = access.identityOnly ?? 0;
+  if (identityOnly > 0) {
+    const names = (stats.identityOnlyGuards ?? []).slice(0, 2);
+    const named = names.length > 0 ? names.join(' and ') : 'a middleware';
+    const verb = names.length > 1 ? 'read' : 'reads';
+    caveats.push(
+      identityOnly === access.unknown
+        ? `every door App Atlas couldn't tell about has ${named} in front, which ${verb} who is calling and refuses nobody — ` +
+            'whatever decides what they may do is further in'
+        : `${identityOnly} of the doors App Atlas couldn't tell about have ${named} in front, which ${verb} who is calling and refuses nobody`,
+    );
+  }
+  if (inTest > 0) {
+    caveats.push(
+      `${inTest} more ${inTest === 1 ? 'is' : 'are'} declared by the test suite rather than by the app; ` +
+        `${inTest === 1 ? 'it is' : 'they are'} in no number above`,
+    );
+  }
+  if (unread > 0) {
+    caveats.push(
+      `App Atlas could not read ${unread} ${unread === 1 ? 'file' : 'files'}; whatever they declare is missing from every number here`,
+    );
+  }
+  const frameworkCaveat =
+    unreadFrameworks.length > 0
+      ? `this project also declares ${unreadFrameworks.join(', ')}, whose routes App Atlas does not read — ` +
+        'the doors above are only the ones declared by frameworks it does'
+      : null;
+  if (frameworkCaveat) caveats.push(frameworkCaveat);
+  if (backbone) {
+    caveats.push(
+      `most of this repository is ${backbonePhrase(backbone)}, which App Atlas cannot read — ` +
+        'the doors above are only the ones written in languages it can',
+    );
+  }
+  return {
+    tone: access.open > 0 || unread > 0 || backbone !== null || frameworkCaveat !== null ? 'warn' : 'ok',
+    headline,
+    caveats,
+    hedged: false,
+  };
+}
+
+function countDoors(n: number): string {
+  return `${n} ${n === 1 ? 'door' : 'doors'}`;
 }
 
 /** Files that could not be parsed, so the reader can see what the map is missing. */

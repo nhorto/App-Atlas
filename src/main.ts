@@ -28,12 +28,13 @@ import { readComposePorts } from './analyze/boundaries/compose.js';
 import { buildIgnoreMatcher } from './analyze/ignores.js';
 import { countRepoLanguages } from './analyze/project.js';
 import type { PublishedPort } from './analyze/signals.js';
-import { findWorkspace } from './analyze/workspace.js';
+import { findWorkspace, workspaceScopeIgnores } from './analyze/workspace.js';
 import type { Scope } from './analyze/workspace.js';
 import { BACKEND_IDS } from './enrich/backends/index.js';
 import type { EnrichReport } from './enrich/index.js';
 import { describeRun, writeTheWords } from './enrich/session.js';
 import { renderAtlasMarkdown } from './export/markdown.js';
+import { renderWorkspaceMarkdown, type WorkspaceAtlas } from './export/workspace.js';
 import { initConventions } from './init.js';
 import { describeChanges, diffAtlas } from './model/changes.js';
 import type { ChangeNote } from './model/changes.js';
@@ -42,7 +43,7 @@ import { AtlasGraph } from './model/graph.js';
 import type { Atlas, DoorChange } from './model/types.js';
 import { markStaleDocs } from './model/staleness.js';
 import { startMcpServer } from './mcp/index.js';
-import { ignoreAtlasDirectory, isTrackedByGit } from './util/git.js';
+import { isTrackedByGit } from './util/git.js';
 import { displayPath } from './util/paths.js';
 import { grammarTier } from './model/tiers.js';
 import { atlasDbPath, atlasJsonPath, loadAtlas, persistAtlas, readScopes, scopesPath, writeScopes } from './model/store.js';
@@ -55,7 +56,7 @@ interface SharedOptions {
   open: boolean;
   refs: boolean;
   maxFiles: string;
-  json?: string;
+  json?: string | true;
   quiet: boolean;
   ignore?: string[];
   fresh?: boolean;
@@ -83,6 +84,7 @@ function withAiOptions(command: Command): Command {
 }
 
 const program = new Command();
+const CACHE_IGNORE_NOTE = '  cache    .app-atlas/ has its own .gitignore for generated files';
 
 // The default command and the subcommands deliberately share flag names (`--port`,
 // `--json`, `-q`). Without this, commander treats the shared ones as global and
@@ -121,10 +123,10 @@ withAiOptions(
     .option('--ignore <glob...>', 'leave these paths out — example apps, vendored code')
     .option('--fresh', 're-read every file instead of reusing the last run')
     .option('--scope <name>', 'in a monorepo, analyze only this app')
-    .option('--json <path>', 'also write the JSON export to this path')
+    .option('--json [path]', 'write the JSON export to this path, or print it when no path is given')
     .option('-q, --quiet', 'less output', false),
 ).action(async (dir: string, options: SharedOptions) => {
-  await runAnalysis(dir, options);
+  await runAnalysis(dir, options.json === true ? { ...options, quiet: true } : options);
 });
 
 program
@@ -165,27 +167,45 @@ program
   .option('--md [path]', 'where to write it (default: ATLAS.md in the project)')
   .option('--stdout', 'print it instead of writing a file')
   .option('--scope <name>', 'in a monorepo, export this app')
-  .action((dir: string, options: { md?: string | boolean; stdout?: boolean; scope?: string }) => {
+  .action(async (dir: string, options: { md?: string | boolean; stdout?: boolean; scope?: string }) => {
     const root = path.resolve(dir);
-    // In a workspace the root has no atlas of its own, so the named app — or the first
-    // one — is what an agent asking "what is this repo" should be handed.
-    const known = readScopes(root);
-    const picked = options.scope ? known.find((s) => s.id === options.scope || s.name === options.scope) : known[0];
-    const atlas = picked ? loadAtlas(path.join(root, picked.dir)) : loadAtlas(root);
-    if (!atlas) {
-      console.error(pc.red(`No atlas found in ${pc.bold(root)}.`));
-      console.error(`Run ${pc.cyan('app-atlas analyze')} there first.`);
-      process.exitCode = 1;
-      return;
+    // In a workspace, an agent asking "what is this repo" should be handed the whole
+    // repository, not whichever app happens to be listed first: one map with a short
+    // section per package, plus the deployment and source files at the root. `--scope`
+    // still narrows it to a single app's full map.
+    const { scopes, hidden, repository } = await findWorkspace(root);
+    const all = repository ? [...scopes, repository] : scopes;
+    const picked = options.scope && [...all, ...hidden].find((scope) =>
+      scope.id === options.scope || scope.name === options.scope);
+    if (options.scope && !picked) {
+      const names = all.map((scope) => scope.id).join(', ') || 'none';
+      throw new Error(`No app called "${options.scope}" in this workspace. Found: ${names}`);
     }
 
-    // Where it is going has to be settled before it is written, because a map somebody
-    // commits says less than one they keep to themselves (issue #69). `--stdout` is
-    // never shared: it goes to whoever typed the command.
     const target = path.resolve(root, typeof options.md === 'string' ? options.md : 'ATLAS.md');
-    const shared = options.stdout ? false : isTrackedByGit(target);
-
-    const markdown = renderAtlasMarkdown(new AtlasGraph(atlas), { toolVersion: TOOL_VERSION, shared });
+    let markdown: string;
+    if (all.length > 0 && !picked) {
+      const entries = all.map((scope) => {
+        const atlas = loadAtlas(path.join(root, scope.dir));
+        // The root's saved atlas only counts when it was made as one section of this
+        // workspace. One made by analyzing the whole folder covers every package as
+        // well, and listing it here would count each package twice.
+        return { scope, atlas: scope.dir === '.' && atlas?.meta.coverage?.wholeRepo !== false ? null : atlas };
+      });
+      if (!entries.some(({ atlas }) => atlas)) return missingAnalysis(root);
+      markdown = renderWorkspaceMarkdown({
+        kind: 'workspace', name: path.basename(root), rootDir: root, scopes: entries, omittedTestScopes: hidden,
+      }, TOOL_VERSION);
+    } else {
+      const atlas = loadAtlas(picked ? path.join(root, picked.dir) : root);
+      if (!atlas) return missingAnalysis(root);
+      // Where it is going has to be settled before it is written, because a map somebody
+      // commits says less than one they keep to themselves: a tracked file is read by
+      // people who did not run the analysis (issue #69). `--stdout` is never shared: it
+      // goes to whoever typed the command.
+      const shared = !options.stdout && isTrackedByGit(target);
+      markdown = renderAtlasMarkdown(new AtlasGraph(atlas), { toolVersion: TOOL_VERSION, shared });
+    }
     if (options.stdout) {
       process.stdout.write(markdown);
       return;
@@ -199,9 +219,16 @@ program
     console.log(`  ${pc.green('wrote')}  ${relative} ${pc.dim(`(${size} KB)`)}`);
     console.log('');
     console.log(pc.dim('  Point your coding agent at it — one line in CLAUDE.md or AGENTS.md:'));
-    console.log(pc.dim(`    Read ${path.basename(target)} before changing code. It is the map of this app.`));
+    const subject = all.length > 0 && !picked ? 'this repository' : 'this app';
+    console.log(pc.dim(`    Read ${path.basename(target)} before changing code. It is the map of ${subject}.`));
     console.log('');
   });
+
+function missingAnalysis(root: string): void {
+  console.error(pc.red(`No atlas found in ${pc.bold(root)}.`));
+  console.error(`Run ${pc.cyan('app-atlas analyze')} there first.`);
+  process.exitCode = 1;
+}
 
 program
   .command('mcp')
@@ -257,9 +284,10 @@ async function produceAtlas(
     repoRoot?: string;
     /** False for one package of a workspace — see DiscoverOptions.inheritDeploymentFiles. */
     inheritDeploymentFiles?: boolean;
+    workspaceScope?: boolean;
     onProgress?: (stage: string, done: number, total: number) => void;
   },
-): Promise<{ atlas: Atlas; words: EnrichReport | null; dbPath: string; jsonPath: string; ignoredNow: boolean }> {
+): Promise<{ atlas: Atlas; words: EnrichReport | null; dbPath: string; jsonPath: string }> {
   const { atlas } = await analyzeProject(root, {
     maxFiles: Number(options.maxFiles ?? 5000) || 5000,
     ignore: options.ignore,
@@ -272,6 +300,7 @@ async function produceAtlas(
 
   // Set before anything is written, so the name on disk is the name in the switcher.
   if (run.name) atlas.meta.name = run.name;
+  if (run.workspaceScope && atlas.meta.coverage) atlas.meta.coverage.wholeRepo = false;
 
   // The atlas the last successful run left behind, read before this one overwrites it.
   // It is the baseline for both of the questions that need two snapshots to answer:
@@ -309,6 +338,10 @@ async function produceAtlas(
   const carried = {
     ...(atlas.meta.stats.unreadLanguages?.length ? { unreadLanguages: atlas.meta.stats.unreadLanguages } : {}),
     ...(atlas.meta.stats.unreadFrameworks?.length ? { unreadFrameworks: atlas.meta.stats.unreadFrameworks } : {}),
+    // The access gate and the unread-registration count are facts about the run, not the
+    // nodes, and would vanish in this recount the same way (WP2).
+    ...(atlas.meta.stats.accessGate ? { accessGate: atlas.meta.stats.accessGate } : {}),
+    ...(atlas.meta.stats.unreadRoutes ? { unreadRoutes: atlas.meta.stats.unreadRoutes } : {}),
   };
   atlas.meta.stats = { ...computeStats(atlas.nodes, atlas.edges), ...carried };
 
@@ -318,11 +351,8 @@ async function produceAtlas(
   // different things about the same week would be worse than saying nothing.
   atlas.meta.changes = diffAtlas(previous, atlas);
 
-  const { dbPath, jsonPath } = persistAtlas(root, atlas, options.json);
-  // After the write, not before: a run that failed to produce a map has no business
-  // editing anybody's `.gitignore`.
-  const ignoredNow = ignoreAtlasDirectory(root);
-  return { atlas, words, dbPath, jsonPath, ignoredNow };
+  const { dbPath, jsonPath } = persistAtlas(root, atlas, typeof options.json === 'string' ? options.json : undefined);
+  return { atlas, words, dbPath, jsonPath };
 }
 
 interface AnalysisOutcome {
@@ -343,36 +373,45 @@ async function runAnalysis(dir: string, options: SharedOptions): Promise<Analysi
     console.log('');
   }
 
-  const { scopes: found, hidden } = await findWorkspace(root);
+  const { scopes: found, hidden, repository } = await findWorkspace(root);
+  const scopes = repository ? [...found, repository] : found;
+  const all = [...scopes, ...hidden];
+  if (!options.scope && scopes.length > 1) return runWorkspaceAnalysis(root, scopes, options, hidden);
+
   // A named scope is searched among the hidden ones too: somebody who types
   // `--scope fixture-basic` has out-argued the heuristic that left it off the list, and
   // a rule about what is worth *listing* must not decide what they may look at (#185).
-  const byName = (s: Scope) => s.id === options.scope || s.name === options.scope;
-  const scopes = options.scope ? [...found, ...hidden].filter(byName) : found;
-  if (options.scope && scopes.length === 0) {
-    const names = found.map((s) => s.id).join(', ') || 'none';
+  const picked = options.scope && all.find((scope) => scope.id === options.scope || scope.name === options.scope);
+  if (options.scope && !picked) {
+    const names = scopes.map((scope) => scope.id).join(', ') || 'none';
     throw new Error(`No app called "${options.scope}" in this workspace. Found: ${names}`);
   }
-  if (scopes.length > 1) return runWorkspaceAnalysis(root, scopes, options, hidden.length);
-
-  // One app in a workspace is still one app: analyze it where it lives, so its cache
-  // and its atlas end up beside it exactly as they would in a repo of its own. The
-  // directory the user named goes with it, because the deployment file describing that
-  // app's stack is normally above it — narrowing the code must not narrow the repo.
-  const target = scopes.length === 1 ? path.join(root, scopes[0].dir) : root;
-  const atlas = await runSingleAnalysis(target, options, root);
+  // One picked app is analyzed where it lives, so its cache and its atlas end up beside
+  // it exactly as they would in a repo of its own, and packages nested inside it are
+  // left to their own maps. The directory the user named still goes with it, because
+  // the deployment file describing that app's stack is normally above it — narrowing
+  // the code must not narrow the repo.
+  const target = picked ? path.join(root, picked.dir) : root;
+  const scopedOptions = picked
+    ? { ...options, ignore: [...(options.ignore ?? []), ...workspaceScopeIgnores(all, picked.dir)] }
+    : options;
+  const atlas = await runSingleAnalysis(target, scopedOptions, root, Boolean(picked));
+  if (options.json === true) process.stdout.write(JSON.stringify(atlas) + '\n');
   return { atlas, scopes: [] };
 }
 
-async function runSingleAnalysis(root: string, options: SharedOptions, repoRoot: string = root): Promise<Atlas> {
+async function runSingleAnalysis(
+  root: string, options: SharedOptions, repoRoot: string, workspaceScope: boolean,
+): Promise<Atlas> {
   const quiet = Boolean(options.quiet);
   const started = Date.now();
   const interactive = Boolean(process.stdout.isTTY);
   let lastStage = '';
   let hintShown = false;
-  const { atlas, words, dbPath, jsonPath, ignoredNow } = await produceAtlas(root, options, {
+  const { atlas, words, dbPath, jsonPath } = await produceAtlas(root, options, {
     quiet,
     repoRoot,
+    workspaceScope,
     onProgress: (stage, done, total) => {
       if (quiet) return;
       const finished = total > 0 && done >= total;
@@ -501,7 +540,7 @@ async function runSingleAnalysis(root: string, options: SharedOptions, repoRoot:
     console.log(pc.dim(`  export   ${displayPath(jsonPath)}`));
     // Writing into somebody's repo without saying so is the thing to avoid here, and
     // that applies to `.gitignore` as much as to `.app-atlas/` (#113).
-    if (ignoredNow) console.log(pc.dim(`  added .app-atlas/ to .gitignore — the map is local to this machine`));
+    if (fs.existsSync(path.join(root, '.app-atlas', '.gitignore'))) console.log(pc.dim(CACHE_IGNORE_NOTE));
     const pace = atlas.meta.incremental;
     const skipped = pace && pace.reused > 0 ? `, ${pace.reused} unchanged since the last run` : '';
     console.log(pc.dim(`  analyzed in ${((Date.now() - started) / 1000).toFixed(1)}s${skipped}`));
@@ -567,11 +606,12 @@ async function runWorkspaceAnalysis(
   scopes: Scope[],
   options: SharedOptions,
   /** Declared workspace members left out because they are test fixtures (#185). */
-  hiddenTests = 0,
+  hidden: Scope[],
 ): Promise<AnalysisOutcome> {
   const quiet = Boolean(options.quiet);
   const started = Date.now();
   const apps = scopes.filter((s) => s.kind === 'app').length;
+  const hiddenTests = hidden.length;
 
   if (!quiet) {
     console.log(
@@ -610,13 +650,19 @@ async function runWorkspaceAnalysis(
   }
 
   const results: ScopeAtlas[] = [];
-  const failures: string[] = [];
+  const failures = new Map<string, string>();
   const width = Math.max(...scopes.map((s) => s.name.length));
 
   for (const scope of scopes) {
     try {
-      const { atlas } = await produceAtlas(path.join(root, scope.dir), options, {
+      const scopedOptions = {
+        ...options,
+        json: undefined,
+        ignore: [...(options.ignore ?? []), ...workspaceScopeIgnores([...scopes, ...hidden], scope.dir)],
+      };
+      const { atlas } = await produceAtlas(path.join(root, scope.dir), scopedOptions, {
         quiet: true,
+        workspaceScope: true,
         neverAsk: true,
         name: scope.name,
         repoRoot: root,
@@ -631,17 +677,35 @@ async function runWorkspaceAnalysis(
       if (!quiet) console.log(`  ${pc.bold(scope.name.padEnd(width))}  ${scopeLine(atlas)}`);
     } catch (err) {
       // One package that will not parse must not cost someone the other five.
-      failures.push(`${scope.name}: ${(err as Error).message}`);
+      failures.set(scope.id, (err as Error).message);
       if (!quiet) console.log(`  ${pc.bold(scope.name.padEnd(width))}  ${pc.yellow('could not be read')}`);
     }
   }
 
-  if (results.length === 0) throw new Error(`None of the packages could be analyzed. ${failures[0] ?? ''}`);
+  if (results.length === 0) throw new Error(`None of the packages could be analyzed. ${failures.values().next().value ?? ''}`);
 
   writeScopes(
     root,
     results.map(({ scope }) => scope),
   );
+
+  if (options.json) {
+    const succeeded = new Map(results.map(({ scope, atlas }) => [scope.id, atlas]));
+    const workspace: WorkspaceAtlas = {
+      kind: 'workspace', name: path.basename(root), rootDir: root, omittedTestScopes: hidden,
+      scopes: scopes.map((scope) => {
+        const atlas = succeeded.get(scope.id) ?? null;
+        return atlas ? { scope, atlas } : { scope, atlas, reason: failures.get(scope.id) };
+      }),
+    };
+    const json = JSON.stringify(workspace) + '\n';
+    if (options.json === true) process.stdout.write(json);
+    else {
+      const file = path.resolve(options.json);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, json, 'utf8');
+    }
+  }
 
   if (!quiet) {
     // The stack the repo deploys, reported once at the level it is true of. No package
@@ -667,8 +731,9 @@ async function runWorkspaceAnalysis(
 
     console.log('');
     console.log(pc.dim(`  atlas    ${displayPath(scopesPath(root))}`));
+    if (fs.existsSync(path.join(root, '.app-atlas', '.gitignore'))) console.log(pc.dim(CACHE_IGNORE_NOTE));
     console.log(pc.dim(`  analyzed in ${((Date.now() - started) / 1000).toFixed(1)}s`));
-    for (const failure of failures) console.log(pc.yellow(`  ! ${failure}`));
+    for (const [id, failure] of failures) console.log(pc.yellow(`  ! ${id}: ${failure}`));
     console.log('');
   }
 
@@ -708,6 +773,18 @@ function scopeLine(atlas: Atlas): string {
   if (s.services > 0) parts.push(`${s.services} ${plural(s.services, 'service', 'services')}`);
 
   const line = pc.dim(parts.join(pc.dim(' · ')));
+  // The access verdicts, when the atlas has them — the same four numbers the summary
+  // and every other surface quote, so a monorepo's table cannot disagree with the
+  // app's own screen. "Couldn't tell" is never folded into "open".
+  const access = s.access;
+  const doors = access ? access.checked + access.intendedOpen + access.unknown + access.open : 0;
+  if (access && doors > 0) {
+    if (s.accessGate && !s.accessGate.readable) {
+      return `${line}  ${pc.yellow("can't read how this app registers routes yet")}`;
+    }
+    const text = `${access.checked} checked · ${access.intendedOpen} open on purpose · ${access.unknown} couldn't tell · ${access.open} open`;
+    return `${line}  ${access.open > 0 ? pc.yellow(text) : pc.dim(text)}`;
+  }
   if (s.routes === 0) return line;
   // Short enough for a table, and never greener than the truth: a repo whose checks
   // are hidden in a file we could not parse must not read as a clean bill of health.

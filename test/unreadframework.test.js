@@ -59,7 +59,7 @@ test('the ordinary headline is kept, not replaced', () => {
   // The route that *was* read is real and was really checked, and saying so is right.
   // #257's sentence — "whether anything answers a URL was never in view" — would be a
   // false claim here, because one thing demonstrably does.
-  assert.equal(headline.headline, 'the one route has an auth check');
+  assert.equal(headline.headline, "1 door: 1 checked · 0 open on purpose · 0 couldn't tell · 0 open");
 });
 
 test('an unread framework is not an ok', () => {

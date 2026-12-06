@@ -15,7 +15,7 @@ import type {
   ServiceMeta,
   StoreMeta,
 } from '../types';
-import { OPEN_LABELS, OPEN_TONES } from '../openDoors';
+import { ACCESS_LABELS, ACCESS_TONES, OPEN_LABELS, OPEN_TONES, accessSentence } from '../openDoors';
 
 export interface AtlasCardData extends Record<string, unknown> {
   node: LevelNode;
@@ -209,6 +209,16 @@ function EndpointBadge({ node }: { node: LevelNode }) {
   const meta = node.meta as unknown as EndpointMeta;
   if (!['http-route', 'server-action', 'realtime'].includes(meta.endpointKind)) return null;
 
+  // The verdict, when the atlas has one: the same word every other screen uses.
+  if (meta.access) {
+    const label =
+      meta.access.verdict === 'checked' && meta.access.check ? meta.access.check : ACCESS_LABELS[meta.access.verdict];
+    return (
+      <span className={`card-badge badge-${ACCESS_TONES[meta.access.verdict]}`} title={accessSentence(meta.access)}>
+        {label}
+      </span>
+    );
+  }
   const guard = meta.guards[0];
   if (!guard) {
     // The exhaustive map, not a switch with a default: a door set aside with a reason

@@ -602,7 +602,15 @@ function Door({ reach, onFollow }: { reach: DoorReach; onFollow: () => void }) {
           {reach.hops} {reach.hops === 1 ? 'hop' : 'hops'}
         </span>
         {reach.confidence !== 'certain' ? <span className="trace-mark is-open">{reach.confidence}</span> : null}
-        {reach.door.guards.length === 0 ? <span className="trace-mark is-open">no check</span> : null}
+        {reach.door.access ? (
+          reach.door.access.verdict === 'open' ? (
+            <span className="trace-mark is-open" title={reach.door.access.reason}>open</span>
+          ) : reach.door.access.verdict === 'unknown' ? (
+            <span className="trace-mark" title={reach.door.access.reason}>couldn't tell</span>
+          ) : null
+        ) : reach.door.guards.length === 0 ? (
+          <span className="trace-mark is-open">no check</span>
+        ) : null}
       </span>
     </li>
   );

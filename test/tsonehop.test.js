@@ -66,13 +66,19 @@ test('a check that refuses in its own body is read, whatever it is called', () =
   assert.deepEqual(names('GET /schemas'), ['Middlewares.promiseEnforceMasterKeyAccess']);
 });
 
-test('a factory is not a check, however unambiguous the refusal it returns', () => {
-  // The one that must not move. `createHeaderChecker` returns a function holding a 403,
-  // and `forEachDescendant` walks straight into it — so the scan is pinned to the
-  // function's own statements. A refusal one function further down belongs to whatever
-  // this one produced. Ghost writes its session middleware this way and the routes behind
-  // it are deliberately left unclaimed (`cjsauth`), which this change must not overturn.
-  assert.deepEqual(names('GET /profile'), []);
+test('a factory called in the registration lends its product’s refusal, and only that', () => {
+  // `app.get('/profile', Middlewares.createHeaderChecker(), …)` *calls* the factory, so
+  // what stands in front of the door is the function it returns — and that function
+  // answers 403 to a request with no authorization header. The stop-the-caller rule
+  // (WP2) reads the product, not the factory: the factory's own statements still refuse
+  // nobody, which is why a factory that is only *mentioned* (typedrefusal's
+  // `app.get('/reports', makeStreamGate, …)`) still lends nothing. This pinned the
+  // opposite until the product could be read; Ghost's session middleware (`cjsauth`) moved
+  // for the same reason.
+  assert.deepEqual(names('GET /profile'), ['Middlewares.createHeaderChecker']);
+  const [guard] = doors.get('GET /profile');
+  assert.equal(guard.basis, 'refusal');
+  assert.equal(guard.refusal.path, 'src/middlewares.ts');
 });
 
 test('two hops is further than this goes, and that bound is the claim', () => {
@@ -106,5 +112,8 @@ test('a door with a check this tool has read is not counted as unprotected', () 
   // The whole point of reading it: three of these six doors are locked, and the number a
   // reader sees has to say so or the count is the thing that stops being read.
   assert.equal(atlas.meta.stats.routes, 6);
-  assert.equal(atlas.meta.stats.unprotectedRoutes, 3);
+  // Four now: the factory's product on `/profile` is read too (see above).
+  assert.equal(atlas.meta.stats.unprotectedRoutes, 2);
+  assert.equal(atlas.meta.stats.access.checked, 4);
+  assert.equal(atlas.meta.stats.access.open, 0);
 });

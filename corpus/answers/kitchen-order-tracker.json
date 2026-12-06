@@ -1,0 +1,37 @@
+{
+  "id": "kitchen-order-tracker",
+  "stack": "node-api",
+  "scope": null,
+  "labelledBy": "WP1b, Claude Opus 5.5 (headless on cryicks-pc), read by hand",
+  "labelledOn": "2026-12-05",
+  "complete": true,
+  "doors": [
+    { "method": "GET", "route": "/api/health", "truth": "public-ok", "check": null, "where": "src/app.js:14", "why": "Health check." },
+    { "method": "POST", "route": "/api/auth/register", "truth": "public-ok", "check": null, "where": "src/routes/auth.js:22",
+      "why": "Bootstrap sign-up: only works while the users table is empty (403 'Registration is closed' afterwards, line 24) and makes that first account the admin. Public on purpose." },
+    { "method": "POST", "route": "/api/auth/login", "truth": "public-ok", "check": null, "where": "src/routes/auth.js:32", "why": "Sign-in (bcrypt compare, then a signed 8h JWT)." },
+    { "method": "GET", "route": "/api/auth/me", "truth": "checked", "check": "authenticate", "where": "src/routes/auth.js:40", "why": "authenticate (middleware/auth.js:10) returns 401 unless the Bearer JWT verifies and the user still exists." },
+    { "method": "POST", "route": "/api/users", "truth": "checked", "check": "requireRole('admin')", "where": "src/routes/auth.js:42", "why": "authenticate then requireRole('admin') (403 otherwise) before creating staff accounts." },
+    { "method": "GET", "route": "/api/menu", "truth": "checked", "check": "authenticate", "where": "src/routes/menu.js:22", "why": "router.use('/menu', authenticate(db)) covers every /api/menu path." },
+    { "method": "POST", "route": "/api/menu", "truth": "checked", "check": "requireRole('admin')", "where": "src/routes/menu.js:30", "why": "authenticate (router-level) + requireRole('admin')." },
+    { "method": "PATCH", "route": "/api/menu/:id", "truth": "checked", "check": "requireRole('admin','chef')", "where": "src/routes/menu.js:38", "why": "authenticate + requireRole('admin','chef'); chefs may only change availability (line 42)." },
+    { "method": "POST", "route": "/api/orders", "truth": "checked", "check": "requireRole('waiter','admin')", "where": "src/routes/orders.js:36", "why": "router.use('/orders', authenticate) (line 34) + requireRole('waiter','admin')." },
+    { "method": "GET", "route": "/api/orders", "truth": "checked", "check": "authenticate", "where": "src/routes/orders.js:34", "why": "authenticate; waiters are filtered to their own orders (line 49), chefs/admins see all by design." },
+    { "method": "GET", "route": "/api/orders/:id", "truth": "checked", "check": "authenticate", "where": "src/routes/orders.js:34", "why": "authenticate; a waiter gets 403 for someone else's order (line 61)." },
+    { "method": "PATCH", "route": "/api/orders/:id/status", "truth": "checked", "check": "authenticate", "where": "src/routes/orders.js:34",
+      "why": "authenticate at the router; no requireRole on the route, but changeStatus (src/orders.js:64-73) enforces the role allowed for each transition (TRANSITIONS table) and waiters' ownership, throwing 403 before the update." },
+    { "method": "GET", "route": "/api/reports/daily", "truth": "checked", "check": "requireRole('admin')", "where": "src/routes/reports.js:11", "why": "authenticate + requireRole('admin')." },
+    { "method": "GET", "route": "*", "truth": "public-ok", "check": null, "where": "src/app.js:25", "why": "Serves the built React SPA (client/dist) for non-API paths." }
+  ],
+  "otherDoors": [
+    { "kind": "websocket", "what": "Socket.io on the same HTTP server; io.use verifies the JWT from handshake.auth.token and the user before joining rooms (src/realtime.js:10). Chefs/admins join 'kitchen', waiters only their own room. Checked." }
+  ],
+  "stores": [
+    { "kind": "sqlite", "name": "better-sqlite3 file (DB_PATH, default ./data.db): users, menu_items, orders, order_items", "aliases": ["SQLite"], "where": "src/db.js:5" }
+  ],
+  "services": [],
+  "env": ["PORT", "JWT_SECRET", "DB_PATH", "CORS_ORIGIN"],
+  "tables": [],
+  "realProblems": [],
+  "notes": "Repo surajyadavcoder/kitchen-order-tracker at dfe8fbd2bb8136c5cda0902b4e6ac620551f8bf2. README: 'Built with the help of Claude Code'. Express 4 + Socket.io + better-sqlite3; a React client lives in client/ (14 files, browser only, no secrets: it calls this API). All routes are mounted under /api. A good 'mostly right' control: every data door is checked. Not listed as real problems because they depend on how it is deployed: the JWT secret falls back to 'dev-only-secret-change-me' in code (middleware/auth.js:4, realtime.js:13) and docker-compose.yml defaults it to 'change-me' (${JWT_SECRET:-change-me}); if the operator never sets JWT_SECRET, anyone can forge an admin token. The first-account-becomes-admin bootstrap means whoever registers first on a fresh deploy owns it. PATCH /api/orders/:id/status has no route-level requireRole but is still role-checked inside changeStatus, so a tool that only reads route middleware should say 'checked' via authenticate, not flag it."
+}

@@ -1,0 +1,303 @@
+{
+  "id": "next-saas-stripe-starter",
+  "stack": "nextjs",
+  "scope": null,
+  "labelledBy": "Codex GPT-6.2 Sol",
+  "labelledOn": "2026-12-05",
+  "complete": true,
+  "doors": [
+    {
+      "method": "PAGE",
+      "route": "/",
+      "truth": "public-ok",
+      "where": "app/(marketing)/page.tsx:1",
+      "why": "Public starter landing page."
+    },
+    {
+      "method": "PAGE",
+      "route": "/pricing",
+      "truth": "public-ok",
+      "where": "app/(marketing)/pricing/page.tsx:1",
+      "why": "Public pricing page when billing is enabled."
+    },
+    {
+      "method": "PAGE",
+      "route": "/privacy",
+      "truth": "public-ok",
+      "where": "app/(marketing)/privacy/page.tsx:1",
+      "why": "Public legal page."
+    },
+    {
+      "method": "PAGE",
+      "route": "/terms",
+      "truth": "public-ok",
+      "where": "app/(marketing)/terms/page.tsx:1",
+      "why": "Public legal page."
+    },
+    {
+      "method": "PAGE",
+      "route": "/blog",
+      "truth": "public-ok",
+      "where": "app/(marketing)/blog/page.tsx:1",
+      "why": "Public blog index when the blog module is enabled."
+    },
+    {
+      "method": "PAGE",
+      "route": "/blog/:slug",
+      "truth": "public-ok",
+      "where": "app/(marketing)/blog/[slug]/page.tsx:1",
+      "why": "Public article when the blog module is enabled and the post exists."
+    },
+    {
+      "method": "PAGE",
+      "route": "/changelog",
+      "truth": "public-ok",
+      "where": "app/(marketing)/changelog/page.tsx:1",
+      "why": "Public changelog when enabled."
+    },
+    {
+      "method": "PAGE",
+      "route": "/changelog/:slug",
+      "truth": "public-ok",
+      "where": "app/(marketing)/changelog/[slug]/page.tsx:1",
+      "why": "Public entry when the changelog module is enabled and the entry exists."
+    },
+    {
+      "method": "PAGE",
+      "route": "/docs/*",
+      "truth": "public-ok",
+      "where": "app/(docs)/docs/[[...slug]]/page.tsx:1",
+      "why": "Public documentation when the docs module is enabled. Unknown pages return 404."
+    },
+    {
+      "method": "PAGE",
+      "route": "/login",
+      "truth": "public-ok",
+      "where": "app/(auth)/login/page.tsx:1",
+      "why": "Public sign-in page when auth is enabled. Already signed-in callers are redirected."
+    },
+    {
+      "method": "PAGE",
+      "route": "/register",
+      "truth": "public-ok",
+      "where": "app/(auth)/register/page.tsx:1",
+      "why": "Public registration page when auth is enabled. Already signed-in callers are redirected."
+    },
+    {
+      "method": "PAGE",
+      "route": "/dashboard",
+      "truth": "checked",
+      "check": "getActiveOrganization → requireSession",
+      "where": "app/(app)/dashboard/page.tsx:1",
+      "why": "The app layout requires a session and active organization. The page also loads verified organization membership before rendering."
+    },
+    {
+      "method": "PAGE",
+      "route": "/dashboard/billing",
+      "truth": "checked",
+      "check": "getActiveOrganization → requireSession",
+      "where": "app/(app)/dashboard/billing/page.tsx:1",
+      "why": "The app layout requires a session and active organization. The page also checks active organization membership and scopes billing to that organization."
+    },
+    {
+      "method": "PAGE",
+      "route": "/dashboard/billing/invoices",
+      "truth": "checked",
+      "check": "getActiveOrganization → requireSession",
+      "where": "app/(app)/dashboard/billing/invoices/page.tsx:1",
+      "why": "The app layout requires a session and active organization. The billing feature must be enabled."
+    },
+    {
+      "method": "PAGE",
+      "route": "/dashboard/email-templates",
+      "truth": "checked",
+      "check": "getActiveOrganization → requireSession",
+      "where": "app/(app)/dashboard/email-templates/page.tsx:1",
+      "why": "The app layout requires a session and active organization. The dashboard layout guards the rendered page."
+    },
+    {
+      "method": "PAGE",
+      "route": "/dashboard/emails",
+      "truth": "checked",
+      "check": "getActiveOrganization → requireSession",
+      "where": "app/(app)/dashboard/emails/page.tsx:1",
+      "why": "The app layout requires a session and active organization. The dashboard layout guards the rendered page."
+    },
+    {
+      "method": "PAGE",
+      "route": "/dashboard/onboarding",
+      "truth": "checked",
+      "check": "getActiveOrganization → requireSession",
+      "where": "app/(app)/dashboard/onboarding/page.tsx:1",
+      "why": "The app layout requires a session and active organization. The checked label grades the signed-out path. Missing organization may redirect back to this URL."
+    },
+    {
+      "method": "PAGE",
+      "route": "/dashboard/organization/general",
+      "truth": "checked",
+      "check": "getActiveOrganization → requireSession",
+      "where": "app/(app)/dashboard/organization/general/page.tsx:1",
+      "why": "The app layout requires a session and active organization. The page also loads active organization and member together."
+    },
+    {
+      "method": "PAGE",
+      "route": "/dashboard/organization/members",
+      "truth": "checked",
+      "check": "getActiveOrganization → requireSession",
+      "where": "app/(app)/dashboard/organization/members/page.tsx:1",
+      "why": "The app layout requires a session and active organization. The dashboard layout guards the rendered page."
+    },
+    {
+      "method": "PAGE",
+      "route": "/dashboard/settings/profile",
+      "truth": "checked",
+      "check": "getActiveOrganization → requireSession",
+      "where": "app/(app)/dashboard/settings/profile/page.tsx:1",
+      "why": "The app layout requires a session and active organization. The page additionally calls requireSession before rendering profile details."
+    },
+    {
+      "method": "PAGE",
+      "route": "/dashboard/settings/security",
+      "truth": "checked",
+      "check": "getActiveOrganization → requireSession",
+      "where": "app/(app)/dashboard/settings/security/page.tsx:1",
+      "why": "The app layout requires a session and active organization. The dashboard layout guards the rendered page."
+    },
+    {
+      "method": "PAGE",
+      "route": "/admin",
+      "truth": "checked",
+      "check": "requireSession and canViewAdmin",
+      "where": "app/(app)/admin/page.tsx:1",
+      "why": "The admin layout requires a session and returns 404 unless admin access or the enabled demo preview permits entry."
+    },
+    {
+      "method": "PAGE",
+      "route": "/admin/sentry",
+      "truth": "checked",
+      "check": "requireSession and canViewAdmin",
+      "where": "app/(app)/admin/sentry/page.tsx:1",
+      "why": "The admin layout requires a session and returns 404 unless admin access or the enabled demo preview permits entry."
+    },
+    {
+      "method": "GET",
+      "route": "/api/search",
+      "truth": "public-ok",
+      "where": "app/api/search/route.ts:9",
+      "why": "Searches public docs when that module is enabled."
+    },
+    {
+      "method": "GET",
+      "route": "/api/auth/*",
+      "truth": "public-ok",
+      "where": "app/api/auth/[...all]/route.ts:29",
+      "why": "Public Better Auth mount when enabled. The wrapper removes admin endpoints and gates billing routes by feature. Better Auth applies access to individual operations."
+    },
+    {
+      "method": "POST",
+      "route": "/api/auth/*",
+      "truth": "public-ok",
+      "where": "app/api/auth/[...all]/route.ts:36",
+      "why": "Public Better Auth mount when enabled. The wrapper removes admin endpoints and gates billing routes by feature. Better Auth applies access to individual operations."
+    },
+    {
+      "method": "GET",
+      "route": "/robots.txt",
+      "truth": "public-ok",
+      "where": "app/robots.ts:1",
+      "why": "Returns public crawler instructions."
+    },
+    {
+      "method": "GET",
+      "route": "/sitemap.xml",
+      "truth": "public-ok",
+      "where": "app/sitemap.ts:1",
+      "why": "Returns public site URLs."
+    },
+    {
+      "method": "GET",
+      "route": "/opengraph-image",
+      "truth": "public-ok",
+      "where": "app/opengraph-image.tsx:1",
+      "why": "Renders a public social card. Next may append a cache-busting suffix to its generated URL."
+    },
+    {
+      "method": "GET",
+      "route": "/favicon.ico",
+      "truth": "public-ok",
+      "where": "app/favicon.ico:1",
+      "why": "Static public favicon."
+    },
+    {
+      "method": "ACTION",
+      "route": "lib/features/dev-actions.ts#setFeatureOverrides",
+      "truth": "public-ok",
+      "where": "lib/features/dev-actions.ts:22",
+      "why": "Development-only action changes this browser’s feature override cookie. It throws for all callers in production."
+    },
+    {
+      "method": "ACTION",
+      "route": "lib/features/dev-actions.ts#resetFeatureOverrides",
+      "truth": "public-ok",
+      "where": "lib/features/dev-actions.ts:45",
+      "why": "Development-only action changes this browser’s feature override cookie. It throws for all callers in production."
+    },
+    {
+      "method": "ACTION",
+      "route": "modules/admin/preview-actions.ts#setPreviewRole",
+      "truth": "checked",
+      "check": "requireSession and feature guards",
+      "where": "modules/admin/preview-actions.ts:14",
+      "why": "Requires demo mode and a session before setting a preview-role cookie. This affects sample views and does not alter the persisted account role."
+    }
+  ],
+  "otherDoors": [],
+  "stores": [
+    {
+      "kind": "sql",
+      "name": "Neon Postgres",
+      "where": "lib/db/index.ts:16",
+      "aliases": [
+        "Database",
+        "Neon"
+      ]
+    }
+  ],
+  "services": [
+    {
+      "name": "Stripe",
+      "evidence": "lib/auth/server.ts:132 configures Stripe billing."
+    },
+    {
+      "name": "GitHub",
+      "evidence": "lib/github.ts:7 queries repository metadata."
+    },
+    {
+      "name": "Google",
+      "evidence": "lib/auth/server.ts configures Google as an optional OAuth provider."
+    }
+  ],
+  "env": [
+    "BETTER_AUTH_SECRET",
+    "BETTER_AUTH_URL",
+    "DATABASE_URL",
+    "DATABASE_URL_UNPOOLED",
+    "DEMO_MODE",
+    "GITHUB_TOKEN",
+    "GOOGLE_CLIENT_ID",
+    "GOOGLE_CLIENT_SECRET",
+    "NEXT_PUBLIC_APP_URL",
+    "NEXT_PUBLIC_GOOGLE_CLIENT_ID",
+    "NODE_ENV",
+    "STRIPE_BUSINESS_MONTHLY_PRICE_ID",
+    "STRIPE_BUSINESS_YEARLY_PRICE_ID",
+    "STRIPE_PRO_MONTHLY_PRICE_ID",
+    "STRIPE_PRO_YEARLY_PRICE_ID",
+    "STRIPE_SECRET_KEY",
+    "STRIPE_WEBHOOK_SECRET",
+    "VERCEL_PROJECT_PRODUCTION_URL"
+  ],
+  "tables": [],
+  "realProblems": [],
+  "notes": "Grades assume the relevant modules are enabled. A module switch does not identify callers. Layout labels refer to page delivery, and the actions have separately traced checks. Confirm the generated metadata route spelling and the behavior of onboarding when no organization is active."
+}

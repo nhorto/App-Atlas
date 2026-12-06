@@ -38,9 +38,13 @@ import {
 import { catalogSchema } from '../sql.js';
 import { isParked } from '../retired.js';
 import { hashParts } from '../../util/hash.js';
-import { isWorker } from '../wrangler.js';
+import { isWorker, workerCronFinding } from '../wrangler.js';
+import { declaredWorkerStores } from './data.js';
+import { declaredWorkerServices } from './outbound.js';
+import { workerEnvDoc, workerForFile } from './env.js';
 import { classifyZone } from '../zones.js';
 import { isCatchAllMatcher, matcherMatches } from './auth.js';
+import { allowCovers } from './stops.js';
 import { answersTo, composeRoutePrefixes, moduleOf, mountGraph, routerKey as moduleRouterKey } from './mounts.js';
 import {
   guardThroughHops,
@@ -540,6 +544,9 @@ function collectEndpoints(input: BuildInput): Map<string, MergedEndpoint> {
       for (const name of finding.paramTypes ?? []) existing.paramTypes.add(name);
       if (finding.routerVar) existing.routers.add(routerKey(finding.site.path, finding.routerVar));
       if (finding.handlerOwner) existing.owners.add(finding.handlerOwner);
+      if (finding.firstCalls?.length) {
+        existing.meta.firstCalls = [...new Set([...(existing.meta.firstCalls ?? []), ...finding.firstCalls])];
+      }
       return;
     }
     merged.set(id, {
@@ -558,6 +565,7 @@ function collectEndpoints(input: BuildInput): Map<string, MergedEndpoint> {
         ...(finding.handlerUnlinked ? { handlerUnlinked: true } : {}),
         ...(finding.declaredPublic ? { declaredPublic: true } : {}),
         ...(declaredInTest(finding) ? { declaredInTest: true } : {}),
+        ...(finding.firstCalls?.length ? { firstCalls: [...finding.firstCalls] } : {}),
         sites: [finding.site],
       },
       handlerIds: new Set(finding.handlerId ? [finding.handlerId] : []),
@@ -568,8 +576,36 @@ function collectEndpoints(input: BuildInput): Map<string, MergedEndpoint> {
     });
   };
 
+  const jwtDisabled = new Map(input.signals.supabaseJwtDisabled?.map(({ name, line }) => [name, line]));
   for (const finding of input.findings) {
-    if (finding.type === 'endpoint') add(finding);
+    if (finding.type !== 'endpoint') continue;
+    const edgeFunction = finding.framework === 'Supabase Edge Function'
+      ? /^supabase\/functions\/([^/]+)\//.exec(finding.site.path)?.[1]
+      : undefined;
+    const verifyJwtLine = edgeFunction && jwtDisabled.get(edgeFunction);
+    if (!verifyJwtLine) {
+      add(finding);
+      continue;
+    }
+    // `verify_jwt = false` in `supabase/config.toml` turns off the platform's JWT check
+    // for this one function. The code cannot say so, so the door drops that check and
+    // gains the config line as a second place it is declared, which is where a reader
+    // should look to see why. (The platform check never stopped strangers anyway — the
+    // public anon key passes it; see `isPlatformJwt` in model/access.ts — but a door
+    // must not list a check its own deployment has switched off.) This is applied here,
+    // during the merge, rather than in the detector, so it also overrides findings
+    // restored from a cached source slice: changing only the config must still change
+    // the door.
+    add({
+      ...finding,
+      guards: finding.guards.filter((guard) => guard.how !== 'config' || guard.provider !== 'Supabase'),
+    });
+    add({
+      ...finding,
+      guards: [],
+      handlerId: null,
+      site: { path: 'supabase/config.toml', line: verifyJwtLine, nodeId: null, snippet: 'verify_jwt = false' },
+    });
   }
 
   // Crons declared in `vercel.json` never appear in the source at all. When one points
@@ -869,64 +905,73 @@ function isBuiltAdapter(main: string): boolean {
 
 /**
  * A Cloudflare Worker answers requests on the open internet, and nothing in the repo
- * calls it — the platform does, which is why only `wrangler.toml` knows it exists.
- * Without this the archetype would state, in writing, that an app deployed to the edge
- * has no network surface.
+ * calls it — the platform does, which is why only the Wrangler config knows it exists.
+ * Without this the map would state, in writing, that an app deployed to the edge has
+ * no network surface (#29).
  *
- * A Worker has no route table: one script answers every path on its domain, so the
- * door is the script rather than a URL pattern, and `/*` is the honest way to draw it.
+ * Draws three kinds of door per Worker, all from the config:
+ *
+ *   - one door per address the config routes to the Worker (`routes`, custom domains);
+ *   - a catch-all `/*` door for its public `workers.dev` address, when the config
+ *     turns that on — or says nothing about it and gives no routes, since then that
+ *     address is the only way in. A Worker has no route table of its own: one script answers every path on
+ *     its address, so the door is the script rather than a URL pattern, and `/*` is
+ *     the honest way to draw it;
+ *   - one door per cron schedule and per queue it takes messages from, since the
+ *     platform knocks on those too, with no visitor involved.
+ *
  * Pages deploys are deliberately not doors — they answer URLs too, but with static
  * files, and no code in this repo runs on the request.
  */
 function addWorkerDoors(input: BuildInput, add: (finding: EndpointFinding) => void): void {
   for (const worker of input.signals.workers) {
-    if (!isWorker(worker)) continue;
     // `declaredEntry` is what the config says; `entry` is null until someone has run
     // a build. The door is real either way — the handler is only hung off the file
     // when there is a file to hang it off.
-    const main = worker.declaredEntry as string;
+    const main = worker.declaredEntry;
+    if (!isWorker(worker) || !main) continue;
     const label = worker.name ?? main;
+    const routes = worker.routes.map(({ pattern, customDomain }) => ({
+      pattern, key: ` ${pattern}`, snippet: `${customDomain ? 'custom domain' : 'route'} = "${pattern}"`,
+    }));
+    if (worker.workersDev ?? routes.length === 0) {
+      routes.push({ pattern: '/*', key: '', snippet: `main = "${main}"` });
+    }
 
-    add({
-      type: 'endpoint',
-      endpointKind: 'http-route',
-      key: `worker ${worker.configPath}`,
-      name: `ANY /* (${label})`,
-      method: 'ANY',
-      route: '/*',
-      framework: 'Cloudflare Workers',
-      writes: true,
-      guards: [],
-      generatedEntry: isBuiltAdapter(main),
-      site: {
-        path: worker.configPath,
-        line: 1,
-        nodeId: null,
-        snippet: `main = "${main}"`,
-      },
-      // The entry file is the handler, so the door hangs off real code and the map can
-      // walk from it into whatever the Worker calls.
-      handlerId: worker.entry && input.knownNodeIds.has(`file:${worker.entry}`) ? `file:${worker.entry}` : null,
-    });
-
-    for (const schedule of worker.crons) {
+    for (const route of routes) {
       add({
         type: 'endpoint',
-        endpointKind: 'cron',
-        key: `worker-cron ${worker.configPath} ${schedule}`,
-        name: `${schedule} (${label})`,
-        method: 'CRON',
-        route: null,
+        endpointKind: 'http-route',
+        key: `worker ${worker.configPath}${route.key}`,
+        name: `ANY ${route.pattern} (${label})`,
+        method: 'ANY',
+        route: route.pattern,
         framework: 'Cloudflare Workers',
         writes: true,
         guards: [],
-        site: {
-          path: worker.configPath,
-          line: 1,
-          nodeId: null,
-          snippet: `crons = ["${schedule}"]`,
-        },
-        handlerId: worker.entry && input.knownNodeIds.has(`file:${worker.entry}`) ? `file:${worker.entry}` : null,
+        generatedEntry: isBuiltAdapter(main),
+        site: { path: worker.configPath, line: 1, nodeId: null, snippet: route.snippet },
+        // The entry file is the handler, so the door hangs off real code and the map can
+        // walk from it into whatever the Worker calls.
+        handlerId: worker.entry && input.knownNodeIds.has(makeFileId(worker.entry)) ? makeFileId(worker.entry) : null,
+      });
+    }
+
+    for (const schedule of worker.crons) add(workerCronFinding(worker, schedule));
+
+    for (const queue of worker.queueConsumers) {
+      add({
+        type: 'endpoint',
+        endpointKind: 'queue',
+        key: `worker-queue ${worker.configPath} ${queue}`,
+        name: `Queue ${queue} (${label})`,
+        method: 'QUEUE',
+        route: null,
+        framework: 'Cloudflare Queues',
+        writes: false,
+        guards: [],
+        site: { path: worker.configPath, line: 1, nodeId: null, snippet: `consumer queue = "${queue}"` },
+        handlerId: null,
       });
     }
   }
@@ -1163,6 +1208,13 @@ function applyGuards(
         if (gated.has(head(guard.guard.name))) continue;
         const reach = guardConfidence(endpoint, guard);
         if (!reach) continue;
+        // A check found where it is *defined* reaches a door only through a call the
+        // reference walk can see. Sharing a file with an inline handler is not a call:
+        // `function deny(res) { return res.status(401) }` at the top of server.ts was
+        // being lent to every route registered below it (WP2 review).
+        if (guard.definitionSite && guard.nodeId && !guard.nodeId.startsWith('file:') && !endpoint.handlerIds.has(guard.nodeId)) {
+          continue;
+        }
         // Two questions, and only one of them was being asked. `guardConfidence` answers
         // *does this check cover this route* — certain when the check is written on the
         // handler the router named. The detector's own grade answers *is this a check at
@@ -1199,6 +1251,28 @@ function applyGuards(
       // lock (#237).
       if (guard.parsesOnly) {
         if (!endpoint.meta.declaredInTest) endpoint.meta.identityOnly ??= guard.guard.name;
+        continue;
+      }
+      // An app-wide check that waves this door through by name (a `PUBLIC` set in an `onRequest` hook).
+      // The door is open on purpose, and the allow-list line is its receipt.
+      if (guard.except && addressable && guard.except.some((entry) => allowCovers(entry, route as string))) {
+        if (!endpoint.meta.declaredInTest) {
+          const at = guard.exceptAt ?? { path: guard.guard.path ?? '', line: guard.guard.line ?? 1 };
+          endpoint.meta.allowListed ??= { path: at.path, line: at.line, nodeId: null, check: guard.guard.name };
+        }
+        continue;
+      }
+      // An app-wide check that lets some requests through on a condition App Atlas could
+      // not read. Whether this door is one of them is not known, so it is not checked.
+      if (guard.exceptUnread) {
+        if (!endpoint.meta.declaredInTest) {
+          endpoint.meta.gateUnclear ??= {
+            path: guard.guard.path ?? '',
+            line: guard.guard.line ?? 1,
+            nodeId: null,
+            check: guard.guard.name,
+          };
+        }
         continue;
       }
       pushGuard(endpoint, { ...guard.guard, confidence: 'likely' });
@@ -1958,27 +2032,40 @@ function envRuntime(sites: CodeSite[]): string {
  * variables themselves live in the node's metadata and drive the secrets badge.
  */
 function collectEnv(input: BuildInput): MergedEndpoint | null {
-  const byName = new Map<string, { sites: CodeSite[]; config: boolean }>();
+  const byName = new Map<string, { sites: CodeSite[]; config: boolean; workerDoc: string | null; workerSecret: boolean }>();
+  let hasWorkerReads = false;
   for (const finding of input.findings) {
     if (finding.type !== 'env') continue;
+    const worker = finding.worker ? workerForFile(input.signals.workers, finding.site.path) : undefined;
+    const workerDoc = worker ? workerEnvDoc(worker, finding.name) : null;
+    const workerSecret = worker?.secrets.includes(finding.name) ?? false;
+    hasWorkerReads ||= Boolean(worker);
     const entry = byName.get(finding.name);
     if (entry) {
       entry.sites.push(finding.site);
       entry.config = entry.config || Boolean(finding.config);
-    } else byName.set(finding.name, { sites: [finding.site], config: Boolean(finding.config) });
+      entry.workerDoc ??= workerDoc;
+      entry.workerSecret ||= workerSecret;
+    } else {
+      byName.set(finding.name, { sites: [finding.site], config: Boolean(finding.config), workerDoc, workerSecret });
+    }
   }
   if (byName.size === 0) return null;
 
   const vars: EnvVarInfo[] = [...byName.entries()]
-    .map(([name, { sites, config }]) => ({
+    .map(([name, { sites, config, workerDoc, workerSecret }]) => ({
       name,
       sites: sites.sort(compareSites),
       // A configuration key is documented by the settings files, an environment
       // variable by `.env.example` — the same question, asked of the file that could
-      // actually answer it (#101).
-      documented: config ? input.signals.appsettingsKeys.has(name) : input.signals.envExample.has(name),
-      secret: isSecretName(name),
-      platform: isPlatformName(name),
+      // actually answer it (#101). A Worker setting can also be documented where
+      // Workers keep theirs: the Wrangler file's `vars` and secret notes, or the
+      // example settings file beside it.
+      documented: config ? input.signals.appsettingsKeys.has(name) : Boolean(workerDoc) || input.signals.envExample.has(name),
+      // A name the Wrangler file lists as a secret is one, whatever it is called, and
+      // it is the app's own setting rather than one the platform fills in.
+      secret: workerSecret || isSecretName(name),
+      platform: !workerSecret && isPlatformName(name),
       ...(config ? { config: true } : {}),
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -1992,7 +2079,7 @@ function collectEnv(input: BuildInput): MergedEndpoint | null {
       endpointKind: 'env',
       method: 'ENV',
       route: null,
-      framework: envRuntime(sites),
+      framework: hasWorkerReads ? 'Cloudflare Workers' : envRuntime(sites),
       guards: [],
       writes: false,
       sites,
@@ -2000,10 +2087,11 @@ function collectEnv(input: BuildInput): MergedEndpoint | null {
       // The file each kind of key was checked against, so "undocumented" is always a
       // claim about a file the reader can open.
       envExample:
-        [
+        [...new Set([
           input.signals.envExamplePath,
+          ...[...byName.values()].flatMap(({ workerDoc }) => workerDoc ?? []),
           ...(vars.some((v) => v.config) ? input.signals.appsettingsPaths : []),
-        ]
+        ])]
           .filter(Boolean)
           .join(', ') || null,
     },
@@ -2029,7 +2117,7 @@ interface MergedService {
 function collectServices(input: BuildInput): Map<string, MergedService> {
   const merged = new Map<string, MergedService>();
 
-  for (const finding of input.findings) {
+  for (const finding of [...input.findings, ...declaredWorkerServices(input.signals.workers)]) {
     if (finding.type !== 'service') continue;
     const id = makeServiceId(finding.name);
     const existing = merged.get(id);
@@ -2076,74 +2164,6 @@ interface MergedStore {
   tableSites: Map<string, CodeSite[]>;
 }
 
-/**
- * What a Cloudflare binding is, in the vocabulary the rest of the map already uses.
- * Queue producers are left out on purpose: a queue you write into is somewhere data
- * goes, not somewhere it is kept, and calling it a store would put it on the wrong
- * half of the picture.
- */
-const BINDING_STORES: Record<string, { client: string; storeKind: StoreKind }> = {
-  d1: { client: 'Cloudflare D1', storeKind: 'sql' },
-  kv: { client: 'Cloudflare KV', storeKind: 'kv' },
-  r2: { client: 'Cloudflare R2', storeKind: 'blob' },
-  'durable-object': { client: 'Durable Objects', storeKind: 'kv' },
-  hyperdrive: { client: 'Cloudflare Hyperdrive', storeKind: 'sql' },
-  vectorize: { client: 'Cloudflare Vectorize', storeKind: 'nosql' },
-};
-
-/**
- * Databases a Worker is bound to, read out of its config (#29).
- *
- * Nothing in the code says which database `env.DB` is — the platform injects it, and
- * the config is the only place its name and kind are written down. Without this the
- * map offered mirrorquiz a nameless "Database", and the words layer, asked to describe
- * a nameless database, confidently called it Postgres. It is D1.
- *
- * Reads and writes stay at zero because none were observed: this is a declaration, not
- * a call site, and the evidence shown is the config line itself. An ORM store found in
- * the code is deliberately left as its own box rather than folded into this one —
- * guessing that the app's one Drizzle client points at the app's one D1 database would
- * be right most of the time, and the times it is wrong it would print a false sentence
- * about where a customer's data lives.
- */
-function addWorkerBindings(input: BuildInput, merged: Map<string, MergedStore>): void {
-  for (const worker of input.signals.workers) {
-    if (!isWorker(worker)) continue;
-    for (const binding of worker.bindings) {
-      const shape = BINDING_STORES[binding.kind];
-      if (!shape) continue;
-      const id = makeStoreId(`cloudflare:${binding.kind}:${binding.target ?? binding.id ?? binding.name}`);
-      if (merged.has(id)) continue;
-      const site: CodeSite = {
-        path: worker.configPath,
-        line: 1,
-        nodeId: null,
-        // What the code sees on `env`, and what the dashboard calls it — the two ways
-        // a reader might go looking for this thing.
-        snippet: `env.${binding.name} → ${binding.target ?? binding.id ?? shape.client}`,
-      };
-      merged.set(id, {
-        id,
-        // The name in the dashboard when the config gives one, else the name the code
-        // sees on `env` — both are things a reader can search for.
-        name: binding.target ?? binding.name,
-        readSites: [],
-        writeSites: [],
-        tableSites: new Map(),
-        meta: {
-          storeKind: shape.storeKind,
-          client: shape.client,
-          tables: [],
-          catalogTables: [],
-          reads: 0,
-          writes: 0,
-          sites: [site],
-        },
-      });
-    }
-  }
-}
-
 function collectStores(input: BuildInput): Map<string, MergedStore> {
   const merged = new Map<string, MergedStore>();
 
@@ -2188,7 +2208,7 @@ function collectStores(input: BuildInput): Map<string, MergedStore> {
     else store.tableSites.set(name, [site]);
   };
 
-  for (const raw of input.findings) {
+  for (const raw of [...declaredWorkerStores(input.signals.workers), ...input.findings]) {
     if (raw.type !== 'store') continue;
     const finding = resolveTable(raw);
     if (!finding) continue;
@@ -2229,7 +2249,6 @@ function collectStores(input: BuildInput): Map<string, MergedStore> {
   }
 
   nameTheAnonymousDatabase(merged);
-  addWorkerBindings(input, merged);
 
   // A Prisma schema lists every table, including ones no code has touched yet.
   const prisma = merged.get(makeStoreId('prisma'));
@@ -2374,7 +2393,15 @@ function endpointNode(endpoint: MergedEndpoint): AtlasNode {
     bodyHash: null,
     hash: hashParts('endpoint', endpoint.id, String(endpoint.meta.sites.length)),
     provenance: 'static',
-    meta: { ...endpoint.meta } as unknown as Record<string, unknown>,
+    meta: {
+      ...endpoint.meta,
+      // Whether the code that answers this door was pinned down to the function itself,
+      // or only to the scope that registered it. The access verdict only calls a door
+      // open when it could follow the handler, and a scope is not the handler (#255).
+      ...(endpoint.handlerIds.size === 0 || [...endpoint.handlerIds].every((id) => endpoint.scopeIds.has(id) || id.startsWith('file:'))
+        ? { handlerIsScope: true }
+        : {}),
+    } as unknown as Record<string, unknown>,
   };
 }
 

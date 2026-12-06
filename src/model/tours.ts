@@ -20,6 +20,7 @@ import { authHeadline } from './exposure.js';
 import type { AuthHeadline } from './exposure.js';
 import type { AtlasGraph } from './graph.js';
 import type { AtlasNode, EndpointMeta, GuardInfo, ServiceMeta, StoreMeta, SummarySource } from './types.js';
+import { accessLine } from './access.js';
 
 export interface TourStep {
   id: string;
@@ -452,8 +453,30 @@ function flowTour(graph: AtlasGraph, endpoint: AtlasNode): Tour | null {
   const closing = steps[steps.length - 1];
   if (breadth && closing) closing.body = `${closing.body} ${breadth}`;
 
-  // 5. the warning, if it is one
-  if (meta.guards.length === 0 && meta.writes && isReachableByStrangers(meta)) {
+  // 5. the warning, if it is one — from the door's access verdict when it has one, so
+  // the walkthrough says what every other screen says about the same door.
+  if (meta.access) {
+    const access = meta.access;
+    const title =
+      access.verdict === 'checked'
+        ? 'What is guarding it'
+        : access.verdict === 'intended-open'
+          ? 'Open on purpose'
+          : access.verdict === 'open'
+            ? 'Anyone can use this'
+            : "App Atlas couldn't tell who can use this";
+    steps.push({
+      id: `${endpoint.id}:auth`,
+      title,
+      body: `${accessLine(access)}.`,
+      quote: null,
+      quoteSource: null,
+      focusIds: [endpoint.id],
+      levelId: parentOf(graph, endpoint.id),
+      codeId: null,
+      ...(access.verdict === 'open' ? { tone: 'warn' as const } : {}),
+    });
+  } else if (meta.guards.length === 0 && meta.writes && isReachableByStrangers(meta)) {
     steps.push({
       id: `${endpoint.id}:auth`,
       title: 'Nobody is checking who called',

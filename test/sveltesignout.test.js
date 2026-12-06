@@ -50,5 +50,7 @@ test('the real check beside it is untouched', () => {
 
 test('the headline counts the preference reset and nothing else', () => {
   assert.equal(atlas.meta.stats.unprotectedRoutes, 1);
-  assert.match(authHeadline(atlas.meta.stats).headline, /1 of \d+ routes/);
+  // The reset is the one door App Atlas couldn't tell about; the sign-out is open on purpose.
+  assert.match(authHeadline(atlas.meta.stats).headline, /· 1 couldn't tell · 0 open$/);
+  assert.equal(door('reset').meta.access.verdict, 'unknown');
 });

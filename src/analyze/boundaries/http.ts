@@ -25,6 +25,7 @@ import type { GuardInfo } from '../../model/types.js';
 import {
   argAt,
   dottedName,
+  exactConstantString,
   functionArg,
   hasDirective,
   isRouterCallee,
@@ -36,6 +37,7 @@ import {
 } from './ast.js';
 import { unreadHead } from './address.js';
 import { guardAt, guardFromName } from './auth.js';
+import { declarationStops, handlerFunction, middlewareStop, routeStops, stopAtTop, stopGuard } from './stops.js';
 import type {
   ArgPosition,
   BoundaryDetector,
@@ -89,6 +91,8 @@ function appRouteHandlers(ctx: DetectorContext, rest: string): void {
     const decl = exported.get(method);
     if (!decl) continue;
     found = true;
+    // The stop-the-caller rule on the handler's own top: `if (!session) return 401`.
+    const stops = declarationStops(decl, ctx);
     ctx.emit({
       type: 'endpoint',
       endpointKind: 'http-route',
@@ -98,7 +102,8 @@ function appRouteHandlers(ctx: DetectorContext, rest: string): void {
       route,
       framework: 'Next.js',
       writes: WRITE_METHODS.has(method),
-      guards: [],
+      guards: stops.guards,
+      firstCalls: stops.firstCalls,
       site: ctx.site(decl, `${method} ${route}`),
       // Attribute the door to the handler itself, so an `auth()` call inside it is an
       // exact match rather than a same-file guess.
@@ -129,6 +134,9 @@ function appRouteHandlers(ctx: DetectorContext, rest: string): void {
 function appPage(ctx: DetectorContext, rest: string): void {
   const route = appRoutePath(rest);
   const component = defaultExport(ctx.sf);
+  // A page refuses by redirecting to sign-in (or `notFound()`) when nobody is signed in.
+  // Reading the session and rendering anyway is not that, and earns nothing here.
+  const stops = component ? declarationStops(component, ctx) : { guards: [], firstCalls: [] };
   ctx.emit({
     type: 'endpoint',
     endpointKind: 'http-route',
@@ -138,7 +146,8 @@ function appPage(ctx: DetectorContext, rest: string): void {
     route,
     framework: 'Next.js',
     writes: false,
-    guards: [],
+    guards: stops.guards,
+    firstCalls: stops.firstCalls,
     site: ctx.site(component ?? ctx.sf, route),
     // The page component is the handler, so an `auth()` call in its body is an exact
     // match rather than a same-file guess.
@@ -318,9 +327,49 @@ export const nodeRoutesDetector: BoundaryDetector = {
       mountMethod(node, ctx);
     } else if (Node.isVariableDeclaration(node)) {
       pathConstant(node, ctx);
+      honoBasePath(node, ctx);
     }
   },
 };
+
+/**
+ * `const app = new Hono().basePath('/api')` — every route on `app` answers under `/api`.
+ *
+ * Agent-built Workers are often written exactly this way, and without this every one of their routes
+ * was reported without the `/api` in front: an address nobody can call, and one that no
+ * answer sheet or `atlas.json` entry could ever match. Emitted as a router built with a
+ * prefix, so the same composition that handles `express.Router()` mounts puts it in
+ * front of the routes — and of any `app.use('*', …)` check written on the same router.
+ */
+function honoBasePath(decl: VariableDeclaration, ctx: DetectorContext): void {
+  const name = decl.getNameNode();
+  if (!Node.isIdentifier(name)) return;
+  let init: Node | undefined = decl.getInitializer();
+  while (init && (Node.isAsExpression(init) || Node.isParenthesizedExpression(init) || Node.isSatisfiesExpression(init))) {
+    init = init.getExpression();
+  }
+  if (!init || !Node.isCallExpression(init)) return;
+  const callee = init.getExpression();
+  if (!Node.isPropertyAccessExpression(callee) || callee.getName() !== 'basePath') return;
+  const base = callee.getExpression();
+  const builtHere =
+    (Node.isNewExpression(base) || Node.isCallExpression(base)) && /Hono/.test(base.getExpression().getText());
+  const fromRouter = Node.isIdentifier(base) && isRouter(base.getText(), ctx.locals);
+  if (!builtHere && !fromRouter) return;
+  const prefix = exactConstantString(argAt(init, 0));
+  ctx.emit({
+    type: 'router-build',
+    routerName: 'Hono',
+    varName: name.getText(),
+    path: ctx.ref.relPath,
+    line: decl.getStartLineNumber(),
+    // A prefix that could not be read is still a prefix: the routes get an ellipsis in
+    // front rather than an address that is missing its head.
+    hasPrefix: true,
+    prefix,
+    prefixName: null,
+  });
+}
 
 /**
  * Route helpers, and the calls that might be to one (#229).
@@ -1123,8 +1172,20 @@ function routeCall(call: CallExpression, ctx: DetectorContext): void {
   // argument also being a string. Verified against `koa-router@7.4.0` rather than
   // assumed — that layer comes back as `{name: 'user', path: '/users/:id'}`.
   const named = koa && literalString(argAt(call, 1)) !== null;
-  const route = literalString(argAt(call, named ? 1 : 0));
-  if (!route) return;
+  const pathArg = argAt(call, named ? 1 : 0);
+  // A path written as a constant is as fixed as one written inline:
+  // `app.post(AUTH_ROUTES.login, …)` with `AUTH_ROUTES` an `as const` object in another
+  // file is `/api/auth/login`, and some agent-built Fastify apps register every route that way.
+  const route = literalString(pathArg) ?? exactConstantString(pathArg);
+  if (!route) {
+    // A registration whose address could not be read. Not a door we can name — but it
+    // is evidence this app registers routes in a way App Atlas cannot follow, which is
+    // what the access gate needs to know before it gives any safety headline.
+    if (pathArg && !Node.isStringLiteral(pathArg) && !Node.isNoSubstitutionTemplateLiteral(pathArg) && (bound || frameworks.length > 0) && handsOverAHandler(call, named ? 1 : 0)) {
+      ctx.emit({ type: 'route-unread', framework, path: ctx.ref.relPath, line: call.getStartLineNumber() });
+    }
+    return;
+  }
 
   // A path without a leading slash is not an address, and for most frameworks it is not
   // a path at all: Express reads `app.get('trust proxy')` as a settings *getter*, and
@@ -1174,6 +1235,9 @@ function routeCall(call: CallExpression, ctx: DetectorContext): void {
   if (!handsOverAHandler(call, named ? 1 : 0)) return;
 
   const httpMethod = method === 'all' ? 'ANY' : method.toUpperCase();
+  // The stop-the-caller rule: middleware that refuses, or a call at the top of the
+  // handler whose function refuses (`requirePerson(c)` → `throw new HttpError(401)`).
+  const stops = routeStops(call, named ? 1 : 0, ctx);
   const finding: EndpointFinding = {
     type: 'endpoint',
     endpointKind: 'http-route',
@@ -1183,7 +1247,8 @@ function routeCall(call: CallExpression, ctx: DetectorContext): void {
     route,
     framework,
     writes: WRITE_METHODS.has(httpMethod),
-    guards: middlewareGuards(call, ctx),
+    guards: mergeStops(middlewareGuards(call, ctx), stops.guards),
+    firstCalls: stops.firstCalls,
     site: ctx.site(call, `${dotted}('${route}', …)`),
     handlerId: guessHandlerId(call, ctx),
     // `guessHandlerId` can only ever answer with the enclosing scope here — see #255.
@@ -1212,8 +1277,9 @@ function fastifyRouteObject(call: CallExpression, ctx: DetectorContext): void {
   const dotted = dottedName(call.getExpression());
   if (!dotted?.endsWith('.route')) return;
   const config = argAt(call, 0);
-  const route = literalString(objectProp(config, 'url')) ?? literalString(objectProp(config, 'path'));
+  const route = exactConstantString(objectProp(config, 'url')) ?? exactConstantString(objectProp(config, 'path'));
   if (!route) return;
+  const stops = config && Node.isObjectLiteralExpression(config) ? fastifyObjectStops(config, ctx) : { guards: [], firstCalls: [] };
 
   const methodNode = objectProp(config, 'method');
   const methods = literalString(methodNode) ? [literalString(methodNode)!] : ['ANY'];
@@ -1228,23 +1294,55 @@ function fastifyRouteObject(call: CallExpression, ctx: DetectorContext): void {
       route,
       framework: 'Fastify',
       writes: WRITE_METHODS.has(method),
-      guards: objectProp(config, 'preHandler') || objectProp(config, 'onRequest')
-        ? [
-            {
-              name: 'preHandler',
-              how: 'config',
-              provider: 'custom',
-              path: ctx.ref.relPath,
-              line: call.getStartLineNumber(),
-              confidence: 'likely',
-            },
-          ]
-        : [],
+      // A hook that refuses is a check with a receipt. A hook that could not be read is
+      // still named, but only as a name: it no longer makes the door "checked" by itself.
+      guards: stops.guards.length > 0
+        ? stops.guards
+        : objectProp(config, 'preHandler') || objectProp(config, 'onRequest')
+          ? [
+              {
+                name: 'preHandler',
+                how: 'config',
+                provider: 'custom',
+                path: ctx.ref.relPath,
+                line: call.getStartLineNumber(),
+                confidence: 'likely',
+                basis: 'name',
+              },
+            ]
+          : [],
+      firstCalls: stops.firstCalls,
       site: ctx.site(call, `route({ method: '${method}', url: '${route}' })`),
       handlerId: ctx.enclosing(call),
       handlerIsScope: true,
     });
   }
+}
+
+/**
+ * The stop-the-caller rule on a `fastify.route({ … })` object: its hooks, then the top
+ * of its handler. Read through `routeStops` by treating the object as the options bag
+ * and the handler as the last argument.
+ */
+function fastifyObjectStops(config: Node, ctx: DetectorContext): { guards: GuardInfo[]; firstCalls: string[] } {
+  const handler = objectProp(config, 'handler');
+  const guards: GuardInfo[] = [];
+  let firstCalls: string[] = [];
+  const hooks = ['onRequest', 'preParsing', 'preValidation', 'preHandler']
+    .map((hook) => objectProp(config, hook))
+    .filter((value): value is Node => Boolean(value))
+    .flatMap((value) => (Node.isArrayLiteralExpression(value) ? value.getElements() : [value]));
+  for (const hook of hooks) {
+    const check = middlewareStop(hook);
+    if (check) guards.push(stopGuard(check, ctx));
+  }
+  const fn = handlerFunction(handler);
+  if (fn) {
+    const top = stopAtTop(fn);
+    if (top.check) guards.push(stopGuard(top.check, ctx));
+    firstCalls = top.firstCalls;
+  }
+  return { guards, firstCalls };
 }
 
 /**
@@ -1805,6 +1903,29 @@ function declaresPublic(decorator: ReturnType<ClassDeclaration['getDecorator']>)
 
 
 /** Middleware arguments sitting between the path and the handler. */
+/**
+ * The checks the stop-the-caller rule found, added to the ones found by name. One
+ * function found both ways is one check: the name-found entry stays (its site is the one
+ * older screens point at) and gains the refusal as its receipt.
+ */
+function mergeStops(named: GuardInfo[], stops: GuardInfo[]): GuardInfo[] {
+  const out = [...named];
+  for (const stop of stops) {
+    const same = out.find((g) => g.name === stop.name);
+    if (!same) {
+      out.push(stop);
+      continue;
+    }
+    if (same.basis !== 'refusal' && same.basis !== 'library') {
+      same.basis = 'refusal';
+      same.refusal = stop.refusal;
+    } else {
+      same.refusal ??= stop.refusal;
+    }
+  }
+  return out;
+}
+
 function middlewareGuards(call: CallExpression, ctx: DetectorContext): GuardInfo[] {
   const guards: GuardInfo[] = [];
   for (const arg of call.getArguments().slice(1, -1)) {

@@ -22,6 +22,7 @@ import type { AtlasGraph } from './graph.js';
 import type {
   AtlasNode,
   Confidence,
+  DoorAccess,
   EndpointKind,
   EndpointMeta,
   GuardInfo,
@@ -58,6 +59,8 @@ export interface DoorSummary {
   /** The code behind this door writes data somewhere. */
   writes: boolean;
   guards: GuardInfo[];
+  /** The door's one access verdict, when the atlas has one — what the Trace badge says. */
+  access?: DoorAccess;
   /**
    * Whether any code in this repo was found to answer this door. False for routes a
    * framework publishes from a schema or a routing table — real doors that this atlas
@@ -272,6 +275,7 @@ function summarize(graph: AtlasGraph, node: AtlasNode): DoorSummary {
     framework: meta.framework,
     writes: meta.writes,
     guards: meta.guards,
+    ...(meta.access ? { access: meta.access } : {}),
     answered,
     path: site?.path ?? node.path ?? null,
     line: site?.line ?? node.startLine ?? null,

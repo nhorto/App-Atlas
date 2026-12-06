@@ -1,9 +1,11 @@
 /**
  * @fileoverview Outbound calls — the companies your app sends data to.
  *
- * Two independent routes to the same answer, because real code uses both:
+ * Three independent routes to the same answer, because real code uses all of them:
  *   - a literal URL in a `fetch`/`axios` call, resolved to a hostname
  *   - an official SDK, resolved through the package it was imported from
+ *   - a Cloudflare Worker binding (`env.AI`, `env.EMAIL_QUEUE`), resolved through the
+ *     Worker's config, because the code never names the service it is calling
  *
  * SPEC.md 6.6 turns this into "your app sends data to these N companies", which for
  * the primary audience is often the single most surprising thing the tool says. That
@@ -15,9 +17,11 @@ import type { ArrowFunction, CallExpression, FunctionExpression, NewExpression }
 import type { ServiceCategory } from '../../model/types.js';
 import { isInternalHost, serviceForHost, serviceForPackage } from './catalog.js';
 import { constantString, dottedName, literalString, objectProp } from './ast.js';
+import { workerEnvAccess, workerForFile } from './env.js';
+import { isWorker, type WorkerBinding, type WorkerSignal } from '../wrangler.js';
 
 type FunctionLikeDeclaration = ArrowFunction | FunctionExpression;
-import type { BoundaryDetector, DetectorContext } from './types.js';
+import type { BoundaryDetector, DetectorContext, ServiceFinding } from './types.js';
 
 /** Clients whose calls are HTTP requests with a URL in the first argument. */
 const HTTP_CLIENTS = new Set(['fetch', 'axios', 'got', 'ky', 'superagent', 'request', 'undici']);
@@ -55,12 +59,20 @@ const HANDLED_AS_STORES = new Set([
   'firebase-admin',
 ]);
 
+/**
+ * Finds every outside service the app calls, at the line that calls it. Runs on every
+ * file: SDK clients being created, HTTP calls to a literal or constant address, and
+ * reads of a Worker's AI or queue bindings.
+ */
 export const outboundDetector: BoundaryDetector = {
   id: 'outbound',
   enabled: () => true,
   visit(node, ctx) {
     if (Node.isNewExpression(node)) return sdkConstruction(node, ctx);
     if (Node.isFunctionDeclaration(node) || Node.isVariableDeclaration(node)) return urlSink(node, ctx);
+    if (Node.isPropertyAccessExpression(node) || Node.isElementAccessExpression(node)) {
+      workerService(node, ctx);
+    }
     if (!Node.isCallExpression(node)) return;
     const dotted = dottedName(node.getExpression());
     if (!dotted) return;
@@ -70,6 +82,65 @@ export const outboundDetector: BoundaryDetector = {
     sdkCall(node, dotted, ctx);
   },
 };
+
+/**
+ * Records a use of a Worker's AI or queue binding as a call to that service.
+ *
+ * `env.AI.run(...)` sends the prompt to Workers AI, and `env.QUEUE.send(...)` hands a
+ * message to Cloudflare Queues — both are data leaving the Worker, so both count as
+ * sending. Merely passing the binding along (`doWork(env.AI)`) is recorded as a use
+ * that sends nothing, so the service still shows up beside the code that touches it.
+ */
+function workerService(node: Node, ctx: DetectorContext): void {
+  const access = workerEnvAccess(node);
+  if (!access) return;
+  const worker = workerForFile(ctx.signals.workers, ctx.ref.relPath);
+  const binding = worker?.bindings.find((item) => item.name === access.name);
+  if (!binding) return;
+  const service = workerServiceIdentity(binding);
+  if (!service) return;
+
+  const member = node.getParent();
+  const method = Node.isPropertyAccessExpression(member) && member.getExpression() === node ? member.getName() : null;
+  const call = member?.getParent();
+  const invoked = Node.isCallExpression(call) && call.getExpression() === member;
+  const writes = invoked && (binding.kind === 'ai' ? method === 'run' : method === 'send' || method === 'sendBatch');
+  ctx.emit({ ...service, writes, site: ctx.site(invoked ? call : node) });
+}
+
+/**
+ * Which outside service a binding stands for: Workers AI, or Cloudflare Queues named
+ * after the queue. Null for every other kind of binding — databases and storage are
+ * data stores, not services (see `data.ts`).
+ */
+function workerServiceIdentity(binding: WorkerBinding): Omit<ServiceFinding, 'site' | 'writes'> | null {
+  const base = { type: 'service' as const, package: null, host: null, external: true };
+  if (binding.kind === 'ai') return { ...base, name: 'Workers AI', category: 'ai' };
+  if (binding.kind !== 'queue') return null;
+  const name = binding.target ? `Cloudflare Queues (${binding.target})` : 'Cloudflare Queues';
+  return { ...base, name, category: 'queue' };
+}
+
+/**
+ * The outside services a Worker's config hands it — Workers AI, and each queue it
+ * sends to — listed even before any code that calls them has been found.
+ *
+ * Runs once per analysis, beside the services found in the code. A Worker bound to
+ * Workers AI can send data to it whether or not this run found the call, and "your app
+ * sends data to these companies" must not leave out one the config plainly declares.
+ * The declaration itself counts as sending nothing; the evidence shown is the config
+ * file.
+ */
+export function declaredWorkerServices(workers: WorkerSignal[]): ServiceFinding[] {
+  return workers.filter(isWorker).flatMap((worker) => worker.bindings.flatMap((binding) => {
+    const service = workerServiceIdentity(binding);
+    return service ? [{
+      ...service,
+      writes: false,
+      site: { path: worker.configPath, line: 1, nodeId: null, snippet: `env.${binding.name}` },
+    }] : [];
+  }));
+}
 
 // ---------------------------------------------------------------------------
 // Literal URLs
@@ -91,11 +162,38 @@ function httpCall(call: CallExpression, dotted: string, ctx: DetectorContext): b
     return base ? report(base, call, ctx, false) : false;
   }
 
-  const url = constantString(call.getArguments()[0]);
+  const argument = call.getArguments()[0];
+  if (cloudflareAccessCerts(argument)) {
+    ctx.emit({
+      type: 'service', name: 'Cloudflare Access', category: 'auth', package: null,
+      host: hostOf(literalString(argument) ?? ''), external: true, writes: false, site: ctx.site(call),
+    });
+    return true;
+  }
+  const url = constantString(argument);
   if (!url) return false;
 
   const writes = WRITE_VERBS.has(last) || methodOfOptions(call) !== null;
   return report(url, call, ctx, writes || WRITE_VERBS.has(last));
+}
+
+/**
+ * Whether this address is where Cloudflare Access publishes its signing keys:
+ * `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`.
+ *
+ * A Worker behind Access fetches these keys to check the sign-in token on every
+ * request, so this one call is how the map learns that the app's sign-in is handled
+ * by Cloudflare Access. The team name is usually a setting (`https://${TEAM}/cdn-cgi/…`),
+ * so a template address with one variable for the host and that fixed path counts too.
+ */
+function cloudflareAccessCerts(url: Node | undefined): boolean {
+  const literal = literalString(url);
+  if (literal && /^https:\/\/[a-z0-9.-]+\.cloudflareaccess\.com\/cdn-cgi\/access\/certs\/?$/i.test(literal)) {
+    return true;
+  }
+  if (!Node.isTemplateExpression(url) || url.getHead().getLiteralText() !== 'https://') return false;
+  const spans = url.getTemplateSpans();
+  return spans.length === 1 && /^\/cdn-cgi\/access\/certs\/?$/.test(spans[0].getLiteral().getLiteralText());
 }
 
 /** `fetch(url, { method: 'POST' })` */
@@ -124,6 +222,10 @@ function report(url: string, call: CallExpression, ctx: DetectorContext, writes:
   return true;
 }
 
+/**
+ * The hostname of an `http://` or `https://` address, used to put a call under the
+ * company it goes to. Null for anything that is not a full web address.
+ */
 export function hostOf(url: string): string | null {
   const match = /^https?:\/\/([^/?#]+)/i.exec(url.trim());
   if (!match) return null;

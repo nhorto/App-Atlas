@@ -13,7 +13,36 @@
  * the model fails the typecheck here instead of silently wearing whichever fallback
  * lies in its direction.
  */
-import type { OpenKind } from './types';
+import type { AccessVerdict, DoorAccess, OpenKind } from './types';
+
+/**
+ * The four access verdicts as every screen spells them — the same words the CLI,
+ * ATLAS.md and MCP use. "Couldn't tell" wears the colour of honest ignorance, never red.
+ */
+export const ACCESS_LABELS: Record<AccessVerdict, string> = {
+  checked: 'checked',
+  'intended-open': 'open on purpose',
+  unknown: "couldn't tell",
+  open: 'open',
+};
+
+/** Which colour each verdict wears; red is for `open` alone. */
+export const ACCESS_TONES: Record<AccessVerdict, 'protected' | 'public' | 'unknown' | 'open'> = {
+  checked: 'protected',
+  'intended-open': 'public',
+  unknown: 'unknown',
+  open: 'open',
+};
+
+/** One door's verdict as a sentence: "Checked: requirePerson, src/auth.ts:106", "Couldn't tell: …". */
+export function accessSentence(access: DoorAccess): string {
+  if (access.verdict === 'checked') {
+    const at = access.receipt[0];
+    return `Checked: ${access.check ?? 'a check'}${at?.path ? `, ${at.path}:${at.line}` : ''}`;
+  }
+  const word = ACCESS_LABELS[access.verdict];
+  return `${word.charAt(0).toUpperCase()}${word.slice(1)}: ${access.reason}`;
+}
 
 /** What the badge says. Short, because it sits on a card; the tooltip carries the why. */
 export const OPEN_LABELS: Record<OpenKind, string> = {

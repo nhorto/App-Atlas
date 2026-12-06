@@ -101,7 +101,11 @@ test('middleware named after what it guards is read as a check', () => {
     .find((node) => node.meta.route === '/ghost/users' && node.meta.method === 'GET');
   assert.deepEqual(
     users.meta.guards.map((guard) => [guard.name, guard.confidence]),
-    [['mw.authAdminApi', 'likely']],
+    [
+      ['mw.authAdminApi', 'likely'],
+      // The mount's own check, read by what its product does (WP2) — see the last test.
+      ['createSessionFromToken', 'likely'],
+    ],
   );
 });
 
@@ -114,7 +118,12 @@ test('a name that merely starts with the letters of a check is not one', () => {
   const post = graph
     .nodesOfKind('endpoint')
     .find((node) => node.meta.route === '/ghost/users' && node.meta.method === 'POST');
-  assert.deepEqual(post.meta.guards, []);
+  // The only check on it is the mount's, which was read from code that refuses — never
+  // `mw.authorList`, which is a list of authors.
+  assert.deepEqual(
+    post.meta.guards.map((guard) => guard.name),
+    ['createSessionFromToken'],
+  );
 });
 
 test('a check found by its name alone never claims certainty', () => {
@@ -153,23 +162,22 @@ test('the prefix is read from the constant the mount names', () => {
   assert.ok(session.meta.route.startsWith('/ghost/api'), `read the constant, got ${session.meta.route}`);
 });
 
-test('a check reached only through a require-expression is left unclaimed, on purpose', () => {
+test('a check reached through a require-expression is claimed by what its product does', () => {
   // `app.use('/ghost', require('…/auth/session').createSessionFromToken(), router)`.
   //
-  // Not an oversight — a decision. `createSessionFromToken` begins like no check this
-  // tool knows, `dottedName` gives `require.createSessionFromToken` whose root resolves
-  // to nothing, and it is a middleware *factory* besides, so the guard is whatever the
-  // call returns, in a package. The only evidence left is that the module path contains
-  // `auth`, and a path is not a name: the same rule would read `services/auth/logger` or
-  // `services/auth/errors` as a lock on whatever they sit in front of.
-  //
-  // So these routes report no check, which is true — App Atlas cannot see one — and
-  // under-claiming is the direction this feature is allowed to be wrong in. Anything
-  // that changes this has to bring evidence better than a folder name.
+  // This test used to pin the opposite, and said what it would take to change it:
+  // "evidence better than a folder name". The stop-the-caller rule (WP2) brings it. The
+  // factory is opened, the function it *returns* is read, and that function answers 401
+  // when the request has no authorization header — a refusal a stranger meets, found in
+  // the code, with nothing taken from the name or the path.
   const admin = graph
     .nodesOfKind('endpoint')
     .filter((node) => node.meta.endpointKind === 'http-route')
     .filter((node) => node.meta.method === 'DELETE');
   assert.equal(admin.length, 1);
-  assert.deepEqual(admin[0].meta.guards, []);
+  const [guard] = admin[0].meta.guards;
+  assert.equal(guard.name, 'createSessionFromToken');
+  assert.equal(guard.basis, 'refusal');
+  assert.equal(guard.refusal.path, 'core/server/services/auth/session.js');
+  assert.match(guard.refusal.snippet, /401/);
 });
