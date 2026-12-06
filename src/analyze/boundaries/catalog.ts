@@ -183,6 +183,10 @@ const HOST_SERVICES: { pattern: RegExp; def: ServiceDef }[] = [
   { pattern: /(^|\.)elevenlabs\.io$/, def: { name: 'ElevenLabs', category: 'ai' } },
   { pattern: /^ai\.gateway\.lovable\.dev$/, def: { name: 'Lovable AI Gateway', category: 'ai' } },
   { pattern: /(^|\.)replicate\.com$/, def: { name: 'Replicate', category: 'ai' } },
+  // Gemini's REST address, called with plain `fetch` by apps that skip the SDK. Listed
+  // before the catch-all below so it is named as the paid AI service it is.
+  { pattern: /^generativelanguage\.googleapis\.com$/, def: { name: 'Google Gemini', category: 'ai' } },
+  { pattern: /(^|[.-])aiplatform\.googleapis\.com$/, def: { name: 'Google Vertex AI', category: 'ai' } },
   { pattern: /(^|\.)googleapis\.com$/, def: { name: 'Google APIs', category: 'other' } },
   { pattern: /(^|\.)github\.com$/, def: { name: 'GitHub', category: 'other' } },
   { pattern: /(^|\.)slack\.com$/, def: { name: 'Slack', category: 'other' } },

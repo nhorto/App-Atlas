@@ -1114,14 +1114,25 @@ function mountTarget(name: string, ctx: DetectorContext): { module: string | nul
  * matches on the tail anyway.
  */
 function importedModule(fromRelPath: string, specifier: string): string {
-  if (!specifier.startsWith('.')) return withoutExtension(specifier.replace(/^[@~#]\/?/, ''));
+  if (!specifier.startsWith('.')) return withoutIndex(withoutExtension(specifier.replace(/^[@~#]\/?/, '')));
   const parts = fromRelPath.split('/').slice(0, -1);
   for (const segment of withoutExtension(specifier).split('/')) {
     if (segment === '.' || segment === '') continue;
     if (segment === '..') parts.pop();
     else parts.push(segment);
   }
-  return parts.join('/');
+  return withoutIndex(parts.join('/'));
+}
+
+/**
+ * `./routes/index.js` names the same module as `./routes`, and the router built in
+ * `routes/index.ts` is keyed by the folder (`moduleOf`). Spelling the `index` out — which
+ * ESM imports with an extension have to do — used to leave the mount pointing at a module
+ * nothing answered to, and every door under it lost the prefix in front (`/accounts`
+ * instead of `/api/v1/accounts`).
+ */
+function withoutIndex(module: string): string {
+  return module.replace(/(^|\/)index$/, '');
 }
 
 /**
