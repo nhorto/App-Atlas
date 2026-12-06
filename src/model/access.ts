@@ -72,6 +72,14 @@ export interface IntentFile {
    * A broad add, change or delete on the same table is still raised.
    */
   tables: Record<string, TableApproval>;
+  /**
+   * Credentials the server sends to the browser on purpose, by the door they leave by,
+   * with the reason: `"POST /api/keys/:id/reveal": "the browser calls the provider
+   * directly"`. The report then shows the reason instead of a problem, and a later
+   * comparison says "marked intended", never "fixed": nothing in the code changed.
+   * Optional because files written before it existed have no such key.
+   */
+  secrets?: Record<string, string>;
 }
 
 /**

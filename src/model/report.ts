@@ -86,12 +86,15 @@ export interface ReceiptLine {
  * - `public`: a route pattern that is open on purpose.
  * - `tables`: a table whose rows are shared on purpose, with a read audience and reason — the answer
  *   to "anyone can read every row in menu; couldn't tell whether that is meant".
+ * - `secrets`: a door that sends a key to the browser on purpose,
+ *   `"POST /api/keys/:id/reveal": "<reason>"`. Only that: the door's own checks and every
+ *   other question about it are untouched.
  */
 export interface IntentAction {
-  key: 'intended' | 'guards' | 'public' | 'tables';
+  key: 'intended' | 'guards' | 'public' | 'tables' | 'secrets';
   /** The door (`POST /api/demo`), the function name, the pattern, or the table. */
   value: string;
-  /** A starting reason for `intended` and `tables`, for the person or agent to edit. */
+  /** A starting reason for `intended`, `tables` and `secrets`, for the person or agent to edit. */
   reason?: string;
   /** For a table or view, who the migrations currently allow to read all rows. */
   read?: TableReadAudience;
@@ -180,8 +183,9 @@ export interface Report {
   intentWarnings: string[];
   /**
    * The doors and tables that are quiet because atlas.json says they are meant to be
-   * like that (by atlas node id). Lets a comparison say "marked intended" instead of
-   * "fixed" when an item went away without any code changing.
+   * like that (by atlas node id), and the keys sent to the browser on purpose (by item
+   * id: they have no node). Lets a comparison say "marked intended" instead of "fixed"
+   * when an item went away without any code changing.
    */
   markedIntended?: string[];
   /** Views whose current read audience an owner approved, named as in migrations. */
@@ -308,7 +312,9 @@ export function buildReport(atlas: Atlas): Report {
       const access = (node.meta as unknown as EndpointMeta).access;
       if (node.kind === 'endpoint') return access?.verdict === 'intended-open' && access.source === 'intent-file';
       return node.kind === 'type' && Boolean((node.meta as { sharedOnPurpose?: unknown }).sharedOnPurpose);
-    }).map((node) => node.id),
+    }).map((node) => node.id)
+      // A key sent to the browser on purpose has no node of its own; its item id stands in.
+      .concat(unique.filter((it) => isSentToBrowserItem(it) && it.kind === 'info').map((it) => it.id)),
   };
 }
 
@@ -897,12 +903,13 @@ function noRlsItem(node: AtlasNode, short: string, rules: TableRules, holds: str
 // ---------------------------------------------------------------------------
 
 /** Each place a secret is exposed. The value is never in the report, only where it is. */
-function secretItems(findings: SecretFinding[]): ReportItem[] {
+function secretItems(all: SecretFinding[]): ReportItem[] {
+  const findings = all.filter((f) => f.kind !== 'sent-to-browser');
   // A key named in browser code and also written out on the same line is one problem, not
   // two: said once, as the browser problem, with the fact that its value is in the code.
   const literalAt = new Set(findings.filter((f) => f.kind === 'source-literal').map((f) => `${f.path}:${f.line}`));
   const browserAt = new Set(findings.filter((f) => f.kind === 'browser-secret-reference').map((f) => `${f.path}:${f.line}`));
-  return findings.filter((f) => f.kind === 'browser-secret-reference' || !browserAt.has(`${f.path}:${f.line}`)).map((f) => {
+  return [...findings.filter((f) => f.kind === 'browser-secret-reference' || !browserAt.has(`${f.path}:${f.line}`)).map((f) => {
     const browser = f.kind === 'browser-secret-reference';
     const what = f.name.replace(/ literal$/, '');
     // "Signing secret" is a description, "jwtSecret" is a name from the code.
@@ -930,7 +937,133 @@ function secretItems(findings: SecretFinding[]): ReportItem[] {
       nodeId: null,
       weight: QUESTION_WEIGHT.secrets,
     };
-  });
+  }), ...all.filter((f) => f.kind === 'sent-to-browser').map(sentItem)];
+}
+
+/** Every id of a credential-sent-to-the-browser item starts with this, so other code can tell them apart. */
+const SENT_PREFIX = 'secrets:sent@';
+
+/**
+ * Whether a report item is about a credential the server sends to the browser at runtime.
+ * Its receipt lines show code that reads and returns the value, never the value, so they
+ * may be shown — unlike other secret receipts, which are hidden whole.
+ */
+export function isSentToBrowserItem(item: Pick<ReportItem, 'id'>): boolean {
+  return item.id.startsWith(SENT_PREFIX);
+}
+
+/** What was sent, in a reader's words: the subject of the sentence and a short title. */
+function sentWords(f: SecretFinding): { what: string; short: string; plural: boolean; key: boolean; noun: string } {
+  const credential = f.credential ?? { kind: 'stored-key' as const };
+  const many = Boolean(credential.many);
+  switch (credential.kind) {
+    case 'session-token':
+      return { what: 'your users’ session tokens', short: 'Session tokens', plural: true, key: false, noun: 'them' };
+    case 'provider-token':
+      return many
+        ? { what: 'the sign-in tokens your app keeps for another service', short: 'Service tokens', plural: true, key: true, noun: 'them' }
+        : { what: 'a sign-in token your app keeps for another service', short: 'Service token', plural: false, key: true, noun: 'the token' };
+    case 'env-key':
+      return { what: credential.envName ?? f.name, short: credential.envName ?? f.name, plural: false, key: true, noun: 'the key' };
+    default: {
+      const secret = credential.secret ?? (/secret/i.test(f.name) && !/key/i.test(f.name));
+      return many
+        ? { what: secret ? 'stored secrets' : 'stored API keys', short: secret ? 'Stored secrets' : 'Stored API keys', plural: true, key: true, noun: 'them' }
+        : { what: secret ? 'a stored secret' : 'a stored API key', short: secret ? 'Stored secret' : 'Stored API key', plural: false, key: true, noun: secret ? 'the secret' : 'the key' };
+    }
+  }
+}
+
+/**
+ * One credential the server hands to the browser while the app runs: a door's response,
+ * a client component's props, a server action's return value. A problem when App Atlas
+ * traced it to a door; a couldn't-tell when it could not say which door sends it. When
+ * the owner says in `atlas.json` that it is meant to happen, it stays on the report as a
+ * plain line with their reason — it still happens, so it is never shown as fixed.
+ */
+function sentItem(f: SecretFinding): ReportItem {
+  const { what, short, plural, key, noun } = sentWords(f);
+  const where = f.door ?? `${f.path}:${f.line}`;
+  const id = `${SENT_PREFIX}${where}#${f.name}`;
+  const receipt: ReceiptLine[] = (f.trace?.length ? f.trace : [{ path: f.path, line: f.line }])
+    .map((site) => (site.code ? { path: site.path, line: site.line, code: redactSecrets(site.code) } : { path: site.path, line: site.line }));
+  const copy = key
+    ? `can copy ${noun} out of the browser and use ${plural ? 'them' : 'it'} outside your app`
+    : 'can copy them, and each one signs someone in';
+  const component = f.component ? ` (as props of ${f.component}, a client component)` : '';
+  let sentence: string;
+  let title: string;
+  if (f.via === 'client-props') {
+    title = `${short} in ${f.door ?? f.component ?? f.path}`;
+    sentence = f.door
+      ? `The ${f.door} puts ${what} into the page it sends to the browser${component}. ` +
+        (key ? `Anyone who can open that page ${copy}.` : 'Any script running on that page can read them, and each one signs someone in.')
+      : `${f.component ?? 'A client component'} gets ${what} as props in ${f.path}, which would put ${plural ? 'them' : 'it'} into a page sent to the browser — ` +
+        'couldn’t tell which page renders it, or who can open that page.';
+  } else if (f.via === 'server-action') {
+    title = `${short} sent by ${f.door ?? f.path}`;
+    sentence = f.door
+      ? `${f.door} sends ${what} back to the browser that calls it. Anyone who can use this action ${copy}.`
+      : `A server action in ${f.path} sends ${what} back to the browser that calls it — couldn’t tell which action it is, or who can use it.`;
+  } else {
+    title = `${short} sent by ${f.door ?? f.path}`;
+    sentence = f.door
+      ? `${f.door} sends ${what} back to whoever calls it. Anyone who can call this door ${copy}.`
+      : `A response in ${f.path} sends ${what} back to the browser — couldn’t tell which door sends it, or who can call it.`;
+  }
+  const intent: IntentAction = { key: 'secrets', value: where, reason: 'sent to the browser on purpose: <say why>' };
+  const base = { id, question: 'secrets' as const, title, receipt, nodeId: null };
+  if (f.intended) {
+    // No "This is intended" button: it already is, and offering it again would read as
+    // if the save hadn't worked.
+    return {
+      ...base,
+      kind: 'info',
+      sentence: `${sentence} Marked intended in ${f.intended.file}: “${f.intended.reason}” It still happens; App Atlas no longer raises it.`,
+      weight: 0,
+    };
+  }
+  if (!f.door) {
+    return {
+      ...base,
+      intent,
+      kind: 'couldnt-tell',
+      sentence,
+      fixPrompt: prompt([
+        `App Atlas couldn’t tell where this goes: ${sentence}`,
+        `Evidence: ${receiptText(receipt)}`,
+        'Read this code and tell me which door or page it belongs to and who can reach it. If it really sends the value to the browser, propose a fix: ' +
+          sentFix(key) + ' If it is meant to be like that, propose ' +
+          `\`npx @app-atlas/cli intend "${id}" --reason "<why>"\`.`,
+        'Don’t change anything until I agree. Then run `npx @app-atlas/cli check` again. Do not print the value.',
+      ]),
+      weight: 0,
+    };
+  }
+  return {
+    ...base,
+    intent,
+    kind: 'problem',
+    sentence,
+    fixPrompt: prompt([
+      `App Atlas found a secret exposed: ${sentence}`,
+      `Evidence: ${receiptText(receipt)}`,
+      sentFix(key),
+      key ? 'If this has been live, tell me to rotate the key with the provider afterwards, because anyone who called it may still have it. Do not print the key’s value.' : 'Do not print any token’s value.',
+      `If I say it is meant to work like this, don’t change the code; with my OK, run \`npx @app-atlas/cli intend "${id}" --reason "<my reason>"\`.`,
+      'After a fix, check the feature still works, then run `npx @app-atlas/cli check` and confirm this item is gone.',
+    ]),
+    weight: QUESTION_WEIGHT.secrets,
+  };
+}
+
+/** What to change, for a key or for session tokens. */
+function sentFix(key: boolean): string {
+  return key
+    ? 'Keep the key on the server: have the server make the call to the provider itself and send back only the result, ' +
+      'or hand the browser a short-lived token scoped to the one thing it needs. Don’t send the stored key.'
+    : 'Pass only ids or masked values (the last few characters) to client components and responses: show and revoke each session by its id, ' +
+      'and look the token up on the server when someone revokes one. Don’t send the tokens themselves.';
 }
 
 // ---------------------------------------------------------------------------
@@ -1071,6 +1204,11 @@ function answerFor(id: QuestionId, status: QuestionStatus, items: ReportItem[], 
       return `${items.length} ${items.length === 1 ? 'place' : 'places'}: ${names.slice(0, 5).join(', ')}${items.length > 5 ? ` and ${items.length - 5} more` : ''}.`;
     }
     default:
+      if (id === 'secrets' && items.some((it) => it.kind === 'info')) {
+        // Keys sent on purpose are still sent: say so, rather than "no secret keys found".
+        const n = items.filter((it) => it.kind === 'info').length;
+        return `Nothing to fix: ${n} ${n === 1 ? 'key reaches' : 'keys reach'} the browser on purpose (atlas.json says why), and nothing else was found.`;
+      }
       if (id === 'strangers' && doors.length && everyDoorClosed(doors)) {
         const n = doors.length;
         return `No — all ${n} ${n === 1 ? 'door' : 'doors'} App Atlas found ${n === 1 ? 'is' : 'are'} checked or open on purpose.`;
@@ -1299,7 +1437,8 @@ export function diffReports(before: Report | null, after: Report, ref: string, c
     if (item.tableOperations?.some((op) => op !== 'select')) return false;
     const subject = item.id.slice(item.id.indexOf(':') + 1);
     if (item.tableOperations && subject.startsWith('view ')) return approvedViews.has(subject.slice(5));
-    return Boolean(item.nodeId && intended.has(item.nodeId));
+    // A key sent to the browser on purpose has no map node; it is marked by its item id.
+    return Boolean(item.nodeId && intended.has(item.nodeId)) || intended.has(item.id);
   };
   for (const [key, item] of now) {
     const old = then.get(key);

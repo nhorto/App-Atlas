@@ -5,7 +5,8 @@
  * A receipt is "path:line plus the code line", because a person deciding whether to trust
  * a finding wants to see the line, not go and find it. The analyzer keeps the line for
  * most findings; where it kept only the location, this reads it from the file — never for
- * a secret, whose line is the secret.
+ * a secret, whose line is the secret. A key sent to the browser at runtime is the one
+ * secret whose receipt is shown: its lines read and return the key, they don't hold it.
  *
  * `--since <ref>` answers "what did my agent just change": the earlier commit is checked
  * out into a temporary git worktree outside the project, analyzed there, and removed. The
@@ -15,7 +16,7 @@ import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { Report } from '../model/report.js';
+import { isSentToBrowserItem, type Report } from '../model/report.js';
 import { sourceDisclosure } from '../model/source-disclosure.js';
 import type { SecretFinding } from '../model/types.js';
 import { readSourceFile } from '../server/source.js';
@@ -40,7 +41,8 @@ export function fillReceiptCode(report: Report, root: string = report.root, find
         }
         const source = files.get(file);
         const code = receipt.code ?? source?.lines[line - 1]?.trim() ?? '';
-        const safe = disclosure.code(file, line, code, line, item.question === 'secrets' || source?.hidden.has(line));
+        const hideAll = item.question === 'secrets' && !isSentToBrowserItem(item);
+        const safe = disclosure.code(file, line, code, line, hideAll || source?.hidden.has(line));
         if (safe) receipt.code = safe.length > MAX_CODE ? `${safe.slice(0, MAX_CODE - 1)}…` : safe;
       }
     }

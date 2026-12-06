@@ -6,7 +6,7 @@
  * functions/types), and produces a complete Atlas. This is the only place that knows
  * the whole pipeline.
  */
-import { markLegacySupabaseJwt, readSecretFindings } from './browser-secrets.js';
+import { flowDoors, markIntendedSecrets, markLegacySupabaseJwt, readSecretFindings } from './browser-secrets.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
@@ -583,7 +583,8 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
   const unreadRouteFindings = findings.filter(
     (f): f is RouteUnreadFinding => f.type === 'route-unread' && !testFiles.has(f.path),
   );
-  const secrets = readSecretFindings(project, options.allLanguages);
+  // The doors are known by now, so a key a door sends back can be tied to that door.
+  const secrets = readSecretFindings(project, options.allLanguages, flowDoors(nodes));
   markLegacySupabaseJwt(nodes, secrets.legacyPublicJwt);
   const unreadByFramework = new Map<string, { count: number; first: CodeSite }>();
   for (const { framework, path, line } of unreadRouteFindings) {
@@ -608,7 +609,8 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
     const node = byId.get(id);
     if (node) node.meta.access = access;
   }
-  const intentProblems = [...intentWarnings, ...(intent ? verifyIntent(intent, nodes) : [])];
+  // Checked before the tables are stamped below, which can remove a declared view.
+  const intentProblems = [...intentWarnings, ...(intent ? verifyIntent(intent, nodes) : []), ...markIntendedSecrets(secrets.findings, intent)];
   if (intent) applyTableIntent(intent, nodes);
   warnings.unshift(...intentProblems);
 

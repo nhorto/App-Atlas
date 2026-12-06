@@ -156,7 +156,7 @@ export function intendTool(
     else if (/^([A-Za-z]+ )?\//.test(args.item.trim())) action = { key: 'intended', value: args.item.trim() };
     else return fail(`No item "${args.item}" in this report, and it isn't a door ("POST /api/x").`);
   } else return fail('Say what is intended: "item", "guard", "public" or "table".');
-  if (action.key === 'intended' || action.key === 'tables') {
+  if (action.key === 'intended' || action.key === 'tables' || action.key === 'secrets') {
     if (!reason) return fail('A reason is required: it is what a reader of the report sees instead of the warning.');
     action = { ...action, reason };
   }

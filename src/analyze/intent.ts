@@ -7,7 +7,8 @@
  *   "guards": ["requireAgent", "requireOrch", "requirePerson"],
  *   "public": ["/api/auth/*", "/api/e/:token"],
  *   "intended": { "GET /api/me": "Returns null when signed out; that is fine." },
- *   "tables": { "menu": { "read": "anyone", "reason": "The menu is public." } }
+ *   "tables": { "menu": { "read": "anyone", "reason": "The menu is public." } },
+ *   "secrets": { "POST /api/keys/:id/reveal": "The browser calls the provider directly." }
  * }
  * ```
  *
@@ -16,7 +17,8 @@
  * first — and never when it is a session read or a function App Atlas read and saw let
  * callers through. A table listed under "tables" is shared on purpose for *reading*;
  * the audience can be narrower than the approval, and writing is never approved this way.
- * A name or a path that matches nothing is
+ * A door listed under "secrets" sends a key to the browser on purpose; the report shows the
+ * reason, and the door's own checks are untouched. A name or a path that matches nothing is
  * reported in plain words, so a stale entry is noticed instead of silently trusted.
  * Typically an agent proposes the entries and the owner approves them.
  */
@@ -38,9 +40,13 @@ import { projectPath, readProjectFile } from '../util/project-path.js';
 export const INTENT_FILE = 'atlas.json';
 
 /** The keys App Atlas reads in `atlas.json`. A file with none of them is somebody else's. */
-const KNOWN_KEYS = ['guards', 'public', 'intended', 'tables'] as const;
+const KNOWN_KEYS = ['guards', 'public', 'intended', 'tables', 'secrets'] as const;
 
 const TABLE_MAP = 'a table to the reason its rows are shared, with "read" set to "anyone" or "signed-in" for new entries';
+const REASON_MAPS = {
+  intended: 'a door to the reason it is open',
+  secrets: 'a door to the reason it sends a key to the browser',
+};
 const ALLOWED_KEYS = new Set<string>([...KNOWN_KEYS, '$schema']);
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -138,12 +144,16 @@ export function parseIntent(raw: unknown, shown: string): LoadedIntent {
   if (obj.tables !== undefined && tables !== obj.tables) {
     warnings.push(`${shown}: "tables" should map ${TABLE_MAP}, so it was ignored`);
   }
+  const secrets = reasonMap(obj.secrets) ? obj.secrets : {};
+  if (obj.secrets !== undefined && secrets !== obj.secrets) {
+    warnings.push(`${shown}: "secrets" should map ${REASON_MAPS.secrets}, so it was ignored`);
+  }
   for (const key of Object.keys(obj)) {
     if (!ALLOWED_KEYS.has(key)) {
-      warnings.push(`${shown}: "${key}" is not something App Atlas reads (it knows guards, public, intended and tables)`);
+      warnings.push(`${shown}: "${key}" is not something App Atlas reads (it knows guards, public, intended, tables and secrets)`);
     }
   }
-  return { intent: { path: shown, guards, public: publicPaths, intended, tables }, warnings };
+  return { intent: { path: shown, guards, public: publicPaths, intended, tables, ...(Object.keys(secrets).length ? { secrets } : {}) }, warnings };
 }
 
 /**
@@ -294,7 +304,7 @@ export interface IntentWrite {
  */
 export function writeIntent(
   scopeRoot: string,
-  action: { key: 'intended' | 'guards' | 'public' | 'tables'; value: string; reason?: string; read?: TableReadAudience },
+  action: { key: 'intended' | 'guards' | 'public' | 'tables' | 'secrets'; value: string; reason?: string; read?: TableReadAudience },
   repoRoot?: string | null,
 ): IntentWrite {
   const root = path.resolve(repoRoot ?? scopeRoot);
@@ -319,11 +329,12 @@ export function writeIntent(
 
     const key = action.key;
     const current = obj[key];
-    if (key === 'intended' || key === 'tables') {
+    if (key === 'intended' || key === 'tables' || key === 'secrets') {
       const reason = (action.reason ?? '').trim();
       if (!reason) {
         throw new Error(key === 'tables'
           ? `Say why the ${value} table is shared on purpose; the reason is what a reader sees`
+          : key === 'secrets' ? `Say why ${value} sends a key to the browser on purpose; the reason is what a reader sees`
           : `Say why ${value} is open on purpose; the reason is what a reader sees`);
       }
       if (key === 'tables') {
@@ -337,10 +348,10 @@ export function writeIntent(
         obj.tables = { ...current, [value]: { read, reason } };
       } else {
         if (current !== undefined && !reasonMap(current)) {
-          throw new Error('In atlas.json, "intended" should map a door to the reason it is open. Fix the existing entries before saving.');
+          throw new Error(`In atlas.json, "${key}" should map ${REASON_MAPS[key]}. Fix the existing entries before saving.`);
         }
         if (stat && Object.hasOwn(current ?? {}, value) && current?.[value] === reason) return { file, changed: false };
-        obj.intended = { ...current, [value]: reason };
+        obj[key] = { ...current, [value]: reason };
       }
     } else {
       if (current !== undefined && !stringList(current)) {

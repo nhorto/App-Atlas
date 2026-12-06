@@ -115,7 +115,9 @@ copy with the bundled version.
 
 `atlas.json` sits at your app's root. Use it to record why a specific door is
 public, which addresses are intentionally public, or which functions perform
-your own sign-in checks. Your agent can read a “couldn't tell” receipt,
+your own sign-in checks. If a door hands a key to the browser on purpose, you
+can record that too: the report then shows your reason instead of the problem,
+and never counts it as fixed. Your agent can read a “couldn't tell” receipt,
 inspect the code and suggest an entry for you to approve.
 
 App Atlas verifies the file every time it reads the app. A function named

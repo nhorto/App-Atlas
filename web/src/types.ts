@@ -970,9 +970,10 @@ export interface ReceiptLine {
  *   is named like a check, but App Atlas couldn't read it").
  * - `public`: a route pattern that is open on purpose.
  * - `tables`: a table or view with its current read audience and a reason.
+ * - `secrets`: a door that sends a key to the browser on purpose, with the reason.
  */
 export interface IntentAction {
-  key: 'intended' | 'guards' | 'public' | 'tables';
+  key: 'intended' | 'guards' | 'public' | 'tables' | 'secrets';
   /** The door (`POST /api/demo`), the function name, or the pattern. */
   value: string;
   /** A starting reason for `intended`, for the person or agent to edit. */

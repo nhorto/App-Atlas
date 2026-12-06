@@ -10,10 +10,16 @@ function pathKey(file: string): string {
   return file.replace(/\\/g, '/').replace(/^\.\//, '');
 }
 
-/** Indexes the lines already flagged by the analyzer, including references without a literal. */
-export function sourceDisclosure(findings: readonly Pick<SecretFinding, 'path' | 'line'>[] = []) {
+/**
+ * Indexes the lines already flagged by the analyzer, including references without a literal.
+ * A credential sent to the browser at runtime is left out: its lines are the code that
+ * reads and returns the value (`return c.json({ apiKey })`), never the value itself, and
+ * hiding them would blank the very door line a reader needs to open.
+ */
+export function sourceDisclosure(findings: readonly (Pick<SecretFinding, 'path' | 'line'> & { kind?: SecretFinding['kind'] })[] = []) {
   const byFile = new Map<string, Set<number>>();
   for (const finding of findings) {
+    if (finding.kind === 'sent-to-browser') continue;
     const file = pathKey(finding.path);
     if (!byFile.has(file)) byFile.set(file, new Set());
     byFile.get(file)!.add(finding.line);
