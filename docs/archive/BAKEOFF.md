@@ -176,7 +176,7 @@ On the real app, App Atlas printed:
 The repo documents 7 of those 10, in `.env.local.example` — the file the Next.js
 documentation tells you to use, and the one this very repo ships.
 
-Two causes, both in [`src/analyze/signals.ts:398`](../src/analyze/signals.ts):
+Two causes, both in [`src/analyze/signals.ts:398`](../../src/analyze/signals.ts):
 
 ```ts
 for (const candidate of ['.env.example', '.env.sample', '.env.template', '.env.defaults'])

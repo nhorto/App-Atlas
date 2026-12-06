@@ -303,7 +303,7 @@ looks abandoned but is not gone.
 name. That is not a subtle gap; it is the first thing anyone checks before naming a thing,
 and it was skipped by research thorough enough to catalogue a graveyard. It stayed
 invisible until a registry said no, which is the same lesson as
-[the artifact rule](../SPEC.md): a claim nobody tried to *use* is a claim nobody has
+[the artifact rule](../../SPEC.md): a claim nobody tried to *use* is a claim nobody has
 tested. Read the confidence of everything above with this in mind.
 
 ---

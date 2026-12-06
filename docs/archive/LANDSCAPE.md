@@ -1,6 +1,6 @@
 # The landscape — who else is doing this
 
-*Researched July 2026. This is an independent pass, not a rewrite of [SPEC.md](../SPEC.md)
+*Researched July 2026. This is an independent pass, not a rewrite of [SPEC.md](../../SPEC.md)
 §2. Where it contradicts §2, that is the point: several claims in §2 have aged, and two
 were probably never quite right.*
 

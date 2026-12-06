@@ -265,6 +265,7 @@ import { dominantZone } from './zones.js';
  */
 export const TOOL_VERSION = '0.31.0';
 
+/** Chooses what the analyzer reads and whether it can reuse or save earlier work. */
 export interface AnalyzeOptions {
   maxFiles?: number;
   /**
@@ -274,6 +275,8 @@ export interface AnalyzeOptions {
    * makes the one number that matters wrong.
    */
   ignore?: string[];
+  /** Include experimental Python, Go, C# and Rust readers. Library calls include them by default. */
+  allLanguages?: boolean;
   followReferences?: boolean;
   /** Run the boundary detectors (SPEC.md 5.3). On by default. */
   detectBoundaries?: boolean;
@@ -304,6 +307,7 @@ export interface AnalyzeOptions {
   onProgress?: (stage: string, done: number, total: number) => void;
 }
 
+/** The completed map and the project settings used to make it. */
 export interface AnalyzeResult {
   atlas: Atlas;
   project: ProjectInfo;
@@ -316,6 +320,7 @@ export interface AnalyzeResult {
  */
 const PLUGINS: LanguagePlugin[] = [typescriptPlugin, pythonPlugin, ...genericPlugins];
 
+/** Reads a project into an atlas, including experimental languages unless the caller opts out. */
 export async function analyzeProject(rootDir: string, options: AnalyzeOptions = {}): Promise<AnalyzeResult> {
   const started = Date.now();
   const maxFiles = options.maxFiles ?? 5000;
@@ -327,6 +332,7 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
   const project = await discoverProject(rootDir, {
     maxFiles,
     extraIgnores: options.ignore,
+    allLanguages: options.allLanguages,
     repoRoot: options.repoRoot,
     inheritDeploymentFiles: options.inheritDeploymentFiles,
   });
@@ -577,7 +583,7 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
   const unreadRouteFindings = findings.filter(
     (f): f is RouteUnreadFinding => f.type === 'route-unread' && !testFiles.has(f.path),
   );
-  const secrets = readSecretFindings(project);
+  const secrets = readSecretFindings(project, options.allLanguages);
   markLegacySupabaseJwt(nodes, secrets.legacyPublicJwt);
   const unreadByFramework = new Map<string, { count: number; first: CodeSite }>();
   for (const { framework, path, line } of unreadRouteFindings) {

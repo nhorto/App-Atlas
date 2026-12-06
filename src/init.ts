@@ -12,9 +12,11 @@
  *
  * The block is fenced with markers so running this twice updates in place instead of
  * stacking copies — people will run it again after every release.
+ * With `--skill`, install the launch check instructions for Claude Code and Codex.
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const START = '<!-- app-atlas:conventions -->';
 const END = '<!-- /app-atlas:conventions -->';
@@ -43,6 +45,7 @@ Docstrings are used verbatim and cost nothing. Anything left undocumented gets a
 AI-generated description instead, so this is the cheapest documentation there is.
 ${END}`;
 
+/** What happened to one agent instruction file, so init can show where it wrote. */
 export interface InitResult {
   path: string;
   action: 'created' | 'updated' | 'unchanged';
@@ -60,6 +63,46 @@ export function initConventions(root: string, only?: string): InitResult[] {
   if (targets.length === 0) targets.push(CANDIDATES[0]);
 
   return targets.map((name) => write(path.join(root, name)));
+}
+
+/** What happened to one skill copy, including whether a different copy was kept. */
+export interface SkillInstallResult {
+  path: string;
+  action: InitResult['action'] | 'kept';
+}
+
+/** Installs the same bundled skill in both project skill directories and keeps edits unless forced. */
+export function initSkill(root: string, force = false): SkillInstallResult[] {
+  const bundled = fileURLToPath(new URL('../../skills/atlas/SKILL.md', import.meta.url));
+  const skill = fs.readFileSync(bundled);
+  return ['.claude', '.agents'].map((agent) => {
+    const filePath = path.join(root, agent, 'skills', 'atlas', 'SKILL.md');
+    const directory = path.dirname(filePath);
+    fs.mkdirSync(directory, { recursive: true });
+    try {
+      fs.copyFileSync(bundled, filePath, fs.constants.COPYFILE_EXCL);
+      return { path: filePath, action: 'created' };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    }
+
+    // A linked copy may belong to a different project. Replace the link on force
+    // instead of writing to its destination.
+    if (fs.lstatSync(filePath).isFile() && fs.readFileSync(filePath).equals(skill)) {
+      return { path: filePath, action: 'unchanged' };
+    }
+    if (!force) return { path: filePath, action: 'kept' };
+
+    const staging = fs.mkdtempSync(path.join(directory, '.install-'));
+    try {
+      const file = path.join(staging, 'SKILL.md');
+      fs.copyFileSync(bundled, file);
+      fs.renameSync(file, filePath);
+    } finally {
+      fs.rmSync(staging, { recursive: true, force: true });
+    }
+    return { path: filePath, action: 'updated' };
+  });
 }
 
 function write(filePath: string): InitResult {

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ts } from 'ts-morph';
 import type { Atlas, AtlasNode, SecretFinding } from '../model/types.js';
-import type { ProjectInfo } from './project.js';
+import { experimentalLanguage, type ProjectInfo } from './project.js';
 
 const JS = /\.[cm]?[jt]sx?$/i;
 const SOURCE = /\.(?:[cm]?[jt]sx?|pyi?|go|cs|rs|sql|vue|svelte|astro|html?|rb|php|java|kts?|swift|sh|bash|exs?|lua|dart|cpp|cc|c|h|hpp|scala|toml|json|ya?ml)$/i;
@@ -142,8 +142,11 @@ function stringLabel(node: ts.Node, value: string): string {
   return value.startsWith('eyJ') ? 'JWT literal' : value.startsWith('sk') ? 'API key literal' : 'Signing secret literal';
 }
 
-/** Collects locations only. The literal values stay in memory for removing them from other atlas text. */
-export function readSecretFindings(project: ProjectInfo): {
+/**
+ * Collects locations for secret findings, respecting the experimental language setting.
+ * The literal values stay in memory for removing them from other atlas text.
+ */
+export function readSecretFindings(project: ProjectInfo, allLanguages = true): {
   findings: SecretFinding[];
   redact: (atlas: Atlas) => void;
   legacyPublicJwt: boolean;
@@ -179,6 +182,7 @@ export function readSecretFindings(project: ProjectInfo): {
     }
   };
   for (const file of paths) {
+    if (!allLanguages && experimentalLanguage(file)) continue;
     if (/^\.env(?:\.[^/]+)?$/.test(path.posix.basename(file)) && committed.has(file)) {
       const body = read(project.root, file);
       if (body && credentialValues(body).some((value) => jwtRole(value) === 'anon')) legacyPublicJwt = true;
