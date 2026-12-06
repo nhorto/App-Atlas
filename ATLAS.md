@@ -25,7 +25,7 @@ Not recorded here. This file is committed, and what changed since the last run i
 
 ## By the numbers
 
-- 285 files · 86,736 lines · 21 folders · 1,994 functions · 545 types
+- 287 files · 87,445 lines · 21 folders · 2,012 functions · 553 types
 - 1 ways in · 0 outside services · 2 data stores · 11 env vars
 - Built with React, Vite
 - 99% of files carry a docstring App Atlas reads verbatim
@@ -43,17 +43,17 @@ Not recorded here. This file is committed, and what changed since the last run i
 
 - `scripts` (5 files, logic)
 - `src` (131 files, logic)
-- `test` (125 files, test)
-- `web/src` (22 files, ui)
+- `test` (126 files, test)
+- `web/src` (23 files, ui)
 
 ## Files nothing else imports
 
-Every one of the 141 source files here is imported by something else in the app, declared as a way in, or run by a framework convention.
+Every one of the 142 source files here is imported by something else in the app, declared as a way in, or run by a framework convention.
 
 ## Key types
 
-- **AtlasNode** (interface, `src/model/types.ts`) — used in 320 places — id, kind, name, label, parentId, language, path, startLine, endLine, zone, summary, summarySource
-- **CodeSite** (interface, `src/model/types.ts`) — used in 132 places — path, line, nodeId, snippet?
+- **AtlasNode** (interface, `src/model/types.ts`) — used in 324 places — id, kind, name, label, parentId, language, path, startLine, endLine, zone, summary, summarySource
+- **CodeSite** (interface, `src/model/types.ts`) — used in 131 places — path, line, nodeId, snippet?
 - **DetectorContext** (interface, `src/analyze/boundaries/types.ts`) — used in 127 places — ref, sf, fileId, project, signals, imports, packages, locals
 - **GuardInfo** (interface, `src/model/types.ts`) — used in 103 places — name, how, provider, path, line, confidence, basis?, refusal?
 - **AtlasEdge** (interface, `src/model/types.ts`) — used in 98 places — id, kind, fromId, toId, weight, confidence, provenance, meta
@@ -61,13 +61,13 @@ Every one of the 141 source files here is imported by something else in the app,
 - **EndpointMeta** (interface, `src/model/types.ts`) — used in 95 places — supabaseFunction?, supabaseLegacyPublicJwt?, endpointKind, method, route, framework, guards, writes, sites, open?, signInCall?, verified?
 - **BoundaryFinding** (type-alias, `src/analyze/boundaries/types.ts`) — used in 97 places — | EndpointFinding | ServiceFinding | StoreFinding | EnvFinding | GuardFinding | SignInCallFinding | WebhookFinding | ClientExportFinding | WrapperCallFinding | UrlSinkFinding | Ur…
 - **Atlas** (interface, `src/model/types.ts`) — used in 58 places — meta, nodes, edges
-- **ReportItem** (interface, `src/model/report.ts`) — used in 53 places — id, question, also?, kind, title, sentence, receipt, fixPrompt?, intent?, nodeId, effect?, weight
+- **ReportItem** (interface, `src/model/report.ts`) — used in 55 places — id, question, also?, kind, title, sentence, receipt, fixPrompt?, intent?, tableOperations?, nodeId, effect?
 - **GCall** (interface, `src/analyze/generic/ir.ts`) — used in 51 places — callee, method, receiver, args, line, scope, startIndex, endIndex
 - **Zone** (type-alias, `src/model/types.ts`) — used in 53 places — 'ui' | 'api' | 'logic' | 'data' | 'config' | 'test' | 'unknown'
 - **GenericFile** (interface, `src/analyze/generic/ir.ts`) — used in 48 places — path, language, ok, error, doc, loc, namespace, imports, defs, calls, bindings, constants
 - **AtlasNode** (interface, `web/src/types.ts`) — used in 44 places — id, kind, name, label, parentId, language, path, startLine, endLine, zone, summary, summarySource
 - **SourceFileRef** (interface, `src/analyze/project.ts`) — used in 41 places — absPath, relPath, zone
-- **Report** (interface, `src/model/report.ts`) — used in 38 places — format, app, root, generatedAt, toolVersion, commit, headline, gate, doors, questions, coverage?, lookAtThis
+- **Report** (interface, `src/model/report.ts`) — used in 39 places — format, app, root, generatedAt, toolVersion, commit, headline, gate, doors, questions, tables?, coverage?
 - **AtlasApp** (interface, `src/mcp/atlas.ts`) — used in 35 places — id, name, dir
 - **BoundaryDetector** (interface, `src/analyze/boundaries/types.ts`) — used in 31 places — id
 - **EndpointFinding** (interface, `src/analyze/boundaries/types.ts`) — used in 30 places — type, endpointKind, key, name, method, route, framework, writes, guards, schedule?, generatedEntry?, handlerUnlinked?
@@ -76,7 +76,7 @@ Every one of the 141 source files here is imported by something else in the app,
 - **EnrichBackend** (interface, `src/enrich/types.ts`) — used in 27 places — id, label, billing, pricing?, model?, concurrency
 - **Scope** (interface, `src/analyze/workspace.ts`) — used in 27 places — id, name, dir, kind
 - **ServiceMeta** (interface, `src/model/types.ts`) — used in 25 places — category, packages, hosts, sites, external
-- …and 521 more types.
+- …and 529 more types.
 
 ## Environment variables
 
@@ -93,8 +93,8 @@ The files that pull the most of this app together — entry points, and the modu
 - `src/analyze/index.ts` (imports 29 files) — Analysis orchestrator.
 - `src/main.ts` (imports 26 files) — The `app-atlas` command line.
 - `src/analyze/generic/languages.ts` (imports 10 files) — Every language the generic tier can read, and what finds its boundaries.
-- `src/server/index.ts` (imports 19 files) — The local server.
-- `web/src/App.tsx` (imports 17 files) — Opens on the Report and takes the reader from a finding to the right
+- `src/server/index.ts` (imports 20 files) — The local server.
+- `web/src/App.tsx` (imports 18 files) — Opens on the Report and takes the reader from a finding to the right
 - `src/mcp/index.ts` (imports 4 files) — `app-atlas mcp` — the atlas, answered over the Model Context Protocol.
 - `src/analyze/ts/index.ts` (imports 10 files) — The TypeScript/JavaScript analyzer — the facts layer.
 - `src/analyze/boundaries/index.ts` (imports 12 files) — The boundary pass — one walk of a file, every detector watching.

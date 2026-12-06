@@ -67,6 +67,11 @@ export function appendReport(out: string[], report: Report, shared: boolean): vo
     out.push(`| ${STATUS_MARK[question.status]} | ${question.number}. ${question.question} | ${question.answer.split('|').join('\\|')} |`);
   }
   out.push('');
+  if (report.tables?.length) {
+    out.push('Run `app-atlas check --tables` to see who can read, add, change or delete rows. To approve the current read audience, run `app-atlas intend --table <name> --reason "…"`.');
+    out.push('New table approvals in `atlas.json` include `"read": "anyone"` or `"read": "signed-in"` and a `"reason"`. They cover reading only.');
+    out.push('');
+  }
   if (shared) {
     out.push('Run `npx @app-atlas/cli check` for the problems, their receipts and fix prompts — left out of a committed file on purpose.');
     out.push('');
