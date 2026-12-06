@@ -6,6 +6,10 @@
  * repo-map proved that handing it the map instead is worth real accuracy. This is that
  * map, in the cheapest form that survives being pasted into a context window.
  *
+ * It leads with the Report (`model/report.ts`, the same builder `app-atlas check` and the
+ * browser use): the six launch questions and the problems to look at first, so an agent
+ * handed this file starts from "what is wrong here" and not from a folder listing.
+ *
  * Three rules keep it useful:
  *
  *   - **Facts before prose.** Counts, routes, tables and paths — the things an agent
@@ -20,6 +24,8 @@ import type { AtlasGraph } from '../model/graph.js';
 import { describeChanges } from '../model/changes.js';
 import type { AtlasChanges, DoorChange } from '../model/types.js';
 import { authHeadline } from '../model/exposure.js';
+import { buildReport } from '../model/report.js';
+import { appendReport } from './report-md.js';
 import { buildInsights } from '../model/insights.js';
 import type { RouteInsight } from '../model/insights.js';
 import { grammarTier } from '../model/tiers.js';
@@ -92,8 +98,13 @@ export function renderAtlasMarkdown(graph: AtlasGraph, options: MarkdownOptions 
     out.push('');
   }
 
+  // --- the report ---
+  // Above everything, because it is the answer to the question anyone opening this file
+  // has first: is anything wrong, and what should be done about it.
+  appendReport(out, buildReport({ meta, nodes: graph.allNodes(), edges: [] }), Boolean(options.shared));
+
   // --- what changed ---
-  // First, because an agent handed this map at the start of a session is most often
+  // First after the report, because an agent handed this map at the start of a session is most often
   // being asked to carry on from where the last one stopped, and because the reader who
   // is not an agent came here asking what the weekend did to their app.
   appendChanges(out, meta.changes, Boolean(options.shared));
