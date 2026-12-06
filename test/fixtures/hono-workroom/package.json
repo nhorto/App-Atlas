@@ -1,0 +1,6 @@
+{
+  "name": "hono-workroom",
+  "dependencies": {
+    "@hono/zod-openapi": "*"
+  }
+}
