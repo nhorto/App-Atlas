@@ -1,11 +1,19 @@
-/** @fileoverview Finds secret references in browser code and credential literals checked into source, without storing their values in the atlas. */
+/**
+ * @fileoverview Finds secret keys that reach the browser or the repo, without storing
+ * their values in the atlas: a secret named in browser code, a key's value committed to
+ * source, and — through `credential-flows.ts` — a credential the server hands to the
+ * browser while the app runs (a door's response, a client component's props).
+ */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ts } from 'ts-morph';
+import type { IntentFile } from '../model/access.js';
 import { credentialSpans, credentialValues } from '../model/credentials.js';
+import { doorTitle } from '../model/report.js';
 import { credentialLines, protectAtlasSource } from '../model/source-disclosure.js';
-import type { Atlas, AtlasNode, SecretFinding } from '../model/types.js';
+import type { Atlas, AtlasNode, EndpointMeta, SecretFinding } from '../model/types.js';
+import { readCredentialFlows, resolveFrom, type FlowDoor } from './credential-flows.js';
 import { experimentalLanguage, type ProjectInfo } from './project.js';
 
 const JS = /\.[cm]?[jt]sx?$/i;
@@ -19,6 +27,8 @@ interface ParsedSource {
   source: ts.SourceFile;
   imports: string[];
   client: boolean;
+  /** Starts with `'use server'`: its exports are server actions. */
+  useServer: boolean;
   server: boolean;
 }
 
@@ -55,7 +65,7 @@ function parse(file: string, body: string): ParsedSource {
       imports.push((statement.moduleSpecifier as ts.StringLiteral).text);
     }
   }
-  return { path: file, source, imports, client: directives.has('use client'),
+  return { path: file, source, imports, client: directives.has('use client'), useServer: directives.has('use server'),
     server: directives.has('use server') || imports.includes('server-only') || SERVER.test(file) };
 }
 
@@ -141,8 +151,11 @@ function stringLabel(node: ts.Node, value: string): string {
 /**
  * Collects locations for secret findings, respecting the experimental language setting.
  * The literal values stay in memory for removing them from other atlas text.
+ *
+ * `doors` (from `flowDoors`) lets a credential sent to the browser be tied to the door
+ * that sends it; without them every such finding is a couldn't-tell.
  */
-export function readSecretFindings(project: ProjectInfo, allLanguages = true): {
+export function readSecretFindings(project: ProjectInfo, allLanguages = true, doors: FlowDoor[] = []): {
   findings: SecretFinding[];
   redact: (atlas: Atlas) => void;
   legacyPublicJwt: boolean;
@@ -235,8 +248,19 @@ export function readSecretFindings(project: ProjectInfo, allLanguages = true): {
     visit(source);
   }
 
+  // Credentials the server hands to the browser at runtime. Read from the same parsed
+  // files, skipping code that ships to the browser itself (that is the check above).
+  const flowFiles = new Map([...files].filter(([file]) => !/(?:^|\/)(?:node_modules|\.next|vendor|dist|build)\//.test(file)));
+  const sent = readCredentialFlows({
+    files: flowFiles,
+    browser,
+    resolve: (from, spec) => resolveFrom(files, from, spec),
+    secretEnv,
+    doors,
+  });
+
   return {
-    findings: [...new Map(findings.map((item) => [`${item.path}:${item.line}:${item.name}`, item])).values()]
+    findings: [...new Map(findings.map((item) => [`${item.path}:${item.line}:${item.name}`, item])).values(), ...sent]
       .sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line || a.name.localeCompare(b.name)),
     redact(atlas) {
       Object.assign(atlas, protectAtlasSource(atlas, hidden));
@@ -268,6 +292,46 @@ export function readSecretFindings(project: ProjectInfo, allLanguages = true): {
     },
     legacyPublicJwt,
   };
+}
+
+/**
+ * The doors a credential can leave by, read off the analyzer's door nodes: each with its
+ * file, line and the title the report reads it aloud by. Doors only tests declare are
+ * left out, since nobody outside a test run can call them.
+ */
+export function flowDoors(nodes: AtlasNode[]): FlowDoor[] {
+  const out: FlowDoor[] = [];
+  for (const node of nodes) {
+    if (node.kind !== 'endpoint' || !node.path || !node.startLine || node.zone === 'test') continue;
+    const meta = node.meta as unknown as EndpointMeta;
+    if (meta.declaredInTest || !['http-route', 'server-action'].includes(meta.endpointKind)) continue;
+    const kind = meta.endpointKind === 'server-action' || meta.method === 'ACTION' ? 'server-action'
+      : meta.method === 'PAGE' ? 'page' : 'http-route';
+    out.push({ path: node.path, line: node.startLine, title: doorTitle(meta, node), kind });
+  }
+  return out;
+}
+
+/**
+ * Applies the owner's `"secrets"` entries in `atlas.json` to credentials sent to the
+ * browser: an entry names the door (`"POST /api/keys/:id/reveal"`, `"/settings page"`)
+ * and says why. A matched finding keeps everything it had and gains the reason, so the
+ * report can say "sent on purpose" instead of raising it — and never "fixed". Returns a
+ * plain warning for each entry that matches nothing, so a stale one is noticed.
+ */
+export function markIntendedSecrets(findings: SecretFinding[], intent: IntentFile | null): string[] {
+  const entries = Object.entries(intent?.secrets ?? {});
+  const warnings: string[] = [];
+  for (const [entry, reason] of entries) {
+    const wanted = entry.trim();
+    const matched = findings.filter((finding) => finding.kind === 'sent-to-browser' &&
+      (finding.door === wanted || (!finding.door && `${finding.path}:${finding.line}` === wanted)));
+    for (const finding of matched) finding.intended = { reason, file: intent!.path };
+    if (!matched.length) {
+      warnings.push(`${intent!.path} says ${wanted} sends a key to the browser on purpose, but App Atlas found no key sent there`);
+    }
+  }
+  return warnings;
 }
 
 /** Stamps the public legacy JWT evidence onto Supabase doors that still use the platform gateway. */

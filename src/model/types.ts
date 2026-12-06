@@ -1033,12 +1033,59 @@ export interface AtlasCoverage {
   skippedLanguages?: string[];
 }
 
-/** The name and location of a credential reference that needs review. */
+/**
+ * The name and location of a credential reference that needs review.
+ *
+ * - `browser-secret-reference`: a secret key named in code that ships to the browser.
+ * - `source-literal`: a key's value written into a committed file.
+ * - `sent-to-browser`: a value known to be a credential (a decrypted stored key, a
+ *   session token, a secret environment variable) that server code hands to the browser
+ *   while the app runs — in a door's response, in a prop on a client component, or as a
+ *   server action's return value. The fields below say how. `line` is the door's line
+ *   when the door is in the same file, else the first line of the trace.
+ */
 export interface SecretFinding {
   name: string;
-  kind: 'browser-secret-reference' | 'source-literal';
+  kind: 'browser-secret-reference' | 'source-literal' | 'sent-to-browser';
   path: string;
   line: number;
+  /** `sent-to-browser` only: what kind of credential it is. */
+  credential?: SentCredential;
+  /** `sent-to-browser` only: how it reaches the browser. */
+  via?: 'response' | 'client-props' | 'server-action';
+  /**
+   * `sent-to-browser` only: the door it leaves by, as the report reads it aloud
+   * (`POST /api/keys/:id/reveal`, `/settings/security page`). Absent when App Atlas
+   * could not tie the response to a door, which makes the finding a couldn't-tell.
+   */
+  door?: string;
+  /** `sent-to-browser` only: the client component that receives it (`SessionList`). */
+  component?: string;
+  /**
+   * `sent-to-browser` only: the trace, in order — the door, where the credential is
+   * read, where it leaves. Code is kept as written; none of these lines holds a value.
+   */
+  trace?: { path: string; line: number; code?: string }[];
+  /**
+   * `sent-to-browser` only: the owner says in `atlas.json` (`"secrets"`) that this is
+   * meant to happen. The report shows their reason; it is never counted as fixed.
+   */
+  intended?: { reason: string; file: string };
+}
+
+/**
+ * What a credential that reaches the browser is, in kinds a reader recognizes: a stored
+ * API key or secret (decrypted, or read from a stored row), session tokens, a provider's
+ * access or refresh token kept for a user, or a secret environment variable.
+ */
+export interface SentCredential {
+  kind: 'stored-key' | 'session-token' | 'provider-token' | 'env-key';
+  /** True when it is a list of them (every session's token), not one. */
+  many?: boolean;
+  /** For `stored-key`: the code calls it a secret rather than a key (`decryptWebhookSecrets`). */
+  secret?: boolean;
+  /** For `env-key`: the variable's name, which is safe to show (`OPENAI_API_KEY`). */
+  envName?: string;
 }
 
 /** A portable record of which code this atlas covers and what it found. */
@@ -1106,7 +1153,7 @@ export interface AtlasMeta {
    * The project's `atlas.json`, when it has one: where it is and what in it matched
    * nothing this run (those lines are also first among `warnings`).
    */
-  intentFile?: { path: string; guards: string[]; public: string[]; intended: Record<string, string>; tables?: Record<string, string>; problems: string[] };
+  intentFile?: { path: string; guards: string[]; public: string[]; intended: Record<string, string>; tables?: Record<string, string>; secrets?: Record<string, string>; problems: string[] };
   /** Non-fatal problems worth surfacing in the UI. */
   warnings: string[];
 }

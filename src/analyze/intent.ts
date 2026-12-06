@@ -7,7 +7,8 @@
  *   "guards": ["requireAgent", "requireOrch", "requirePerson"],
  *   "public": ["/api/auth/*", "/api/e/:token"],
  *   "intended": { "GET /api/me": "Returns null when signed out; that is fine." },
- *   "tables": { "menu": "The menu is meant to be read by anyone." }
+ *   "tables": { "menu": "The menu is meant to be read by anyone." },
+ *   "secrets": { "POST /api/keys/:id/reveal": "The browser calls the provider directly." }
  * }
  * ```
  *
@@ -15,8 +16,10 @@
  * shows. A guard listed here makes a door checked only when the handler really calls it
  * first — and never when it is a session read or a function App Atlas read and saw let
  * callers through. A table listed under "tables" is shared on purpose for *reading*;
- * writing to it is never approved that way. A name or a path that matches nothing is
- * reported in plain words, so a stale entry is noticed instead of silently trusted.
+ * writing to it is never approved that way. A door listed under "secrets" sends a key to the
+ * browser on purpose; the report shows the reason, and the door's own checks are untouched.
+ * A name or a path that matches nothing is reported in plain words, so a stale entry is
+ * noticed instead of silently trusted.
  * Typically an agent proposes the entries and the owner approves them.
  */
 import { randomUUID } from 'node:crypto';
@@ -36,9 +39,13 @@ import { projectPath, readProjectFile } from '../util/project-path.js';
 export const INTENT_FILE = 'atlas.json';
 
 /** The keys App Atlas reads in `atlas.json`. A file with none of them is somebody else's. */
-const KNOWN_KEYS = ['guards', 'public', 'intended', 'tables'] as const;
+const KNOWN_KEYS = ['guards', 'public', 'intended', 'tables', 'secrets'] as const;
 
-const REASON_MAPS = { intended: 'a door to the reason it is open', tables: 'a table to the reason its rows are shared' };
+const REASON_MAPS = {
+  intended: 'a door to the reason it is open',
+  tables: 'a table to the reason its rows are shared',
+  secrets: 'a door to the reason it sends a key to the browser',
+};
 const ALLOWED_KEYS = new Set<string>([...KNOWN_KEYS, '$schema']);
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -133,12 +140,13 @@ export function parseIntent(raw: unknown, shown: string): LoadedIntent {
   };
   const intended = reasons('intended');
   const tables = reasons('tables');
+  const secrets = reasons('secrets');
   for (const key of Object.keys(obj)) {
     if (!ALLOWED_KEYS.has(key)) {
-      warnings.push(`${shown}: "${key}" is not something App Atlas reads (it knows guards, public, intended and tables)`);
+      warnings.push(`${shown}: "${key}" is not something App Atlas reads (it knows guards, public, intended, tables and secrets)`);
     }
   }
-  return { intent: { path: shown, guards, public: publicPaths, intended, tables }, warnings };
+  return { intent: { path: shown, guards, public: publicPaths, intended, tables, ...(Object.keys(secrets).length ? { secrets } : {}) }, warnings };
 }
 
 /**
@@ -224,7 +232,7 @@ export interface IntentWrite {
  */
 export function writeIntent(
   scopeRoot: string,
-  action: { key: 'intended' | 'guards' | 'public' | 'tables'; value: string; reason?: string },
+  action: { key: 'intended' | 'guards' | 'public' | 'tables' | 'secrets'; value: string; reason?: string },
   repoRoot?: string | null,
 ): IntentWrite {
   const root = path.resolve(repoRoot ?? scopeRoot);
@@ -249,11 +257,12 @@ export function writeIntent(
 
     const key = action.key;
     const current = obj[key];
-    if (key === 'intended' || key === 'tables') {
+    if (key === 'intended' || key === 'tables' || key === 'secrets') {
       const reason = (action.reason ?? '').trim();
       if (!reason) {
         throw new Error(key === 'tables'
           ? `Say why the ${value} table is shared on purpose; the reason is what a reader sees`
+          : key === 'secrets' ? `Say why ${value} sends a key to the browser on purpose; the reason is what a reader sees`
           : `Say why ${value} is open on purpose; the reason is what a reader sees`);
       }
       if (current !== undefined && !reasonMap(current)) {
