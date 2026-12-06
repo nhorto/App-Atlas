@@ -1,9 +1,8 @@
 /**
  * @fileoverview Deterministic layout.
  *
- * elkjs' layered algorithm, left to right. Same atlas in, same picture out, every
- * time — spatial memory is a feature (SPEC.md principle 4), so nothing here may
- * depend on randomness, timing, or previous positions.
+ * File levels follow their connections when that fits. A compact grid keeps
+ * disconnected cards and long dependency chains readable at the same text size.
  */
 import ELK from 'elkjs/lib/elk.bundled.js';
 import type { LevelEdge, LevelNode, OutsideNeighbor, TypeCard, TypeLink } from './types';
@@ -121,12 +120,20 @@ export async function layoutTypes(cards: TypeCard[], links: TypeLink[]): Promise
   return positions;
 }
 
+/** Places one short page of file cards, using the arrows to order them where there is room. */
 export async function layoutLevel(nodes: LevelNode[], edges: LevelEdge[]): Promise<Map<string, Positioned>> {
   if (nodes.length === 0) return new Map();
+  if (edges.length === 0) return layoutGrid(nodes);
 
   const graph = {
     id: 'root',
-    layoutOptions: LAYOUT_OPTIONS,
+    layoutOptions: {
+      ...LAYOUT_OPTIONS,
+      'elk.layered.spacing.nodeNodeBetweenLayers': '76',
+      'elk.spacing.nodeNode': '28',
+      'elk.aspectRatio': '1.65',
+      'elk.separateConnectedComponents': 'true',
+    },
     children: nodes.map((node) => {
       const { width, height } = sizeOf(node);
       return { id: node.id, width, height };
@@ -140,8 +147,16 @@ export async function layoutLevel(nodes: LevelNode[], edges: LevelEdge[]): Promi
   };
 
   const result = (await elk.layout(graph)) as {
+    width?: number;
+    height?: number;
     children?: { id: string; x?: number; y?: number; width?: number; height?: number }[];
   };
+
+  if (nodes.length >= 3 && ((result.width ?? 0) > 980 || (result.height ?? 0) > 620)) {
+    const ordered = [...(result.children ?? [])].sort((a, b) => (a.x ?? 0) - (b.x ?? 0) || (a.y ?? 0) - (b.y ?? 0));
+    const items = new Map(nodes.map((node) => [node.id, node]));
+    return layoutGrid(ordered.map((child) => items.get(child.id)!));
+  }
 
   const positions = new Map<string, Positioned>();
   for (const child of result.children ?? []) {
@@ -152,6 +167,23 @@ export async function layoutLevel(nodes: LevelNode[], edges: LevelEdge[]): Promi
       width: child.width ?? 200,
       height: child.height ?? 70,
     });
+  }
+  return positions;
+}
+
+function layoutGrid(nodes: LevelNode[]): Map<string, Positioned> {
+  const columns = nodes.length > 6 ? 3 : 2;
+  const sizes = nodes.map(sizeOf);
+  const columnWidth = Math.max(...sizes.map((size) => size.width)) + 56;
+  const positions = new Map<string, Positioned>();
+  let y = 40;
+  for (let start = 0; start < nodes.length; start += columns) {
+    const row = sizes.slice(start, start + columns);
+    row.forEach((size, column) => {
+      const id = nodes[start + column].id;
+      positions.set(id, { id, x: 40 + column * columnWidth, y, ...size });
+    });
+    y += Math.max(...row.map((size) => size.height)) + 42;
   }
   return positions;
 }
@@ -186,7 +218,8 @@ export function layoutOutsideWorld(
   const CARD_W = 230;
   const CARD_H = 76;
   const GAP = 20;
-  const stackHeight = outside.length * CARD_H + (outside.length - 1) * GAP;
+  const rows = Math.min(4, outside.length);
+  const stackHeight = rows * CARD_H + (rows - 1) * GAP;
   const centre = (minY + maxY) / 2;
   const top = centre - stackHeight / 2;
 
@@ -202,10 +235,10 @@ export function layoutOutsideWorld(
     height: Math.max(maxY, top + stackHeight) - Math.min(minY, top) + 60,
   });
 
-  let y = top;
-  for (const neighbor of outside) {
-    out.set(neighbor.node.id, { id: neighbor.node.id, x: ghostX, y, width: CARD_W, height: CARD_H });
-    y += CARD_H + GAP;
-  }
+  outside.forEach((neighbor, index) => {
+    const x = ghostX + Math.floor(index / rows) * (CARD_W + GAP);
+    const y = top + (index % rows) * (CARD_H + GAP);
+    out.set(neighbor.node.id, { id: neighbor.node.id, x, y, width: CARD_W, height: CARD_H });
+  });
   return out;
 }

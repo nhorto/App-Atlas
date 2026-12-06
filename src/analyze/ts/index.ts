@@ -323,6 +323,17 @@ function unreadFileNode(ref: SourceFileRef, because: string): AtlasNode {
   };
 }
 
+/** Recognizes TypeScript files that have declarations but do nothing when loaded. */
+function containsOnlyTypes(file: SourceFile): boolean {
+  if (file.isDeclarationFile()) return true;
+  const statements = file.getStatements();
+  const declaresType = (statement: Node) => Node.isInterfaceDeclaration(statement) || Node.isTypeAliasDeclaration(statement);
+  const exportsType = (statement: Node) => Node.isExportDeclaration(statement) && statement.isTypeOnly();
+  return statements.some((statement) => declaresType(statement) || exportsType(statement)) && statements.every((statement) =>
+    declaresType(statement) || exportsType(statement) || (Node.isImportDeclaration(statement) && statement.isTypeOnly()),
+  );
+}
+
 function extractFile(
   ref: SourceFileRef, sf: SourceFile, nodes: AtlasNode[], declared: Declared, workerEntryHasCron: boolean,
 ): AtlasNode {
@@ -350,6 +361,7 @@ function extractFile(
     meta: {
       ext: extOf(ref.relPath),
       loc: countLines(text),
+      typeOnly: containsOnlyTypes(sf),
       externalImports: [],
       exportedNames: [],
       functionCount: 0,

@@ -189,6 +189,41 @@ export function TraceScreen({ onReveal, onSelect, selectedId, aiEnabled }: Props
 
 // ---------------------------------------------------------------------------
 
+/** Opens the same trace inside the Map when a reader picks a specific door. */
+export function DoorTrace({ id, revision, onSelect }: { id: string; revision: unknown; onSelect: (id: string) => void }) {
+  const [flow, setFlow] = useState<FlowView | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [branchFrom, setBranchFrom] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+
+  useEffect(() => {
+    let stale = false;
+    setFailed(false);
+    setFlow(null);
+    fetchFlow(id)
+      .then((found) => { if (!stale) setFlow(found); })
+      .catch(() => { if (!stale) setFailed(true); });
+    return () => { stale = true; };
+  }, [id, revision]);
+  const onBranch = useMemo(() => branchOf(flow, branchFrom), [flow, branchFrom]);
+
+  if (failed) return <p>Couldn’t follow this door through the code.</p>;
+  if (!flow || flow.door.id !== id) return <p role="status">Following this door…</p>;
+  return (
+    <Flow
+      flow={flow}
+      onBranch={onBranch}
+      branchFrom={branchFrom}
+      setBranchFrom={setBranchFrom}
+      selectedId={selected}
+      onSelect={(step) => {
+        setSelected(step);
+        onSelect(step);
+      }}
+    />
+  );
+}
+
 function Flow({
   flow,
   onBranch,
@@ -202,7 +237,7 @@ function Flow({
   onBranch: Set<string> | null;
   branchFrom: string | null;
   setBranchFrom: (id: string | null) => void;
-  onReveal: (id: string) => void;
+  onReveal?: (id: string) => void;
   onSelect: (id: string) => void;
   selectedId: string | null;
 }) {
@@ -216,7 +251,7 @@ function Flow({
           {flow.door.framework}
           {flow.door.path ? ` · ${flow.door.path}` : ''}
         </p>
-        <div className="trace-badges">
+        {onReveal ? <div className="trace-badges">
           {flow.door.access ? (
             // The verdict, worded as on every other screen.
             <span
@@ -233,10 +268,10 @@ function Flow({
             <span className="trace-badge is-open">No auth check found</span>
           ) : null}
           {flow.door.writes ? <span className="trace-badge is-writes">Writes data</span> : null}
-        </div>
-        <button className="trace-open" onClick={() => onReveal(flow.door.id)}>
+        </div> : null}
+        {onReveal ? <button className="trace-open" onClick={() => onReveal(flow.door.id)}>
           Show this door on the map →
-        </button>
+        </button> : null}
       </header>
 
       {!flow.door.answered ? (

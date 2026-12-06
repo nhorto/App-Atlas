@@ -31,6 +31,7 @@ import type {
 import { classifyOpenDoors } from './exposure.js';
 import type { OpenVerdict } from './exposure.js';
 import type { AtlasGraph } from './graph.js';
+import { buildMapPicture, type MapPicture } from './map.js';
 
 export interface BoundaryCard {
   id: string;
@@ -84,6 +85,8 @@ export interface BoundaryCaptions {
 
 export interface BoundaryView {
   appName: string;
+  /** Same boundaries laid out for the Report's map, with an individual card for each door. */
+  picture: MapPicture;
   /** Absent on an atlas analyzed before archetypes existed. */
   archetype?: Archetype;
   captions: BoundaryCaptions;
@@ -219,6 +222,7 @@ export function buildBoundaryView(graph: AtlasGraph): BoundaryView {
 
   return {
     appName: graph.meta.name,
+    picture: buildMapPicture(graph),
     archetype,
     captions: CAPTIONS[archetype ?? 'unknown'],
     inputs,

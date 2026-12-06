@@ -992,6 +992,8 @@ export interface AtlasChanges {
   total: ChangeCounts;
   /** The same numbers split by kind, so a screen can badge files without walking the graph. */
   byKind: Partial<Record<NodeKind, ChangeCounts>>;
+  /** The new or changed items still present in this run, for highlighting on the map. */
+  changedIds?: string[];
   doors: DoorChanges;
 }
 
