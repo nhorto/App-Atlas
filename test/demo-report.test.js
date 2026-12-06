@@ -3,14 +3,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { analyzeProject, buildReport } from '../dist/node/index.js';
+import { analyzeProject, buildReport, reportItems } from '../dist/node/index.js';
 
 const root = fileURLToPath(new URL('../examples/demo-app/', import.meta.url));
 const { atlas } = await analyzeProject(root, { allLanguages: false, cache: 'off' });
 const report = buildReport(atlas);
 
 test('the demo reports the unchecked database write and paid call with receipts', () => {
-  const problems = report.questions.flatMap(({ items }) => items).filter(({ kind }) => kind === 'problem');
+  // An item can sit under more than one question (an open paid door is also question 1), so count it once.
+  const problems = reportItems(report).filter(({ kind }) => kind === 'problem');
   const expected = ['bill:POST /api/summarize', 'strangers:POST /api/announcements'];
   assert.deepEqual([...report.lookAtThis].sort(), expected);
   assert.deepEqual(problems.map(({ id }) => id).sort(), expected);

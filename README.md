@@ -24,25 +24,39 @@ This output comes from the [synthetic community board demo](examples/demo-app).
 
 <!-- demo-report:start -->
 ```text
-2 problems to look at · 1 thing App Atlas couldn’t tell
+App Atlas check · community-board · d2d4ef0
+
+2 problems to look at
 
 Look at this
-  1. Anyone can send POST /api/announcements and it will write to the database. App Atlas followed the code from src/worker.ts:15 to src/worker.ts:17 and nothing stops them.
-     src/worker.ts:15  app.post('/api/announcements', …)
-     src/worker.ts:17  c.env.DB.prepare('INSERT INTO announcements (message) VALUES (?)')
-     Fix prompt: app-atlas check --prompt 1
 
-  2. Anyone can send POST /api/summarize and it will call Workers AI. App Atlas followed the code from src/worker.ts:21 to src/worker.ts:23 and nothing stops them.
-     src/worker.ts:21  app.post('/api/summarize', …)
-     src/worker.ts:23  c.env.AI.run('@cf/facebook/bart-large-cnn', { input_text: text })
-     Fix prompt: app-atlas check --prompt 2
+   1  POST /api/announcements  (strangers)
+      Anyone can send POST /api/announcements and it will write to the database. App Atlas followed
+      the code from src/worker.ts:15 to src/worker.ts:17 and nothing stops them.
+      src/worker.ts:15  app.post('/api/announcements', …)
+      src/worker.ts:17  c.env.DB.prepare('INSERT INTO announcements (message) VALUES (?)')
+      Fix prompt: app-atlas check --prompt 1
 
-  1. Can strangers get in where they shouldn’t? 1 place a stranger can get in (and 1 App Atlas couldn’t tell about).
-  2. Can one user see or change another user’s data? Nothing found that lets one user reach another’s data.
-  3. Does a secret key reach the browser or the repo? No secret keys found in browser code or committed files.
-  4. Can someone run up your bill? 1 door anyone can use to spend your money.
-  5. Do payment and webhook doors check who is calling? App Atlas found no webhooks.
-  6. Where does your users’ data go? 2 places: DB, Workers AI.
+   2  POST /api/summarize  (your bill, strangers)
+      Anyone can send POST /api/summarize and it will call Workers AI. App Atlas followed the code
+      from src/worker.ts:21 to src/worker.ts:23 and nothing stops them.
+      src/worker.ts:21  app.post('/api/summarize', …)
+      src/worker.ts:23  c.env.AI.run('@cf/facebook/bart-large-cnn', { input_text: text })
+      Fix prompt: app-atlas check --prompt 2
+
+The six questions
+  ✗  1. Can strangers get in where they shouldn’t? 2 places a stranger can get in (1 is also under
+     question 4).
+  ✓  2. Can one user see or change another user’s data? Nothing found that lets one user reach
+     another’s data.
+  ✓  3. Does a secret key reach the browser or the repo? No secret keys found in browser code or
+     committed files.
+  ✗  4. Can someone run up your bill? 1 door anyone can use to spend your money.
+  –  5. Do payment and webhook doors check who is calling? App Atlas found no webhooks.
+  ·  6. Where does your users’ data go? 2 places: DB, Workers AI.
+
+  Paste a fix into your agent: app-atlas check --prompt <n>
+  Meant to be like that? app-atlas intend <n> --reason "why"
 ```
 <!-- demo-report:end -->
 
