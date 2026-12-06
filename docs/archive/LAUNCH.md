@@ -49,7 +49,7 @@ Three lessons worth carrying:
 
 ### Verify the published artifact, not the workflow
 
-Non-negotiable, and the reason is in [SPEC.md](../SPEC.md) M11: six real defects
+Non-negotiable, and the reason is in [SPEC.md](../../SPEC.md) M11: six real defects
 (issues #111–#116) were found by cold-installing a tarball while 612 tests were green, and
 that tarball was byte-identical to the one CI had blessed. One of those defects spent money
 without asking.

@@ -6,7 +6,7 @@ Run one command in any project and get an interactive, always-accurate map of yo
 application: every way data gets in, everywhere it goes, and what all the pieces in
 between actually do.
 
-![The boundary view: inputs on the left, your app in the middle, outputs on the right](docs/boundary-view.png)
+![The boundary view: inputs on the left, your app in the middle, outputs on the right](boundary-view.png)
 
 ---
 
@@ -37,7 +37,7 @@ analyzer, the Python, Go, C# and Rust analyzers, the atlas data model, increment
 re-analysis, watch mode, the drill-down architecture map, the boundary view, the
 security badges, the plain-English explanations, the type explorer, guided walkthroughs,
 monorepo scopes, the `ATLAS.md` export and the MCP server all work on real repositories.
-See [the roadmap](#roadmap) and [SPEC.md](SPEC.md) for the full design.
+See [the roadmap](#roadmap) and [SPEC.md](../../SPEC.md) for the full design.
 
 ## Quick start
 
@@ -188,7 +188,7 @@ It knows about:
 
 ### Security — the answers the map implies
 
-![Auth coverage, external services and the environment inventory](docs/security-badges.png)
+![Auth coverage, external services and the environment inventory](security-badges.png)
 
 Three questions, answered from static facts:
 
@@ -205,7 +205,7 @@ Three questions, answered from static facts:
 
 ### Overview — what this thing actually is
 
-![The overview page, with the app description, its parts, and where to start reading](docs/overview-page.png)
+![The overview page, with the app description, its parts, and where to start reading](overview-page.png)
 
 One paragraph saying what your app takes in, does, and stores; the parts it is made of;
 and a ranked list of the files everything else leans on — each with a sentence saying
@@ -216,7 +216,7 @@ This page is also where the **tours** live — see [Guided tours](#guided-tours)
 
 ### Data model — dbdiagram for your code
 
-![Every shape the app moves around, with lines from the field that holds the reference](docs/data-view.png)
+![Every shape the app moves around, with lines from the field that holds the reference](data-view.png)
 
 Every shape your app moves around, on one canvas: interfaces, types, classes and enums
 from your code, **and your database tables** read straight out of `schema.prisma`, in
@@ -234,7 +234,7 @@ database diagram draws a foreign key — so you can see that `Order.user` points
 
 ### Map — the drill-down
 
-![The architecture map, drilled into a folder](docs/architecture-map.png)
+![The architecture map, drilled into a folder](architecture-map.png)
 
 - **Every box is your folder, under its real name.** A generated name is a good headline
   — "Dashboard Panels" beats `app/src/panels` — but it is not something you can search
@@ -265,7 +265,7 @@ database diagram draws a foreign key — so you can see that `Order.user` points
 Drill all the way into a file and you get its types laid out with their fields, wired
 to whatever uses them:
 
-![Types inside a file, with their fields and connections](docs/type-view.png)
+![Types inside a file, with their fields and connections](type-view.png)
 
 ## Guided tours
 
@@ -279,7 +279,7 @@ happens** button:
   *what happens when something sends POST to /api/users*, *when an outside service
   calls your webhook at /api/webhooks/stripe*, *when the schedule fires (0 8 \* \* \*)*.
 
-![A tour at step 3 of 5, with the parts it is describing lit and everything else dimmed](docs/walkthrough.png)
+![A tour at step 3 of 5, with the parts it is describing lit and everything else dimmed](walkthrough.png)
 
 Each step moves the map to the level being discussed, lights up what it is talking
 about, and offers the code underneath. You can click away mid-tour to follow your own
@@ -706,7 +706,7 @@ more language plugins — the seam is proven now that Go, C# and Rust all go thr
 [Or let it ask questions](#or-let-it-ask-questions).)
 
 Two larger ideas are deliberately **not** scheduled, and
-[docs/DIRECTION.md](docs/DIRECTION.md) explains what would have to happen first:
+[docs/DIRECTION.md](DIRECTION.md) explains what would have to happen first:
 teaching App Atlas your own conventions with a config, and authoring a skeleton of an
 app before the code exists so the map can check what got built against what you meant.
 
@@ -731,11 +731,11 @@ tests skip themselves when there is no Python 3.9+ on the machine, so working on
 TypeScript side never requires installing one.
 
 `build:node` compiles TypeScript and then copies
-[`extract.py`](src/analyze/py/extract.py) into `dist/` — it is source for a different
+[`extract.py`](../../src/analyze/py/extract.py) into `dist/` — it is source for a different
 language, so `tsc` will not do it.
 
-App Atlas maps itself: [`ATLAS.md`](ATLAS.md) in this repo is its own export, and
-[`AGENTS.md`](AGENTS.md) was written by `app-atlas init`. Regenerate both after a
+App Atlas maps itself: [`ATLAS.md`](../../ATLAS.md) in this repo is its own export, and
+[`AGENTS.md`](../../AGENTS.md) was written by `app-atlas init`. Regenerate both after a
 change with:
 
 ```bash
@@ -748,33 +748,33 @@ ships example code has the same problem.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the one rule everything else
+See [CONTRIBUTING.md](../../CONTRIBUTING.md) for setup and the one rule everything else
 follows. Contributions are welcome, particularly:
 
 - **Language plugins.** The cheapest useful contribution in the whole repo. A new
   language in the grammar tier is a row in
-  [`scripts/grammars.mjs`](scripts/grammars.mjs), a query file beside
-  [`queries/go.scm`](src/analyze/generic/queries/go.scm), and a dialect the size of
-  [`go/dialect.ts`](src/analyze/generic/go/dialect.ts) — after which the repo has its
+  [`scripts/grammars.mjs`](../../scripts/grammars.mjs), a query file beside
+  [`queries/go.scm`](../../src/analyze/generic/queries/go.scm), and a dialect the size of
+  [`go/dialect.ts`](../../src/analyze/generic/go/dialect.ts) — after which the repo has its
   files, functions, types and imports. Boundary detectors on top are optional and
   separate. Ruby, Java, Kotlin, PHP and Swift are all wide open. The deeper
-  tiers are [`src/analyze/ts/`](src/analyze/ts/) and
-  [`src/analyze/py/`](src/analyze/py/), at different depths on purpose.
+  tiers are [`src/analyze/ts/`](../../src/analyze/ts/) and
+  [`src/analyze/py/`](../../src/analyze/py/), at different depths on purpose.
 - **Boundary detectors.** A detector is one small file that recognises one family of
-  conventions — see [`src/analyze/boundaries/`](src/analyze/boundaries/). If your
+  conventions — see [`src/analyze/boundaries/`](../../src/analyze/boundaries/). If your
   framework, ORM or auth library is missing, that is the file to add.
-- **The service catalog.** [`catalog.ts`](src/analyze/boundaries/catalog.ts) maps
+- **The service catalog.** [`catalog.ts`](../../src/analyze/boundaries/catalog.ts) maps
   packages and hostnames to the company behind them. Adding an entry is a one-line PR
   and immediately improves everyone's boundary view.
 - **AI backends.** A backend is one `run(request)` function plus a `probe()` — see
-  [`src/enrich/backends/`](src/enrich/backends/). Everything above it (the ladder, the
+  [`src/enrich/backends/`](../../src/enrich/backends/). Everything above it (the ladder, the
   cache, the trust tiers, the consent rules) is provider-independent.
 - **Real-world repos that produce a bad map** — or, worse, a route badged protected
   that is not. Those are the most useful bug reports this project can get.
 
-[SPEC.md](SPEC.md) is the source of truth for the design and explains why each
+[SPEC.md](../../SPEC.md) is the source of truth for the design and explains why each
 decision was made, including what was deliberately left out.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](../../LICENSE).
