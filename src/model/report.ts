@@ -26,6 +26,7 @@
  * report. If a sentence here would need a fact the analyzer doesn't have, it belongs in
  * the analyzer, not here — which is why no sentence is ever parsed for meaning.
  */
+import { secretEntry } from './access.js';
 import { skippedLanguagesNote } from './coverage.js';
 import { redactCredentialValues } from './credentials.js';
 import { TABLE_OPERATIONS, TABLE_READ_LABEL, TABLE_READ_WIDENED, tablePrivilegeAudience, tableReadAudience } from './tables.js';
@@ -86,13 +87,14 @@ export interface ReceiptLine {
  * - `public`: a route pattern that is open on purpose.
  * - `tables`: a table whose rows are shared on purpose, with a read audience and reason — the answer
  *   to "anyone can read every row in menu; couldn't tell whether that is meant".
- * - `secrets`: a door that sends a key to the browser on purpose,
- *   `"POST /api/keys/:id/reveal": "<reason>"`. Only that: the door's own checks and every
+ * - `secrets`: one credential a door sends to the browser on purpose, named by the door
+ *   and the credential: `"GET /rotate#PARTNER_SECRET": "<reason>"`. Only that: the same
+ *   door sending another credential is still raised, and the door's own checks and every
  *   other question about it are untouched.
  */
 export interface IntentAction {
   key: 'intended' | 'guards' | 'public' | 'tables' | 'secrets';
-  /** The door (`POST /api/demo`), the function name, the pattern, or the table. */
+  /** The door (`POST /api/demo`), the function name, the pattern, the table, or the door and credential (`GET /rotate#PARTNER_SECRET`). */
   value: string;
   /** A starting reason for `intended`, `tables` and `secrets`, for the person or agent to edit. */
   reason?: string;
@@ -946,7 +948,9 @@ const SENT_PREFIX = 'secrets:sent@';
 /**
  * Whether a report item is about a credential the server sends to the browser at runtime.
  * Its receipt lines show code that reads and returns the value, never the value, so they
- * may be shown — unlike other secret receipts, which are hidden whole.
+ * may be shown — unlike other secret receipts, which are hidden whole. Text written beside
+ * the key on those lines (a fallback value, text glued onto it) was hidden when the
+ * receipt was saved, and is hidden again when the live file is opened.
  */
 export function isSentToBrowserItem(item: Pick<ReportItem, 'id'>): boolean {
   return item.id.startsWith(SENT_PREFIX);
@@ -977,14 +981,18 @@ function sentWords(f: SecretFinding): { what: string; short: string; plural: boo
 /**
  * One credential the server hands to the browser while the app runs: a door's response,
  * a client component's props, a server action's return value. A problem when App Atlas
- * traced it to a door; a couldn't-tell when it could not say which door sends it. When
- * the owner says in `atlas.json` that it is meant to happen, it stays on the report as a
- * plain line with their reason — it still happens, so it is never shown as fixed.
+ * traced it to a door; a couldn't-tell when it could not say which door sends it. Each
+ * credential a door sends is its own item, and its approval names the door and the
+ * credential (`"GET /rotate#PARTNER_SECRET"`), so approving one never quiets another.
+ * When the owner says in `atlas.json` that it is meant to happen, it stays on the report
+ * as a plain line with their reason — it still happens, so it is never shown as fixed.
  */
 function sentItem(f: SecretFinding): ReportItem {
   const { what, short, plural, key, noun } = sentWords(f);
   const where = f.door ?? `${f.path}:${f.line}`;
-  const id = `${SENT_PREFIX}${where}#${f.name}`;
+  // One item, and one approval, per credential per door: approving one never covers another.
+  const entry = secretEntry(where, f.name);
+  const id = `${SENT_PREFIX}${entry}`;
   const receipt: ReceiptLine[] = (f.trace?.length ? f.trace : [{ path: f.path, line: f.line }])
     .map((site) => (site.code ? { path: site.path, line: site.line, code: redactSecrets(site.code) } : { path: site.path, line: site.line }));
   const copy = key
@@ -1011,7 +1019,7 @@ function sentItem(f: SecretFinding): ReportItem {
       ? `${f.door} sends ${what} back to whoever calls it. Anyone who can call this door ${copy}.`
       : `A response in ${f.path} sends ${what} back to the browser — couldn’t tell which door sends it, or who can call it.`;
   }
-  const intent: IntentAction = { key: 'secrets', value: where, reason: 'sent to the browser on purpose: <say why>' };
+  const intent: IntentAction = { key: 'secrets', value: entry, reason: 'sent to the browser on purpose: <say why>' };
   const base = { id, question: 'secrets' as const, title, receipt, nodeId: null };
   if (f.intended) {
     // No "This is intended" button: it already is, and offering it again would read as
@@ -1050,7 +1058,8 @@ function sentItem(f: SecretFinding): ReportItem {
       `Evidence: ${receiptText(receipt)}`,
       sentFix(key),
       key ? 'If this has been live, tell me to rotate the key with the provider afterwards, because anyone who called it may still have it. Do not print the key’s value.' : 'Do not print any token’s value.',
-      `If I say it is meant to work like this, don’t change the code; with my OK, run \`npx @app-atlas/cli intend "${id}" --reason "<my reason>"\`.`,
+      `If I say it is meant to work like this, don’t change the code; with my OK, run \`npx @app-atlas/cli intend "${id}" --reason "<my reason>"\`. ` +
+        `That approves only ${f.name} sent by ${where}; any other key that door sends is still raised.`,
       'After a fix, check the feature still works, then run `npx @app-atlas/cli check` and confirm this item is gone.',
     ]),
     weight: QUESTION_WEIGHT.secrets,

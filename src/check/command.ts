@@ -18,6 +18,7 @@
  */
 import path from 'node:path';
 import { resolveTableRead, writeIntent } from '../analyze/intent.js';
+import { secretEntryWords } from '../model/access.js';
 import {
   buildReport,
   buildWorkspaceReport,
@@ -333,7 +334,7 @@ async function intend(dir: string, target: string | undefined, options: IntendOp
     action.key === 'guards' ? `${action.value} is one of this project's checks`
       : action.key === 'public' ? `${action.value} is public on purpose`
         : action.key === 'tables' ? `${action.value} can be read by ${action.read === 'anyone' ? 'anyone' : 'signed-in users'} on purpose: ${action.reason}`
-          : action.key === 'secrets' ? `${action.value} sends a key to the browser on purpose: ${action.reason}`
+          : action.key === 'secrets' ? `${secretEntryWords(action.value)} on purpose: ${action.reason}`
             : `${action.value} is open on purpose: ${action.reason}`;
   deps.out(`${written.changed ? 'Recorded' : 'Already recorded'} in ${shown}: ${what}\n`);
 

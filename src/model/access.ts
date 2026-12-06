@@ -73,13 +73,50 @@ export interface IntentFile {
    */
   tables: Record<string, TableApproval>;
   /**
-   * Credentials the server sends to the browser on purpose, by the door they leave by,
-   * with the reason: `"POST /api/keys/:id/reveal": "the browser calls the provider
-   * directly"`. The report then shows the reason instead of a problem, and a later
-   * comparison says "marked intended", never "fixed": nothing in the code changed.
-   * Optional because files written before it existed have no such key.
+   * Credentials the server sends to the browser on purpose, each named by the door it
+   * leaves by and the credential, with the reason:
+   * `"GET /rotate#PARTNER_SECRET": "the partner's widget signs requests itself"` (see
+   * `secretEntry`). The report then shows the reason instead of a problem, and a later
+   * comparison says "marked intended", never "fixed": nothing in the code changed. The
+   * same door sending a different credential is a new problem. Optional because files
+   * written before it existed have no such key.
    */
   secrets?: Record<string, string>;
+}
+
+/**
+ * The `atlas.json` `"secrets"` entry for one credential sent to the browser: the door it
+ * leaves by (as the report reads it aloud, or `file:line` when App Atlas couldn't tell the
+ * door), a `#`, and the credential's name as the report gives it — a secret setting's
+ * name (`PARTNER_SECRET`), the field the code reads (`apiKey`, `token`), or
+ * `decrypted key` / `decrypted secret` for a stored one the code decrypts.
+ * Example: `"GET /rotate#PARTNER_SECRET"`.
+ */
+export function secretEntry(door: string, credential: string): string {
+  return `${door}#${credential}`;
+}
+
+/**
+ * Splits a `"secrets"` entry into its door and credential (see `secretEntry`). The
+ * credential is missing when the entry names only a door, which App Atlas no longer
+ * accepts: one approval must never cover every key a door might send.
+ */
+export function splitSecretEntry(entry: string): { door: string; credential?: string } {
+  const text = entry.trim();
+  const at = text.lastIndexOf('#');
+  if (at <= 0 || at === text.length - 1) return { door: text };
+  return { door: text.slice(0, at).trim(), credential: text.slice(at + 1).trim() };
+}
+
+/**
+ * A `"secrets"` entry read aloud, for confirmations and error messages:
+ * "GET /rotate sends PARTNER_SECRET to the browser", "POST /x sends a decrypted key to the
+ * browser". An entry without a credential reads "… sends a key to the browser".
+ */
+export function secretEntryWords(entry: string): string {
+  const { door, credential } = splitSecretEntry(entry);
+  if (!credential) return `${door} sends a key to the browser`;
+  return `${door} sends ${/\s/.test(credential) ? `a ${credential}` : credential} to the browser`;
 }
 
 /**
