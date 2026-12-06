@@ -207,8 +207,11 @@ test('…and never claims a revision it has not been written against', () => {
 test('the tools on offer are the ones the graph can answer without hedging', () => {
   const names = MCP_TOOLS.map((tool) => tool.name).sort();
   assert.deepEqual(names, [
+    // The report: where an agent should start (Week 3), and the owner's "this is intended".
+    'check',
     'data_stores',
     'env_vars',
+    'intend',
     'list_doors',
     // The eighth, and the only one handed evidence from a run rather than reading the
     // source: a pasted stack trace, matched to files by path and line. It belongs on
@@ -349,6 +352,8 @@ test('every result says which app answered, when it was analysed, and how to ref
       target: 'sendEmail',
       query: 'db',
       trace: 'Error: x\n    at sendEmail (src/lib/email.ts:3:1)',
+      // `intend` writes into this throwaway copy's atlas.json; a guard is the one entry with no reason to give.
+      guard: 'requireProvenance',
     });
     const text = textOf(result);
     assert.match(text, /Source: the atlas of "boundary"/, `${tool.name} did not say where it got this`);

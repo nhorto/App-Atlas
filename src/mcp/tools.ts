@@ -1,5 +1,7 @@
 /**
- * @fileoverview The seven tools an agent can call, over the graph that already exists.
+ * @fileoverview The tools an agent can call, over the graph that already exists: `check`
+ * and `intend` (the Report, from `report-tools.ts`), then the eight that answer one
+ * question each about the map.
  *
  * Everything here is a query, not an analysis — `model/insights.ts`, `model/graph.ts` and
  * `model/unimported.ts` answer all seven questions already, and this file is the shape
@@ -34,6 +36,7 @@ import { findPersonalData } from '../model/personal.js';
 import type { AtlasEdge, AtlasNode, CodeSite, EndpointMeta, GuardInfo } from '../model/types.js';
 import { headCommit, shortCommit } from '../util/head.js';
 import type { AtlasApp, AtlasSource } from './atlas.js';
+import { checkTool, intendTool, REPORT_TOOLS } from './report-tools.js';
 
 /** What one tool call sends back. Mirrors the protocol's `CallToolResult`. */
 export interface ToolResult {
@@ -90,6 +93,8 @@ const SCOPE_PROPERTY = {
  * their deployed configuration is fine.
  */
 export const MCP_TOOLS: ToolDefinition[] = [
+  // The report first: "is anything wrong, and what do I do" is where an agent should start.
+  ...REPORT_TOOLS,
   {
     name: 'unguarded_doors',
     description:
@@ -285,6 +290,14 @@ export function callMcpTool(source: AtlasSource, name: string, args: Record<stri
   const apps = source.apps();
 
   switch (name) {
+    case 'check':
+      return checkTool(graph, app, { prompt: readString(args, 'prompt'), all: readBoolean(args, 'all') },
+        provenance(app, apps, graph), envelope(app, graph));
+    case 'intend':
+      return intendTool(graph, app, source.root, {
+        item: readString(args, 'item'), reason: readString(args, 'reason'), guard: readString(args, 'guard'),
+        public: readString(args, 'public'), table: readString(args, 'table'),
+      }, provenance(app, apps, graph), envelope(app, graph));
     case 'unguarded_doors':
       return unguardedDoors(graph, app, apps, readBoolean(args, 'includeExplained'));
     case 'list_doors':
