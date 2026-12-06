@@ -19,6 +19,7 @@ import type {
   ClassDeclaration,
   FunctionDeclaration,
   FunctionExpression,
+  PropertyAccessExpression,
   SourceFile,
   VariableDeclaration,
 } from 'ts-morph';
@@ -1295,6 +1296,23 @@ function routeCall(call: CallExpression, ctx: DetectorContext): void {
 }
 
 /**
+ * The short form of a Hono route line that receipts show: what the owner wrote, as they
+ * would recognise it (`app.post('/api/notes', …)`, `api.openapi(createNote, …)`). A
+ * receiver that is itself a long fluent chain is shortened to `.post('/api/notes', …)`
+ * rather than printed whole.
+ */
+function honoSiteLabel(callee: PropertyAccessExpression, kind: string, path: string, first: Node | undefined): string {
+  const receiver = callee.getExpression().getText();
+  const head = /^[\w$.]{1,40}$/.test(receiver) ? `${receiver}.${kind}` : `.${kind}`;
+  if (kind === 'on') return `${head}(…, '${path}', …)`;
+  if (kind === 'openapi') {
+    const name = first?.getText() ?? '';
+    return /^[\w$.]{1,40}$/.test(name) ? `${head}(${name}, …)` : `${head}(…'${path}'…)`;
+  }
+  return `${head}('${path}', …)`;
+}
+
+/**
  * Reads door and mount calls on a proven Hono instance, including fluent chains.
  * OpenAPI descriptions name a door only where an app registers them with a handler.
  */
@@ -1370,7 +1388,7 @@ function honoRouteCall(call: CallExpression, ctx: DetectorContext): boolean {
         guards: mergeStops(docs || openapi ? [] : middlewareGuards(call, ctx), stops.guards),
         firstCalls: stops.firstCalls,
         ...('notRefusing' in stops && stops.notRefusing ? { firstCallsNotRefusing: stops.notRefusing } : {}),
-        site: ctx.site(call, `.${kind}(…, '${path}', …)`),
+        site: ctx.site(call, honoSiteLabel(callee, kind, path, first)),
         ...pin,
         ...(facts ? { handlerFacts: facts } : {}),
         ...(limits.length > 0 ? { limits } : {}),

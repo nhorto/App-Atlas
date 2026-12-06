@@ -1,6 +1,6 @@
 {
   "name": "@app-atlas/cli",
-  "version": "0.31.0",
+  "version": "0.32.0",
   "description": "Launch checks and a code map for TypeScript web apps built with agents. Focused on Cloudflare Workers with Hono, Supabase, and Next.js.",
   "license": "MIT",
   "author": "nhorto",

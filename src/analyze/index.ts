@@ -263,7 +263,15 @@ import { dominantZone } from './zones.js';
  * credibility on, so a stale cache disagreeing with a fresh one is not a difference worth
  * leaving in the world.
  */
-export const TOOL_VERSION = '0.31.0';
+/*
+ * 0.32.0 is the first release built around the report: `check`, the six questions, fix
+ * prompts, `--since`, the browser opening on the answer, the table rules grid and a
+ * "Wrong answer?" link (Weeks 1–4 of the relaunch). Almost every detector changed what it
+ * writes per file — the stop-the-caller rule, Supabase row rules, Next.js sign-in helpers,
+ * Hono route tables, keys sent to the browser — so no 0.31 cache is worth restoring, and
+ * the version moving discards them all.
+ */
+export const TOOL_VERSION = '0.32.0';
 
 /** Chooses what the analyzer reads and whether it can reuse or save earlier work. */
 export interface AnalyzeOptions {
