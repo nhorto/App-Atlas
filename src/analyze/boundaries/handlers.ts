@@ -25,6 +25,7 @@
 import { Node, SyntaxKind } from 'ts-morph';
 import type { ArrowFunction, CallExpression, FunctionExpression, SourceFile } from 'ts-morph';
 import { literalString, objectProp } from './ast.js';
+import { honoOpenApiRoute, honoRouter } from './hono.js';
 import { projectFunction } from './stops.js';
 import type { DetectorContext } from './types.js';
 
@@ -60,7 +61,7 @@ export interface InlineHandler {
  *
  * Only the shapes the route reader understands are picked: `x.get('/path', …, fn)` on
  * something that looks like a router, Koa's `router.get('name', '/path', fn)`, Hono's
- * `app.on(['GET', 'POST'], '/path', fn)`, and Fastify's `x.route({ url, handler: fn })`.
+ * chained Hono registrations (including OpenAPI), and Fastify's `x.route({ url, handler: fn })`.
  */
 export function inlineRouteHandlers(sf: SourceFile): InlineHandler[] {
   const routers = routerLocals(sf);
@@ -70,7 +71,16 @@ export function inlineRouteHandlers(sf: SourceFile): InlineHandler[] {
     if (!Node.isPropertyAccessExpression(callee)) continue;
     const verb = callee.getName();
     const receiver = callee.getExpression();
-    if (!Node.isIdentifier(receiver) || !(ROUTER_NAMES.test(receiver.getText()) || routers.has(receiver.getText()))) continue;
+    if (verb === 'openapi') {
+      if (!honoRouter(receiver)?.openapi) continue;
+      const [config, handler] = call.getArguments();
+      const fn = inlineFunction(handler);
+      const route = honoOpenApiRoute(config);
+      if (fn && route) out.push({ fn, name: `${route.method} ${route.path} handler` });
+      continue;
+    }
+    const familiar = Node.isIdentifier(receiver) && (ROUTER_NAMES.test(receiver.getText()) || routers.has(receiver.getText()));
+    if (!familiar && !(ROUTE_VERBS.has(verb) && honoRouter(receiver))) continue;
 
     if (verb === 'route') {
       const config = call.getArguments()[0];

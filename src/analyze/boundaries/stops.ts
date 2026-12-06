@@ -24,7 +24,7 @@
  */
 import path from 'node:path';
 import { Node, SyntaxKind } from 'ts-morph';
-import type { CallExpression, SourceFile } from 'ts-morph';
+import type { CallExpression, IfStatement, SourceFile } from 'ts-morph';
 import type { GuardInfo } from '../../model/types.js';
 import { toPosix } from '../../util/paths.js';
 import { exactConstantString, functionBehind, objectBehind, objectProp } from './ast.js';
@@ -836,10 +836,12 @@ function exits(statement: Node): boolean {
  * refuses a stranger makes the door checked, and the receipt is the refusal. An `if`
  * there that refuses on its own (`if (!session) redirect('/login')`) does the same.
  *
- * The names of the calls are returned either way, so an `atlas.json` that says
+ * Hono handlers can also continue past a standalone server-error branch: a request
+ * that stops there cannot reach the work below it. The names of the calls are returned
+ * either way, so an `atlas.json` that says
  * `requireAgent` is a check can be verified against what the handler really calls.
  */
-export function stopAtTop(handler: Node): TopReading {
+export function stopAtTop(handler: Node, pastServerErrors = false): TopReading {
   const body = bodyStatements(handler);
   const firstCalls: string[] = [];
   const notRefusing: string[] = [];
@@ -858,7 +860,7 @@ export function stopAtTop(handler: Node): TopReading {
       if (helper) return { check: helper, firstCalls };
       const stop = refusalInStatement(statement, handler);
       if (stop) return { check: { name: handlerRefusalName(stop.how), callLine: null, stop, direct: true }, firstCalls };
-      if (exits(statement) || writesData(statement)) break;
+      if (writesData(statement) || (exits(statement) && !(pastServerErrors && throwsServerError(statement)))) break;
       continue;
     }
     const call = mainCall(statement);
@@ -890,6 +892,17 @@ export function stopAtTop(handler: Node): TopReading {
     if (Node.isReturnStatement(statement) || writesData(statement)) break;
   }
   return { check: null, firstCalls, ...(notRefusing.length ? { notRefusing } : {}) };
+}
+
+/** A missing server setting sometimes aborts before a credential check can run. */
+function throwsServerError(statement: IfStatement): boolean {
+  if (statement.getElseStatement()) return false;
+  const branch = statement.getThenStatement();
+  const statements = Node.isBlock(branch) ? branch.getStatements() : [branch];
+  const thrown = statements.length === 1 && Node.isThrowStatement(statements[0]) ? statements[0].getExpression() : undefined;
+  if (!thrown || !Node.isNewExpression(thrown)) return false;
+  const status = thrown.getArguments()[0];
+  return Boolean(status && Node.isNumericLiteral(status) && /^5\d\d$/.test(status.getText()));
 }
 
 /** `if (helper(req, res)) return;` where `helper` refuses a stranger — that helper, as a check. */
@@ -1242,7 +1255,7 @@ const ROUTE_HOOKS = ['onRequest', 'preParsing', 'preValidation', 'preHandler'];
  * `{ preHandler: … }`) and the top of the handler itself. Returns the checks found and
  * the names the handler calls first.
  */
-export function routeStops(call: CallExpression, pathIndex: number, ctx: DetectorContext): {
+export function routeStops(call: CallExpression, pathIndex: number, ctx: DetectorContext, pastServerErrors = false): {
   guards: GuardInfo[];
   firstCalls: string[];
   notRefusing?: string[];
@@ -1270,7 +1283,7 @@ export function routeStops(call: CallExpression, pathIndex: number, ctx: Detecto
     if (check) guards.push(stopGuard(check, ctx));
   }
   const handler = handlerFunction(args[args.length - 1]);
-  const top = handler ? stopAtTop(handler) : { check: null, firstCalls: [] };
+  const top = handler ? stopAtTop(handler, pastServerErrors) : { check: null, firstCalls: [] };
   if (top.check) guards.push(stopGuard(top.check, ctx));
   return { guards, firstCalls: top.firstCalls, ...(top.notRefusing ? { notRefusing: top.notRefusing } : {}) };
 }
@@ -1302,12 +1315,12 @@ export function handlerFunction(arg: Node | undefined): Node | null {
  * read with the same stop-the-caller rule as a registered route. Returns the checks
  * found and the names the handler calls first.
  */
-export function declarationStops(decl: Node, ctx: DetectorContext): { guards: GuardInfo[]; firstCalls: string[]; notRefusing?: string[] } {
+export function declarationStops(decl: Node, ctx: DetectorContext, pastServerErrors = false): { guards: GuardInfo[]; firstCalls: string[]; notRefusing?: string[] } {
   let fn: Node | null = decl;
   if (Node.isVariableDeclaration(decl)) fn = handlerFunction(decl.getInitializer());
   else if (Node.isExportAssignment(decl)) fn = handlerFunction(decl.getExpression());
   if (!fn || !isFunctionLike(fn)) return { guards: [], firstCalls: [] };
-  const top = stopAtTop(fn);
+  const top = stopAtTop(fn, pastServerErrors);
   return {
     guards: top.check ? [stopGuard(top.check, ctx)] : [],
     firstCalls: top.firstCalls,
