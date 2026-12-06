@@ -3,7 +3,7 @@ import { TABLE_OPERATIONS, type TableOperation, type TableRule, type TableRules 
 import type { CodeSite } from '../model/types.js';
 import type { SqlPolicy, SqlTable } from './sql.js';
 
-type Predicate = 'all' | 'owner' | 'none' | 'unknown';
+type Predicate = 'all' | 'owner' | 'staff' | 'none' | 'unknown';
 type BrowserRole = 'anon' | 'authenticated';
 
 /** Reads the optional clauses in order. An unfamiliar clause leaves the policy uncertain. */
@@ -79,6 +79,12 @@ function predicate(raw: string | undefined, role: BrowserRole, table: SqlTable):
   if (authRole >= 0) {
     const target = /^'(anon|authenticated|service_role)'(?:\s*::\s*text)?$/.exec(sides[1 - authRole])?.[1];
     if (target) return target === role ? 'all' : 'none';
+  }
+  // Supabase sets app_metadata on the server. User-editable metadata or a
+  // custom function whose body we haven't read can't establish a staff check.
+  const staffClaim = sides.findIndex((side) => /^(?:select\s+)?auth\s*\.\s*jwt\s*\(\s*\)\s*->\s*'app_metadata'\s*->>\s*'role'$/i.test(side));
+  if (staffClaim >= 0 && /^'(admin|staff)'(?:\s*::\s*text)?$/.test(sides[1 - staffClaim])) {
+    return role === 'authenticated' ? 'staff' : 'none';
   }
   return 'unknown';
 }
@@ -169,6 +175,9 @@ function tableRule(table: SqlTable, operation: TableOperation): TableRule {
   }
   if (signedIn === 'owner' && anon === 'none') {
     return { kind: 'owner-only', reason: "the policies compare the signed-in user's identity to an owner column", receipt };
+  }
+  if (signedIn === 'staff' && anon === 'none') {
+    return { kind: 'staff-only', reason: 'the rules check for a staff role set by the server', receipt };
   }
   if (signedIn === 'none' && anon === 'none') {
     return { kind: 'service-only', reason: 'row security has no policy that allows either browser role', receipt };

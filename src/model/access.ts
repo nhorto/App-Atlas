@@ -28,7 +28,7 @@
  * way: when in doubt, "couldn't tell".
  */
 import { supabaseFunctionAccess } from './supabase-functions.js';
-import { postgrestAccess, type TableRules } from './tables.js';
+import { postgrestAccess, type TableApproval, type TableRules } from './tables.js';
 import { isAuthRelevant } from './exposure.js';
 import type {
   AccessCounts,
@@ -67,14 +67,56 @@ export interface IntentFile {
   /** One door each, with the reason it is open on purpose: `"GET /api/me": "…"`. */
   intended: Record<string, string>;
   /**
-   * Tables whose rows are shared on purpose, with the reason: `"menu": "the menu is
-   * public"`. A table's name, with or without its schema (`tasks` or `app.tasks`), or a
-   * view's. Read by the report, which stops raising that the table can be *read* by
-   * everyone — the answer to a couldn't-tell like "anyone can read every row in menu"
-   * that only the owner can give. It approves reading only: a broad insert, change or
-   * delete on the same table is still a problem.
+   * Tables or views shared on purpose, with the read audience and reason. A name may
+   * include its schema (`app.tasks`). Older string reasons cover either read audience.
+   * A broad add, change or delete on the same table is still raised.
    */
-  tables: Record<string, string>;
+  tables: Record<string, TableApproval>;
+  /**
+   * Credentials the server sends to the browser on purpose, each named by the door it
+   * leaves by and the credential, with the reason:
+   * `"GET /rotate#PARTNER_SECRET": "the partner's widget signs requests itself"` (see
+   * `secretEntry`). The report then shows the reason instead of a problem, and a later
+   * comparison says "marked intended", never "fixed": nothing in the code changed. The
+   * same door sending a different credential is a new problem. Optional because files
+   * written before it existed have no such key.
+   */
+  secrets?: Record<string, string>;
+}
+
+/**
+ * The `atlas.json` `"secrets"` entry for one credential sent to the browser: the door it
+ * leaves by (as the report reads it aloud, or `file:line` when App Atlas couldn't tell the
+ * door), a `#`, and the credential's name as the report gives it — a secret setting's
+ * name (`PARTNER_SECRET`), the field the code reads (`apiKey`, `token`), or
+ * `decrypted key` / `decrypted secret` for a stored one the code decrypts.
+ * Example: `"GET /rotate#PARTNER_SECRET"`.
+ */
+export function secretEntry(door: string, credential: string): string {
+  return `${door}#${credential}`;
+}
+
+/**
+ * Splits a `"secrets"` entry into its door and credential (see `secretEntry`). The
+ * credential is missing when the entry names only a door, which App Atlas no longer
+ * accepts: one approval must never cover every key a door might send.
+ */
+export function splitSecretEntry(entry: string): { door: string; credential?: string } {
+  const text = entry.trim();
+  const at = text.lastIndexOf('#');
+  if (at <= 0 || at === text.length - 1) return { door: text };
+  return { door: text.slice(0, at).trim(), credential: text.slice(at + 1).trim() };
+}
+
+/**
+ * A `"secrets"` entry read aloud, for confirmations and error messages:
+ * "GET /rotate sends PARTNER_SECRET to the browser", "POST /x sends a decrypted key to the
+ * browser". An entry without a credential reads "… sends a key to the browser".
+ */
+export function secretEntryWords(entry: string): string {
+  const { door, credential } = splitSecretEntry(entry);
+  if (!credential) return `${door} sends a key to the browser`;
+  return `${door} sends ${/\s/.test(credential) ? `a ${credential}` : credential} to the browser`;
 }
 
 /**
@@ -372,9 +414,12 @@ function decide(
     };
   }
 
+  const cookieSession = meta.guards.find((g) => g.basis === 'session-read' && g.refusal);
+
   // atlas.json: a check the project names, called first in this handler — unless it is a
   // session read or code App Atlas read and saw let callers through (`rejectedGuard`).
-  const named = intent?.guards.find((name) => (meta.firstCalls ?? []).some((call) => sameName(call, name)) && !rejectedGuard(name, meta));
+  const named = !cookieSession && intent?.guards.find((name) =>
+    (meta.firstCalls ?? []).some((call) => sameName(call, name)) && !rejectedGuard(name, meta));
   if (named) {
     return {
       verdict: 'checked',
@@ -393,6 +438,15 @@ function decide(
     return {
       verdict: 'intended-open', reason: declared, receipt: doorSite ? [doorSite] : [], source: 'intent-file',
       ...(effect?.paid ? { effect: { kind: 'paid' as const, target: effect.target }, receipt: doorSite ? [doorSite, effect.site] : [effect.site] } : {}),
+    };
+  }
+
+  if (cookieSession?.refusal) {
+    return {
+      verdict: 'unknown',
+      reason: 'this door uses the sign-in session from the request cookie without verifying who is calling',
+      receipt: [site(cookieSession.path, cookieSession.line, 'auth.getSession()'), cookieSession.refusal],
+      source: 'code',
     };
   }
 

@@ -12,8 +12,9 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyzeProject } from '../analyze/index.js';
-import { writeIntent } from '../analyze/intent.js';
-import { buildReport, reportItems, type IntentAction, type Report } from '../model/report.js';
+import { resolveTableRead, writeIntent } from '../analyze/intent.js';
+import { buildReport, isSentToBrowserItem, reportItems, type IntentAction, type Report } from '../model/report.js';
+import { TABLE_OPERATIONS, type TableOperation } from '../model/tables.js';
 import { protectAtlasSource } from '../model/source-disclosure.js';
 import type { Atlas } from '../model/types.js';
 import type { ScopeRecord } from '../model/store.js';
@@ -161,9 +162,31 @@ export async function startServer(options: ServeOptions): Promise<ServerHandle> 
   };
 
   const recordIntent: RecordIntent = (scopeId, action) => enqueue(async () => {
+    if (action.key === 'tables') {
+      try {
+        await refresh(false);
+      } catch {
+        return { status: 500, error: 'App Atlas couldn’t recheck who can read this. Try again before approving it.' };
+      }
+    }
     const snapshot = snapshots.get(scopeId ?? DEFAULT_SCOPE);
     if (!snapshot) return { status: 404, error: 'That app has moved. Reload the page and pick it again.' };
     try {
+      if (action.key === 'tables') {
+        const table = resolveTableRead(snapshot.graph.allNodes(), action.value);
+        if (!table) return { status: 400, error: `App Atlas found no table or view named ${action.value}.` };
+        // The browser sends the audience it showed; a save without one approves nothing
+        // the owner saw, so it is refused rather than filled in from a fresh analysis.
+        if (action.read !== table.read) {
+          return { status: 409, error: 'Who can read this has changed. Reload the page and check the rule before approving it.' };
+        }
+        action = { ...action, value: table.name, read: table.read };
+      }
+      // A key sent on purpose is approved from a finding on the page. An entry naming no
+      // current finding would sit in atlas.json and silence a future one unseen.
+      if (action.key === 'secrets' && !reportItems(snapshot.report).some((item) => item.intent?.key === 'secrets' && item.intent.value === action.value.trim())) {
+        return { status: 409, error: 'App Atlas no longer finds that key being sent. Reload the page and check again.' };
+      }
       writeIntent(snapshot.graph.meta.root, action, options.repoRoot);
     } catch (err) {
       return { status: 400, error: (err as Error).message };
@@ -179,11 +202,15 @@ export async function startServer(options: ServeOptions): Promise<ServerHandle> 
     const { report, graph } = updated;
     const entry = action.value.trim();
     const intent = graph.meta.intentFile;
-    const loaded = action.key === 'guards' || action.key === 'public'
-      ? intent?.[action.key].includes(entry)
-      : Object.hasOwn(intent?.[action.key] ?? {}, entry) && intent?.[action.key]?.[entry] === action.reason?.trim();
-    const verification = intentWarning(report.intentWarnings, entry);
-    const stillReported = reportItems(report).some((item) => item.intent?.key === action.key && item.intent.value === entry);
+    const tableApproval = Object.hasOwn(intent?.tables ?? {}, entry) ? intent?.tables?.[entry] : undefined;
+    const loaded = action.key === 'tables'
+      ? typeof tableApproval === 'object' && tableApproval.read === action.read && tableApproval.reason === action.reason?.trim()
+      : action.key === 'guards' || action.key === 'public' ? intent?.[action.key].includes(entry)
+        : Object.hasOwn(intent?.[action.key] ?? {}, entry) && intent?.[action.key]?.[entry] === action.reason?.trim();
+    const verification = action.key !== 'tables' ? intentWarning(report.intentWarnings, entry) : undefined;
+    const stillReported = reportItems(report).some((item) => item.intent?.key === action.key && (
+      item.intent.value === entry || action.key === 'tables' && `public.${item.intent.value}` === entry
+    ));
     const warning = verification ?? (!loaded || stillReported ? 'The entry was recorded, but it did not change what App Atlas found.' : undefined);
     // A failed save can coincide with the door moving. Keep its form in the browser
     // so the person still has their reason and can read the warning.
@@ -482,13 +509,27 @@ function handleRequest(
       /** The code behind one step of a walkthrough, read from disk on demand. */
       case '/api/source': {
         // A receipt can point at a different file from the map target. Only allow
-        // locations from the report, and never open the value behind a secret finding.
+        // locations from the report, and never open the value behind a secret finding. A key
+        // sent to the browser at runtime is the exception: its lines read and send the key,
+        // they don't hold it, and they still pass the same live secret check. Text written
+        // beside the key on those lines is hidden when the file is read (`readSourceFile`).
         const receiptId = url.searchParams.get('item');
         if (receiptId !== null) {
           const item = snapshot.report.questions.flatMap((question) => question.items).find((one) => one.id === receiptId);
           const receipt = item?.receipt[Number(url.searchParams.get('receipt'))];
           if (!item || !receipt) return sendJson(res, 404, { error: 'This evidence is no longer in the report.' });
-          const slice = readReceiptSource(graph.meta.root, receipt.path, receipt.line, graph.meta.secretFindings, item.question === 'secrets');
+          const slice = readReceiptSource(graph.meta.root, receipt.path, receipt.line, graph.meta.secretFindings, item.question === 'secrets' && !isSentToBrowserItem(item));
+          if (!slice) return sendJson(res, 404, { error: 'App Atlas couldn’t open this line.' });
+          return sendJson(res, 200, slice);
+        }
+
+        const tableId = url.searchParams.get('table');
+        if (tableId !== null) {
+          const table = snapshot.report.tables?.find((one) => one.id === tableId);
+          const operation = url.searchParams.get('operation') as TableOperation;
+          const receipt = TABLE_OPERATIONS.includes(operation) && table?.cells[operation].receipt[Number(url.searchParams.get('receipt'))];
+          if (!receipt) return sendJson(res, 404, { error: 'This evidence is no longer in the report.' });
+          const slice = readReceiptSource(graph.meta.root, receipt.path, receipt.line, graph.meta.secretFindings, false);
           if (!slice) return sendJson(res, 404, { error: 'App Atlas couldn’t open this line.' });
           return sendJson(res, 200, slice);
         }
@@ -583,9 +624,10 @@ function localWrite(req: http.IncomingMessage): boolean {
 
 function isIntentAction(value: unknown): value is IntentAction {
   if (!value || typeof value !== 'object') return false;
-  const { key, value: entry, reason } = value as Partial<IntentAction>;
-  return (key === 'intended' || key === 'guards' || key === 'public' || key === 'tables')
-    && typeof entry === 'string' && (reason === undefined || typeof reason === 'string');
+  const { key, value: entry, reason, read } = value as Partial<IntentAction>;
+  return (key === 'intended' || key === 'guards' || key === 'public' || key === 'tables' || key === 'secrets')
+    && typeof entry === 'string' && (reason === undefined || typeof reason === 'string')
+    && (read === undefined || key === 'tables' && (read === 'anyone' || read === 'signed-in'));
 }
 
 /** The text from a pasted error, or an empty string if the request did not carry one. */

@@ -7,7 +7,8 @@
  *   "guards": ["requireAgent", "requireOrch", "requirePerson"],
  *   "public": ["/api/auth/*", "/api/e/:token"],
  *   "intended": { "GET /api/me": "Returns null when signed out; that is fine." },
- *   "tables": { "menu": "The menu is meant to be read by anyone." }
+ *   "tables": { "menu": { "read": "anyone", "reason": "The menu is public." } },
+ *   "secrets": { "GET /rotate#PARTNER_SECRET": "The partner's widget signs its own requests." }
  * }
  * ```
  *
@@ -15,7 +16,10 @@
  * shows. A guard listed here makes a door checked only when the handler really calls it
  * first — and never when it is a session read or a function App Atlas read and saw let
  * callers through. A table listed under "tables" is shared on purpose for *reading*;
- * writing to it is never approved that way. A name or a path that matches nothing is
+ * the audience can be narrower than the approval, and writing is never approved this way.
+ * An entry under "secrets" names a door and one credential it sends to the browser on
+ * purpose; the report shows the reason, the same door sending a different credential is
+ * still raised, and the door's own checks are untouched. A name or a path that matches nothing is
  * reported in plain words, so a stale entry is noticed instead of silently trusted.
  * Typically an agent proposes the entries and the owner approves them.
  */
@@ -23,8 +27,9 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { IntentFile } from '../model/access.js';
-import { patternMatches, rejectedGuard, tableEntryMatches } from '../model/access.js';
-import type { AtlasNode, EndpointMeta } from '../model/types.js';
+import { patternMatches, rejectedGuard, secretEntryWords, splitSecretEntry, tableEntryMatches } from '../model/access.js';
+import { TABLE_READ_LABEL, tableReadAudience, type TableApproval, type TableReadAudience } from '../model/tables.js';
+import type { AtlasNode, EndpointMeta, TypeMeta } from '../model/types.js';
 import { toPosix } from '../util/paths.js';
 import { projectPath, readProjectFile } from '../util/project-path.js';
 
@@ -36,9 +41,13 @@ import { projectPath, readProjectFile } from '../util/project-path.js';
 export const INTENT_FILE = 'atlas.json';
 
 /** The keys App Atlas reads in `atlas.json`. A file with none of them is somebody else's. */
-const KNOWN_KEYS = ['guards', 'public', 'intended', 'tables'] as const;
+const KNOWN_KEYS = ['guards', 'public', 'intended', 'tables', 'secrets'] as const;
 
-const REASON_MAPS = { intended: 'a door to the reason it is open', tables: 'a table to the reason its rows are shared' };
+const TABLE_MAP = 'a table to the reason its rows are shared, with "read" set to "anyone" or "signed-in" for new entries';
+const REASON_MAPS = {
+  intended: 'a door to the reason it is open',
+  secrets: 'a door and the key it sends ("GET /rotate#PARTNER_SECRET") to the reason it sends it to the browser',
+};
 const ALLOWED_KEYS = new Set<string>([...KNOWN_KEYS, '$schema']);
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -47,6 +56,12 @@ function object(value: unknown): value is Record<string, unknown> {
 
 function reasonMap(value: unknown): value is Record<string, string> {
   return object(value) && Object.values(value).every((reason) => typeof reason === 'string');
+}
+
+function tableMap(value: unknown): value is Record<string, TableApproval> {
+  return object(value) && Object.values(value).every((entry) => typeof entry === 'string' || (
+    object(entry) && (entry.read === 'anyone' || entry.read === 'signed-in') && typeof entry.reason === 'string'
+  ));
 }
 
 function stringList(value: unknown): value is string[] {
@@ -122,23 +137,24 @@ export function parseIntent(raw: unknown, shown: string): LoadedIntent {
   };
   const guards = strings('guards');
   const publicPaths = strings('public');
-  const reasons = (key: keyof typeof REASON_MAPS): Record<string, string> => {
-    const value = obj[key];
-    if (value === undefined) return {};
-    if (!reasonMap(value)) {
-      warnings.push(`${shown}: "${key}" should map ${REASON_MAPS[key]}, so it was ignored`);
-      return {};
-    }
-    return value;
-  };
-  const intended = reasons('intended');
-  const tables = reasons('tables');
+  const intended = reasonMap(obj.intended) ? obj.intended : {};
+  const tables = tableMap(obj.tables) ? obj.tables : {};
+  if (obj.intended !== undefined && intended !== obj.intended) {
+    warnings.push(`${shown}: "intended" should map a door to the reason it is open, so it was ignored`);
+  }
+  if (obj.tables !== undefined && tables !== obj.tables) {
+    warnings.push(`${shown}: "tables" should map ${TABLE_MAP}, so it was ignored`);
+  }
+  const secrets = reasonMap(obj.secrets) ? obj.secrets : {};
+  if (obj.secrets !== undefined && secrets !== obj.secrets) {
+    warnings.push(`${shown}: "secrets" should map ${REASON_MAPS.secrets}, so it was ignored`);
+  }
   for (const key of Object.keys(obj)) {
     if (!ALLOWED_KEYS.has(key)) {
-      warnings.push(`${shown}: "${key}" is not something App Atlas reads (it knows guards, public, intended and tables)`);
+      warnings.push(`${shown}: "${key}" is not something App Atlas reads (it knows guards, public, intended, tables and secrets)`);
     }
   }
-  return { intent: { path: shown, guards, public: publicPaths, intended, tables }, warnings };
+  return { intent: { path: shown, guards, public: publicPaths, intended, tables, ...(Object.keys(secrets).length ? { secrets } : {}) }, warnings };
 }
 
 /**
@@ -150,7 +166,8 @@ export function parseIntent(raw: unknown, shown: string): LoadedIntent {
  * reads who is signed in — it was not used"), a guard it read and saw turn nobody away,
  * and a `public` or `intended` entry whose only matches are doors in tests. Worked out
  * after the doors are known, every run, so an entry that went stale when the code moved
- * — or never meant what it seemed to — is said out loud rather than trusted.
+ * — or never meant what it seemed to — is said out loud rather than trusted. An old
+ * table reason still works and gets a suggestion to name the current read audience.
  */
 export function verifyIntent(intent: IntentFile, nodes: AtlasNode[]): string[] {
   const endpoints = nodes.filter((node) => node.kind === 'endpoint' && (node.meta as unknown as EndpointMeta).route !== null);
@@ -193,19 +210,82 @@ export function verifyIntent(intent: IntentFile, nodes: AtlasNode[]): string[] {
       warnings.push(`${intent.path} explains ${pattern}, but it only matches doors in tests — it was not used`);
     }
   }
-  const tableNodes = nodes.filter((node) => node.kind === 'type' && node.meta.typeKind === 'table');
-  // Views count as names too: "tables" can declare a view shared on purpose. Read before
-  // the analyzer removes a declared view from its table, so the entry that did it matches.
-  const tables = [
-    ...tableNodes.map((node) => node.name),
-    ...tableNodes.flatMap((node) => ((node.meta.exposedByViews ?? []) as { view: string }[]).map((v) => v.view)),
-  ];
-  for (const entry of Object.keys(intent.tables ?? {})) {
-    if (!tables.some((table) => tableEntryMatches(entry, table))) {
+  const tables = tableReadTargets(nodes);
+  for (const [entry, approval] of Object.entries(intent.tables ?? {})) {
+    const matches = tables.filter(({ name }) => typeof approval === 'string' ? tableEntryMatches(entry, name) : boundTableMatches(entry, name));
+    if (!matches.length) {
       warnings.push(`${intent.path} says the ${entry} table is shared on purpose, but App Atlas found no table by that name`);
+    } else if (typeof approval === 'string') {
+      for (const { name, read } of matches) {
+        const suggestion = read
+          ? `The rules currently show ${TABLE_READ_LABEL[read].toLowerCase()} can read it. Switch to { "read": "${read}", "reason": "…" } to name who may read it.`
+          : `App Atlas couldn't tell who can read all its rows. You can name the approved audience with { "read": "anyone" or "signed-in", "reason": "…" }.`;
+        warnings.push(`${intent.path} has an older read approval for ${name}. It still works. ${suggestion}`);
+      }
     }
   }
   return warnings;
+}
+
+function tableReadTargets(nodes: readonly AtlasNode[]): { name: string; read?: TableReadAudience }[] {
+  const targets = new Map<string, TableReadAudience | undefined>();
+  for (const node of nodes) {
+    if (node.kind !== 'type' || node.meta.typeKind !== 'table') continue;
+    const meta = node.meta as unknown as TypeMeta;
+    targets.set(node.name, tableReadAudience(meta.tableRules?.select));
+    for (const view of meta.exposedByViews ?? []) {
+      if (!targets.has(view.view) || !view.unsure) {
+        targets.set(view.view, view.unsure ? undefined : view.audience === 'anon' ? 'anyone' : 'signed-in');
+      }
+    }
+  }
+  return [...targets].map(([name, read]) => ({ name, read }));
+}
+
+function boundTableMatches(entry: string, name: string): boolean {
+  return tableEntryMatches(entry, name) || !name.includes('.') && tableEntryMatches(entry, `public.${name}`);
+}
+
+/** Finds the table or view and its current read audience before recording a new approval. */
+export function resolveTableRead(nodes: readonly AtlasNode[], entry: string): { name: string; read?: TableReadAudience } | undefined {
+  const matches = tableReadTargets(nodes).filter(({ name }) => boundTableMatches(entry, name));
+  const exact = matches.find(({ name }) => name.toLowerCase() === entry.trim().toLowerCase());
+  if (matches.length > 1 && !exact) {
+    throw new Error(`More than one table matches ${entry}. Give its full name.`);
+  }
+  const match = exact ?? matches[0];
+  return match && !match.name.includes('.') && (matches.length > 1 || entry.includes('.'))
+    ? { ...match, name: `public.${match.name}` } : match;
+}
+
+/** Records which read approvals apply and which were outgrown, leaving each rule and view receipt available. */
+export function applyTableIntent(intent: IntentFile, nodes: AtlasNode[]): void {
+  const entries = Object.entries(intent.tables ?? {}).reverse();
+  const matching = (name: string) => {
+    const matches = entries.filter(([entry, approval]) => typeof approval === 'string' ? tableEntryMatches(entry, name) : boundTableMatches(entry, name));
+    const fullName = name.includes('.') ? name : `public.${name}`;
+    return matches.find(([entry, approval]) => typeof approval !== 'string' && entry.trim().toLowerCase() === fullName.toLowerCase()) ?? matches[0];
+  };
+  const covers = (approval: TableApproval, read: TableReadAudience | undefined) =>
+    typeof approval === 'string' || read !== undefined && (approval.read === 'anyone' || approval.read === read);
+  for (const node of nodes) {
+    if (node.kind !== 'type' || node.meta.typeKind !== 'table') continue;
+    const meta = node.meta as unknown as TypeMeta;
+    const entry = matching(node.name);
+    if (entry) {
+      const [, approval] = entry;
+      const read = tableReadAudience(meta.tableRules?.select);
+      if (covers(approval, read)) meta.sharedOnPurpose = { reason: typeof approval === 'string' ? approval : approval.reason, file: intent.path };
+      else if (read === 'anyone') meta.readWidened = true;
+    }
+    for (const view of meta.exposedByViews ?? []) {
+      const approved = matching(view.view)?.[1];
+      if (approved === undefined) continue;
+      const read = view.unsure ? undefined : view.audience === 'anon' ? 'anyone' : 'signed-in';
+      if (covers(approved, read)) view.approved = true;
+      else if (read === 'anyone') view.readWidened = true;
+    }
+  }
 }
 
 /** What a save did on disk. Refused saves throw, and the caller can recheck the code for the effect. */
@@ -220,11 +300,13 @@ export interface IntentWrite {
  * Records one "This is intended" in the selected app's own atlas.json. When the app
  * has been inheriting workspace settings, the first local file starts with the
  * usable shared entries. Later saves leave both shared settings and other apps alone.
- * A same-folder replacement keeps readers from seeing a partially written file.
+ * Table saves require the read audience established by the analysis, and a "secrets" save
+ * must name the door and the key (`"GET /rotate#PARTNER_SECRET"`). A same-folder
+ * replacement keeps readers from seeing a partially written file.
  */
 export function writeIntent(
   scopeRoot: string,
-  action: { key: 'intended' | 'guards' | 'public' | 'tables'; value: string; reason?: string },
+  action: { key: 'intended' | 'guards' | 'public' | 'tables' | 'secrets'; value: string; reason?: string; read?: TableReadAudience },
   repoRoot?: string | null,
 ): IntentWrite {
   const root = path.resolve(repoRoot ?? scopeRoot);
@@ -242,25 +324,40 @@ export function writeIntent(
   }
   try {
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-    if (stat && !stat.isFile()) throw new Error('atlas.json is linked or is not a regular file.');
+    if (stat && (!stat.isFile() || stat.nlink > 1)) throw new Error('atlas.json is linked or is not a regular file.');
     const obj = stat ? readIntentObject(directory) : inheritedEntries(root, directory);
     const value = action.value.trim();
     if (!value) throw new Error('Nothing to record: the entry is empty');
+    if (action.key === 'secrets' && !splitSecretEntry(value).credential) {
+      throw new Error(`Name the door and the key it sends, as in "${value}#PARTNER_SECRET": one approval covers one key, never everything a door sends`);
+    }
 
     const key = action.key;
     const current = obj[key];
-    if (key === 'intended' || key === 'tables') {
+    if (key === 'intended' || key === 'tables' || key === 'secrets') {
       const reason = (action.reason ?? '').trim();
       if (!reason) {
         throw new Error(key === 'tables'
           ? `Say why the ${value} table is shared on purpose; the reason is what a reader sees`
+          : key === 'secrets' ? `Say why ${secretEntryWords(value)} on purpose; the reason is what a reader sees`
           : `Say why ${value} is open on purpose; the reason is what a reader sees`);
       }
-      if (current !== undefined && !reasonMap(current)) {
-        throw new Error(`In atlas.json, "${key}" should map ${REASON_MAPS[key]}. Fix the existing entries before saving.`);
+      if (key === 'tables') {
+        const { read } = action;
+        if (read !== 'anyone' && read !== 'signed-in') throw new Error(`App Atlas couldn’t tell who can read all rows in ${value}, so it couldn’t record a read approval.`);
+        if (current !== undefined && !tableMap(current)) {
+          throw new Error(`In atlas.json, "tables" should map ${TABLE_MAP}. Fix the existing entries before saving.`);
+        }
+        const previous = Object.hasOwn(current ?? {}, value) ? current?.[value] : undefined;
+        if (stat && previous && typeof previous !== 'string' && previous.read === read && previous.reason === reason) return { file, changed: false };
+        obj.tables = { ...current, [value]: { read, reason } };
+      } else {
+        if (current !== undefined && !reasonMap(current)) {
+          throw new Error(`In atlas.json, "${key}" should map ${REASON_MAPS[key]}. Fix the existing entries before saving.`);
+        }
+        if (stat && Object.hasOwn(current ?? {}, value) && current?.[value] === reason) return { file, changed: false };
+        obj[key] = { ...current, [value]: reason };
       }
-      if (stat && Object.hasOwn(current ?? {}, value) && current?.[value] === reason) return { file, changed: false };
-      obj[key] = { ...current, [value]: reason };
     } else {
       if (current !== undefined && !stringList(current)) {
         throw new Error(`In atlas.json, "${key}" should be a list of names. Fix the existing entries before saving.`);

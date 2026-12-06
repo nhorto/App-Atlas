@@ -14,7 +14,9 @@
  * report; reading files and running git live in the command itself.
  */
 import { skippedLanguagesNote } from '../model/coverage.js';
+import { TABLE_OPERATIONS, TABLE_OPERATION_LABELS, type TableOperation } from '../model/tables.js';
 import pc from 'picocolors';
+import type { WrongAnswerIssue } from '../model/wrong-answer.js';
 import {
   QUESTIONS,
   numberedItems,
@@ -22,6 +24,7 @@ import {
   type Report,
   type ReportDiff,
   type ReportItem,
+  type ReportTable,
   type WorkspaceReport,
 } from '../model/report.js';
 
@@ -35,6 +38,42 @@ export interface RenderOptions {
   width?: number;
   /** How the reader runs App Atlas, for the hints: `app-atlas`, `npx @app-atlas/cli`. */
   command?: string;
+}
+
+/** Prints one aligned grid per app, using the same audiences and states as the browser. */
+export function renderTables(report: Report | WorkspaceReport, options: RenderOptions): string {
+  const p = palette(options.color);
+  const clean = (text: string) => text.replace(/[\x00-\x1F\x7F]/g, ' ').trim();
+  const apps = 'kind' in report ? report.apps : [{ name: report.app, report, reason: undefined }];
+  return apps.map((app) => {
+    const out = [`Tables · ${clean(app.name)}`, ''];
+    if (!app.report) return out.concat(app.reason ?? 'App Atlas couldn’t check this app.').join('\n');
+    const tables = app.report.tables ?? [];
+    if (!tables.length) out.push('App Atlas found no tables with row rules.');
+    else {
+      const headings = ['Table', ...TABLE_OPERATIONS.map((op) => TABLE_OPERATION_LABELS[op])];
+      // The status words ride beside the audience, as in the browser: without colour (a
+      // pipe, a CI log) "Signed-in users" alone doesn't say whether it is a problem.
+      const state = (cell: ReportTable['cells'][TableOperation]) => cell.status === 'problem' ? ' · problem'
+        : cell.intended ? ' · intended'
+          : cell.status === 'couldnt-tell' && cell.label !== "Couldn't tell" ? ' · check this' : '';
+      const rows = tables.map((table) => [clean(table.name), ...TABLE_OPERATIONS.map((op) => `${table.cells[op].label}${state(table.cells[op])}`)]);
+      const widths = headings.map((heading, col) => rows.reduce((width, row) => Math.max(width, row[col].length), heading.length));
+      const line = (row: string[], paint?: Paint[]) => row.map((value, col) =>
+        (paint?.[col]?.(value) ?? value) + ' '.repeat(widths[col] - value.length)).join('  ').trimEnd();
+      out.push(line(headings));
+      for (const [index, table] of tables.entries()) {
+        out.push(line(rows[index], [p.bold, ...TABLE_OPERATIONS.map((op) => p[MARK[table.cells[op].status].paint!])]));
+      }
+      for (const table of tables) {
+        const intended = table.cells.select.intended;
+        if (intended) out.push('', `${clean(table.name)} · Read is intended (${clean(intended.file)}) — ${clean(intended.reason)}`);
+      }
+    }
+    if (app.report.since) out.push('', ...renderDiff(app.report.since, options));
+    for (const warning of app.report.intentWarnings.slice(0, 3)) out.push('', p.yellow(`! ${clean(warning)}`));
+    return out.join('\n');
+  }).join('\n\n') + '\n';
 }
 
 type Paint = (text: string) => string;
@@ -295,6 +334,25 @@ export function renderWorkspaceReport(workspace: WorkspaceReport, options: Rende
     out.push(text);
   }
   return out.join('\n') + '\n';
+}
+
+/**
+ * The "this answer is wrong" draft for `check --wrong`: the text first, so the owner sees
+ * exactly what would be shared, then the link that opens it as a GitHub issue they
+ * submit themselves. Nothing is sent from here.
+ */
+export function renderWrongAnswer(issue: WrongAnswerIssue): string {
+  return [
+    'This is what the issue would say. Nothing has been sent.',
+    '',
+    issue.title,
+    '',
+    issue.body,
+    '',
+    'To file it, open this link. GitHub shows it as a draft first, and you can edit it before you submit:',
+    issue.url,
+    '',
+  ].join('\n');
 }
 
 /** One item's fix prompt, ready to paste, for `check --prompt`. */

@@ -12,9 +12,10 @@
  * `intend` writes the file and says to run `app-atlas check` to see it take effect.
  */
 import path from 'node:path';
-import { writeIntent } from '../analyze/intent.js';
+import { resolveTableRead, writeIntent } from '../analyze/intent.js';
+import { secretEntryWords } from '../model/access.js';
 import { fillReceiptCode } from '../check/source.js';
-import { buildReport, findItem, numberedItems, tableName, type IntentAction, type Report, type ReportItem } from '../model/report.js';
+import { buildReport, findItem, numberedItems, type IntentAction, type Report, type ReportItem } from '../model/report.js';
 import { protectAtlasSource } from '../model/source-disclosure.js';
 import type { AtlasGraph } from '../model/graph.js';
 import type { AtlasApp } from './atlas.js';
@@ -148,7 +149,7 @@ export function intendTool(
   let action: IntentAction | null = null;
   if (args.guard) action = { key: 'guards', value: args.guard };
   else if (args.public) action = { key: 'public', value: args.public };
-  else if (args.table) action = { key: 'tables', value: tableName(args.table.replace(/ table$/i, '')) };
+  else if (args.table) action = { key: 'tables', value: args.table.trim().replace(/ table$/i, '') };
   else if (args.item) {
     const item = findItem(reportFor(graph, app), args.item);
     if (item?.intent) action = item.intent;
@@ -156,18 +157,23 @@ export function intendTool(
     else if (/^([A-Za-z]+ )?\//.test(args.item.trim())) action = { key: 'intended', value: args.item.trim() };
     else return fail(`No item "${args.item}" in this report, and it isn't a door ("POST /api/x").`);
   } else return fail('Say what is intended: "item", "guard", "public" or "table".');
-  if (action.key === 'intended' || action.key === 'tables') {
+  if (action.key === 'intended' || action.key === 'tables' || action.key === 'secrets') {
     if (!reason) return fail('A reason is required: it is what a reader of the report sees instead of the warning.');
     action = { ...action, reason };
   }
   let written;
   try {
+    if (action.key === 'tables') {
+      const table = resolveTableRead(graph.allNodes(), action.value);
+      if (!table) return fail(`App Atlas found no table or view named ${action.value}.`);
+      action = { ...action, value: table.name, read: table.read };
+    }
     written = writeIntent(app.dir, action, path.resolve(repoRoot) === path.resolve(app.dir) ? null : repoRoot);
   } catch (err) {
     return fail((err as Error).message);
   }
   const text = [
-    `${written.changed ? 'Recorded' : 'Already recorded'} in ${written.file}: ${action.key} ${action.value}${action.reason ? ` — ${action.reason}` : ''}.`,
+    `${written.changed ? 'Recorded' : 'Already recorded'} in ${written.file}: ${action.key === 'secrets' ? `${secretEntryWords(action.value)} on purpose` : `${action.key} ${action.value}`}${action.reason ? ` — ${action.reason}` : ''}.`,
     'Run `app-atlas check` in a terminal to see what changed; App Atlas checks the entry against the code on that run.',
     '',
     ...footer,

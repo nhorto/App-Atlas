@@ -1,17 +1,21 @@
 /**
- * @fileoverview Finds where a Next.js handler refuses a missing sign-in. It reads
- * identity lookups and checks that error or redirect formatting does no other work.
+ * @fileoverview Finds where a Next.js handler refuses callers without a verified
+ * sign-in and points out refusals based only on an unverified Supabase session.
  */
 import { Node, SyntaxKind, VariableDeclarationKind } from 'ts-morph';
-import type { ThrowStatement } from 'ts-morph';
+import type { CallExpression, ThrowStatement } from 'ts-morph';
 import type { GuardInfo } from '../../model/types.js';
 import { literalString } from './ast.js';
 import { handlerFunction, projectFunction, stopGuard } from './stops.js';
 import type { DetectorContext } from './types.js';
+import { relPosix } from '../../util/paths.js';
 
-type Value = 'supabase' | 'supabase-user-result' | 'supabase-session-result'
-  | 'user-result' | 'session-result' | 'identity' | 'auth-context' | 'user-id';
+type SessionValue = { read: CallExpression; field: 'result' | 'data' | 'session' | 'user' | 'id' };
+type Value = 'supabase' | 'supabase-user-result' | 'supabase-claims-result'
+  | 'user-result' | 'claims-result' | 'identity' | 'claims' | 'auth-context' | 'user-id' | SessionValue;
 type Bindings = Map<string, Value>;
+type IdentityTest = true | CallExpression | undefined;
+type IdentityRefusal = { node: Node; how: string; session?: CallExpression };
 
 function imported(node: Node, module: string, name: string): boolean {
   if (!Node.isIdentifier(node)) return false;
@@ -28,6 +32,51 @@ function unwrap(node: Node): Node {
   return node;
 }
 
+function declarationOf(node: Node): Node | undefined {
+  if (!Node.isIdentifier(node)) return undefined;
+  const symbol = node.getSymbol();
+  const declarations = (symbol?.getAliasedSymbol() ?? symbol)?.getDeclarations();
+  return declarations?.length === 1 ? declarations[0] : undefined;
+}
+
+function constInitializer(node: Node): Node | undefined {
+  const decl = declarationOf(node);
+  return decl && Node.isVariableDeclaration(decl) &&
+    decl.getVariableStatement()?.getDeclarationKind() === VariableDeclarationKind.Const
+    ? decl.getInitializer() : undefined;
+}
+
+function identityHelper(node: Node): Node | undefined {
+  const decl = declarationOf(node);
+  if (decl && Node.isFunctionDeclaration(decl) && !decl.isGenerator() &&
+      !decl.getSourceFile().isDeclarationFile()) return decl;
+  let init = constInitializer(node);
+  if (init && Node.isCallExpression(init) && imported(init.getExpression(), 'react', 'cache') &&
+      init.getArguments().length === 1) init = init.getArguments()[0];
+  return init && (Node.isArrowFunction(init) || (Node.isFunctionExpression(init) && !init.isGenerator())) ? init : undefined;
+}
+
+function betterAuthSession(call: Node): boolean {
+  if (!Node.isCallExpression(call)) return false;
+  const callee = call.getExpression();
+  if (!Node.isPropertyAccessExpression(callee) || callee.getName() !== 'getSession') return false;
+  const api = callee.getExpression();
+  if (!Node.isPropertyAccessExpression(api) || api.getName() !== 'api') return false;
+  const client = constInitializer(api.getExpression());
+  if (!client || !Node.isCallExpression(client) || !imported(client.getExpression(), 'better-auth', 'betterAuth')) return false;
+  const args = call.getArguments();
+  if (args.length !== 1 || !Node.isObjectLiteralExpression(args[0])) return false;
+  const properties = args[0].getProperties();
+  if (properties.length !== 1 || !Node.isPropertyAssignment(properties[0]) || properties[0].getName() !== 'headers') return false;
+  const init = properties[0].getInitializer();
+  return Boolean(init && nextRequestReader(unwrap(init), 'headers'));
+}
+
+function nextRequestReader(node: Node, name: 'cookies' | 'headers'): boolean {
+  return Node.isCallExpression(node) && !node.getArguments().length &&
+    imported(node.getExpression(), 'next/headers', name);
+}
+
 function statements(fn: Node): Node[] | null {
   if (!Node.isFunctionDeclaration(fn) && !Node.isFunctionExpression(fn) &&
       !Node.isArrowFunction(fn) && !Node.isMethodDeclaration(fn)) return null;
@@ -37,11 +86,18 @@ function statements(fn: Node): Node[] | null {
 }
 
 function member(value: Value | undefined, name: string): Value | undefined {
+  if (typeof value === 'object') {
+    const next = { result: 'data', data: 'session', session: 'user', user: 'id', id: undefined } as const;
+    const field = next[value.field];
+    if (field === name) return { read: value.read, field };
+    return undefined;
+  }
   if (name === 'data' && value === 'supabase-user-result') return 'user-result';
-  if (name === 'data' && value === 'supabase-session-result') return 'session-result';
-  if ((name === 'user' && value === 'user-result') || (name === 'session' && value === 'session-result')) return 'identity';
-  if (name === 'user' && value === 'identity') return 'identity';
-  if ((name === 'id' && value === 'identity') || (name === 'userId' && value === 'auth-context')) return 'user-id';
+  if (name === 'data' && value === 'supabase-claims-result') return 'claims-result';
+  if (name === 'claims' && value === 'claims-result') return 'claims';
+  if (name === 'user' && (value === 'user-result' || value === 'identity')) return 'identity';
+  if ((name === 'id' && value === 'identity') || (name === 'sub' && value === 'claims') ||
+      (name === 'userId' && value === 'auth-context')) return 'user-id';
   return undefined;
 }
 
@@ -60,15 +116,17 @@ function valueOf(node: Node, bindings: Bindings, hops: number, resolved = false)
     if (Node.isPropertyAccessExpression(receiver) && receiver.getName() === 'auth' &&
         valueOf(receiver.getExpression(), bindings, 0) === 'supabase') {
       if (callee.getName() === 'getUser') return 'supabase-user-result';
-      if (callee.getName() === 'getSession') return 'supabase-session-result';
+      if (callee.getName() === 'getClaims') return 'supabase-claims-result';
+      if (callee.getName() === 'getSession') return { read: node, field: 'result' };
     }
   }
+  if (resolved && betterAuthSession(node)) return 'identity';
   if (node.getArguments().length) return undefined;
   if (resolved && imported(callee, '@clerk/nextjs/server', 'auth')) return 'auth-context';
   if (resolved && (imported(callee, '@clerk/nextjs/server', 'currentUser') ||
       imported(callee, 'next-auth', 'getServerSession') || authJsReader(callee))) return 'identity';
   if (hops <= 0) return undefined;
-  const fn = projectFunction(callee);
+  const fn = identityHelper(callee);
   return fn ? helperValue(fn, hops - 1, resolved) : undefined;
 }
 
@@ -107,8 +165,7 @@ function readSetup(statement: Node, bindings: Bindings, hops: number): boolean {
     const value = init && valueOf(init, bindings, hops);
     const call = init && unwrap(init);
     // Reading the Next.js cookie store is setup for creating the Supabase client.
-    if (!value && !(call && Node.isCallExpression(call) && !call.getArguments().length &&
-        imported(call.getExpression(), 'next/headers', 'cookies'))) return false;
+    if (!value && !(call && nextRequestReader(call, 'cookies'))) return false;
     bind(decl.getNameNode(), value, bindings);
   }
   return true;
@@ -137,33 +194,34 @@ function helperValue(fn: Node, hops: number, resolved: boolean): Value | undefin
   return target && valueOf(target, bindings, hops, resolved);
 }
 
-function missingIdentity(condition: Node, bindings: Bindings): boolean {
+function missingIdentity(condition: Node, bindings: Bindings): IdentityTest {
   const expr = unwrap(condition);
   if (Node.isBinaryExpression(expr)) {
     const operator = expr.getOperatorToken().getKind();
     if (operator === SyntaxKind.BarBarToken) {
       // For a signed-out caller the left expression may itself throw. Require a
       // simple left term before relying on the right side to establish the refusal.
-      return missingIdentity(expr.getLeft(), bindings) ||
-        (Node.isIdentifier(unwrap(expr.getLeft())) && missingIdentity(expr.getRight(), bindings));
+      const left = missingIdentity(expr.getLeft(), bindings);
+      if (left === true) return true;
+      const right = left || Node.isIdentifier(unwrap(expr.getLeft()))
+        ? missingIdentity(expr.getRight(), bindings) : undefined;
+      return right === true ? true : left ?? right;
     }
-    if (operator !== SyntaxKind.EqualsEqualsToken && operator !== SyntaxKind.EqualsEqualsEqualsToken) return false;
-    const left = unwrap(expr.getLeft());
-    const right = unwrap(expr.getRight());
     // A loose comparison to null accepts either representation of a missing user.
     if (operator === SyntaxKind.EqualsEqualsToken) {
-      return (left.getKind() === SyntaxKind.NullKeyword && missingValue(expr.getRight(), bindings)) ||
-        (right.getKind() === SyntaxKind.NullKeyword && missingValue(expr.getLeft(), bindings));
+      if (unwrap(expr.getLeft()).getKind() === SyntaxKind.NullKeyword) return missingValue(expr.getRight(), bindings);
+      if (unwrap(expr.getRight()).getKind() === SyntaxKind.NullKeyword) return missingValue(expr.getLeft(), bindings);
     }
-    return false;
   }
-  return Node.isPrefixUnaryExpression(expr) && expr.getOperatorToken() === SyntaxKind.ExclamationToken &&
-    missingValue(expr.getOperand(), bindings);
+  if (Node.isPrefixUnaryExpression(expr) && expr.getOperatorToken() === SyntaxKind.ExclamationToken) {
+    return missingValue(expr.getOperand(), bindings);
+  }
 }
 
-function missingValue(expr: Node, bindings: Bindings): boolean {
+function missingValue(expr: Node, bindings: Bindings): IdentityTest {
   const value = valueOf(expr, bindings, 0);
-  return value === 'identity' || value === 'user-id';
+  if (value === 'identity' || value === 'claims' || value === 'user-id') return true;
+  if (typeof value === 'object' && value.field !== 'result' && value.field !== 'data') return value.read;
 }
 
 function responseStatus(response: Node): string | undefined {
@@ -289,40 +347,115 @@ function stringValue(node: Node, hops: number): boolean {
     stringValue(callee.getExpression(), hops - 1);
 }
 
-/**
- * Checks a Next.js entry for an early refusal reached with no user or session.
- * Follows the project's client factory and reader, and
- * only looks inside a leading try when the catch always leaves the handler.
- */
-export function nextIdentityRefusal(decl: Node, ctx: DetectorContext): GuardInfo | null {
-  const fn = Node.isVariableDeclaration(decl) ? handlerFunction(decl.getInitializer()) : decl;
-  const outer = fn && statements(fn);
-  if (!outer?.length) return null;
+function refusalIn(fn: Node, hops: number, helper = false): IdentityRefusal | undefined {
+  const outer = statements(fn);
+  if (!outer?.length) return undefined;
   let body = outer;
   const first = outer[0];
-  if (Node.isTryStatement(first)) {
+  if (!helper && Node.isTryStatement(first)) {
     const caught = first.getCatchClause();
-    if (first.getFinallyBlock() || !caught || !leavesHandler(caught.getBlock().getStatements())) return null;
+    if (first.getFinallyBlock() || !caught || !leavesHandler(caught.getBlock().getStatements())) return undefined;
     body = first.getTryBlock().getStatements();
   }
   const bindings: Bindings = new Map();
+  let unverified: IdentityRefusal | undefined;
   for (const statement of body.slice(0, 8)) {
     if (Node.isExpressionStatement(statement) && literalString(statement.getExpression()) === 'use server') continue;
+    const stopped = hops > 0 ? calledRefusal(statement, hops - 1) : undefined;
+    // The helper might do application work after its session-based refusal.
+    if (stopped) return stopped;
     if (readSetup(statement, bindings, 2)) continue;
-    if (!Node.isIfStatement(statement) || !missingIdentity(statement.getExpression(), bindings)) return null;
-    const stopped = refusal(statement.getThenStatement());
-    if (!stopped) return null;
-    return stopGuard({
-      name: 'the handler itself',
-      direct: true,
-      callLine: null,
-      stop: {
-        file: stopped.node.getSourceFile().getFilePath(),
-        line: stopped.node.getStartLineNumber(),
-        how: stopped.how,
-        snippet: stopped.node.getText(),
-      },
-    }, ctx);
+    if (!Node.isIfStatement(statement)) break;
+    const identity = missingIdentity(statement.getExpression(), bindings);
+    if (!identity) break;
+    const branch = statement.getThenStatement();
+    const result = refusal(branch);
+    // Returning an HTTP response from a helper would only return to the caller.
+    const stopsCaller = result && !(helper && result.how.startsWith('answers '));
+    if (identity === true) return stopsCaller ? result : unverified;
+    const end = result?.node ?? blockStatements(branch).at(-1);
+    if (end && (Node.isThrowStatement(end) || Node.isReturnStatement(end) || Node.isExpressionStatement(end))) {
+      unverified ??= { node: end, how: result?.how ?? 'refuses', session: identity };
+    }
+    if (!stopsCaller || statement.getElseStatement()) break;
   }
-  return null;
+  return unverified;
+}
+
+function calledRefusal(statement: Node, hops: number): IdentityRefusal | undefined {
+  let expression: Node | undefined;
+  if (Node.isExpressionStatement(statement)) expression = statement.getExpression();
+  if (Node.isVariableStatement(statement) && statement.getDeclarations().length === 1) {
+    expression = statement.getDeclarations()[0].getInitializer();
+  }
+  if (!expression) return undefined;
+  while (Node.isParenthesizedExpression(expression)) expression = expression.getExpression();
+  if (!Node.isAwaitExpression(expression)) return undefined;
+  const call = unwrap(expression);
+  if (!Node.isCallExpression(call) || call.hasQuestionDotToken()) return undefined;
+  const fn = identityHelper(call.getExpression());
+  if (!fn || (!Node.isFunctionDeclaration(fn) && !Node.isFunctionExpression(fn) && !Node.isArrowFunction(fn)) ||
+      call.getArguments().length > fn.getParameters().length ||
+      !call.getArguments().every((arg) => literalString(arg) !== null) ||
+      fn.getParameters().some((param) => !Node.isIdentifier(param.getNameNode()) || param.getInitializer())) return undefined;
+  return refusalIn(fn, hops, true);
+}
+
+/**
+ * Finds actions that only send the caller to a page. The destination must be
+ * literal or a plain argument, with no lookup, formatting call or other work.
+ */
+export function redirectOnlyAction(fn: Node): Node | undefined {
+  if (!Node.isFunctionDeclaration(fn) && !Node.isArrowFunction(fn) && !Node.isFunctionExpression(fn)) return undefined;
+  const parameters = fn.getParameters();
+  if (parameters.some((param) => param.getInitializer() || !Node.isIdentifier(param.getNameNode()))) return undefined;
+  const body = statements(fn)?.filter((step) =>
+    !Node.isExpressionStatement(step) || literalString(step.getExpression()) !== 'use server');
+  if (body?.length !== 1) return undefined;
+  const [step] = body;
+  const expr = Node.isReturnStatement(step) || Node.isExpressionStatement(step) ? step.getExpression() : step;
+  if (!expr || !Node.isCallExpression(expr) || !imported(expr.getExpression(), 'next/navigation', 'redirect')) return undefined;
+  const [target] = expr.getArguments();
+  if (!target || expr.getArguments().length !== 1) return undefined;
+  if (literalString(target) !== null || parameters.some((param) => declarationOf(target) === param)) return step;
+  return undefined;
+}
+
+/**
+ * Reads the early refusal of a Next.js page, route or action, including in awaited
+ * helpers. A Supabase cookie session is recorded as a read, with the line that uses it
+ * to refuse callers, so a generic refusal reader cannot give that line credit.
+ */
+export function nextIdentityRefusal(decl: Node, ctx: DetectorContext): GuardInfo | null {
+  const fn = Node.isVariableDeclaration(decl) ? handlerFunction(decl.getInitializer())
+    : Node.isExportAssignment(decl) ? handlerFunction(decl.getExpression()) : decl;
+  const stopped = fn && refusalIn(fn, 2);
+  if (!stopped) return null;
+  if (stopped.session) {
+    return {
+      name: 'auth.getSession',
+      how: 'call',
+      provider: 'Supabase',
+      confidence: 'certain',
+      basis: 'session-read',
+      path: relPosix(ctx.project.root, stopped.session.getSourceFile().getFilePath()),
+      line: stopped.session.getStartLineNumber(),
+      refusal: {
+        path: relPosix(ctx.project.root, stopped.node.getSourceFile().getFilePath()),
+        line: stopped.node.getStartLineNumber(),
+        nodeId: null,
+      },
+    };
+  }
+  return stopGuard({
+    name: 'the handler itself',
+    direct: true,
+    callLine: null,
+    stop: {
+      file: stopped.node.getSourceFile().getFilePath(),
+      line: stopped.node.getStartLineNumber(),
+      how: stopped.how,
+      snippet: stopped.node.getText(),
+    },
+  }, ctx);
 }

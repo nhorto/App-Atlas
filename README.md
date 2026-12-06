@@ -12,7 +12,7 @@ you can ask your agent to fix.
 
 ## The 30-second check
 
-From a terminal in your app's folder, run this with Node.js 22.5 or later.
+From a terminal in your app's folder, run this with Node.js 22.13 or later.
 
 ```sh
 npx @app-atlas/cli check
@@ -24,7 +24,7 @@ This output comes from the [synthetic community board demo](examples/demo-app).
 
 <!-- demo-report:start -->
 ```text
-App Atlas check · community-board · 4ebffce
+App Atlas check · community-board · 42f307c
 
 2 problems to look at
 
@@ -62,7 +62,9 @@ The six questions
 
 To get the fix prompt for the first item, run
 `npx @app-atlas/cli check --prompt 1`. To see what changed since the commit
-before your work, run `npx @app-atlas/cli check --since <git-ref>`.
+before your work, run `npx @app-atlas/cli check --since <git-ref>`. If an
+answer is wrong, `npx @app-atlas/cli check --wrong <n>` drafts an issue about
+it without any of your code, and shows you the text before anything is sent.
 
 The report always asks the same six questions. As you follow a way into the
 app, look for these answers.
@@ -85,7 +87,11 @@ npx @app-atlas/cli check --open
 ```
 
 - **Report** opens first. See the six answers and use **Copy fix prompt**,
-  **This is intended**, or **Show me** on a finding.
+  **This is intended**, or **Show me** on a finding. **Wrong answer?** shows
+  the same issue draft as `check --wrong`, before anything leaves your machine.
+- **Tables** (for apps with Supabase migrations) shows who can read, add,
+  change and delete each table's rows, from the row rules App Atlas found in
+  `supabase/migrations`. `npx @app-atlas/cli check --tables` prints the same grid.
 - **Map** groups ways into the app by who can use them. **Show me** takes you
   from a receipt to the code path behind it.
 - **Changes** shows what moved between runs, so you can revisit the parts
@@ -112,8 +118,12 @@ copy with the bundled version.
 
 `atlas.json` sits at your app's root. Use it to record why a specific door is
 public, which addresses are intentionally public, or which functions perform
-your own sign-in checks. Your agent can read a “couldn't tell” receipt,
-inspect the code and suggest an entry for you to approve.
+your own sign-in checks. If a door hands a key to the browser on purpose, you
+can record that too, naming the door and the key
+(`"secrets": { "GET /rotate#PARTNER_SECRET": "<why>" }`): the report then
+shows your reason instead of the problem, and never counts it as fixed. If that
+door later sends a different key, it is raised again. Your agent can read a
+“couldn't tell” receipt, inspect the code and suggest an entry for you to approve.
 
 App Atlas verifies the file every time it reads the app. A function named
 there counts as a check only where the code calls it before doing the work.

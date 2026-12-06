@@ -5,7 +5,9 @@
  * A receipt is "path:line plus the code line", because a person deciding whether to trust
  * a finding wants to see the line, not go and find it. The analyzer keeps the line for
  * most findings; where it kept only the location, this reads it from the file — never for
- * a secret, whose line is the secret.
+ * a secret, whose line is the secret. A key sent to the browser at runtime is the one
+ * secret whose receipt is shown: its lines read and return the key, they don't hold it,
+ * and any text written beside the key on them was hidden when the receipt was saved.
  *
  * `--since <ref>` answers "what did my agent just change": the earlier commit is checked
  * out into a temporary git worktree outside the project, analyzed there, and removed. The
@@ -15,7 +17,7 @@ import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { Report } from '../model/report.js';
+import { isSentToBrowserItem, type Report } from '../model/report.js';
 import { sourceDisclosure } from '../model/source-disclosure.js';
 import type { SecretFinding } from '../model/types.js';
 import { readSourceFile } from '../server/source.js';
@@ -36,11 +38,12 @@ export function fillReceiptCode(report: Report, root: string = report.root, find
       for (const receipt of item.receipt) {
         const { path: file, line } = receipt;
         if (!receipt.code && item.question !== 'secrets' && !files.has(file)) {
-          files.set(file, readSourceFile(root, file));
+          files.set(file, readSourceFile(root, file, findings));
         }
         const source = files.get(file);
         const code = receipt.code ?? source?.lines[line - 1]?.trim() ?? '';
-        const safe = disclosure.code(file, line, code, line, item.question === 'secrets' || source?.hidden.has(line));
+        const hideAll = item.question === 'secrets' && !isSentToBrowserItem(item);
+        const safe = disclosure.code(file, line, code, line, hideAll || source?.hidden.has(line));
         if (safe) receipt.code = safe.length > MAX_CODE ? `${safe.slice(0, MAX_CODE - 1)}…` : safe;
       }
     }
@@ -87,7 +90,16 @@ export async function checkoutSnapshot(
   try {
     commit = git(target, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`]);
   } catch {
-    throw new Error(`--since ${ref}: git doesn't know that commit, branch or tag`);
+    // The usual cause is a guessed branch name (`main` in a repo whose branch is
+    // `master`), so name the ones that do exist and the always-safe choice.
+    let branches: string[] = [];
+    try {
+      branches = git(target, ['for-each-ref', '--format=%(refname:short)', '--count=5', 'refs/heads']).split('\n').filter(Boolean);
+    } catch {
+      // No branches to suggest; the HEAD~1 hint still applies.
+    }
+    const known = branches.length ? ` Branches here: ${branches.join(', ')}.` : '';
+    throw new Error(`--since ${ref}: git doesn't know that commit, branch or tag.${known} To compare with the commit before the last one, use --since HEAD~1.`);
   }
   // Git prints the long form of a path; on Windows the folder we were handed may be the
   // 8.3 short form (`C:\Users\RUNNER~1\…`, which os.tmpdir() returns on CI). Only the

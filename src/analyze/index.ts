@@ -6,7 +6,7 @@
  * functions/types), and produces a complete Atlas. This is the only place that knows
  * the whole pipeline.
  */
-import { markLegacySupabaseJwt, readSecretFindings } from './browser-secrets.js';
+import { flowDoors, markIntendedSecrets, markLegacySupabaseJwt, readSecretFindings } from './browser-secrets.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
@@ -20,9 +20,9 @@ import type {
   Zone,
 } from '../model/types.js';
 import { classifyOpenDoors, isAuthRelevant, tallyOpenDoors } from '../model/exposure.js';
-import { accessGateFor, computeAccess, tableEntryMatches, tallyAccess } from '../model/access.js';
+import { accessGateFor, computeAccess, tallyAccess } from '../model/access.js';
 import { nextStaticMetadata } from './boundaries/next-metadata.js';
-import { loadIntent, verifyIntent } from './intent.js';
+import { applyTableIntent, loadIntent, verifyIntent } from './intent.js';
 import { authProviderForPackage } from './boundaries/catalog.js';
 import { countStaleDocs } from '../model/staleness.js';
 import { FORMAT_VERSION, makeAppId, makeEdgeId } from '../model/types.js';
@@ -263,7 +263,15 @@ import { dominantZone } from './zones.js';
  * credibility on, so a stale cache disagreeing with a fresh one is not a difference worth
  * leaving in the world.
  */
-export const TOOL_VERSION = '0.31.0';
+/*
+ * 0.32.0 is the first release built around the report: `check`, the six questions, fix
+ * prompts, `--since`, the browser opening on the answer, the table rules grid and a
+ * "Wrong answer?" link (Weeks 1–4 of the relaunch). Almost every detector changed what it
+ * writes per file — the stop-the-caller rule, Supabase row rules, Next.js sign-in helpers,
+ * Hono route tables, keys sent to the browser — so no 0.31 cache is worth restoring, and
+ * the version moving discards them all.
+ */
+export const TOOL_VERSION = '0.32.0';
 
 /** Chooses what the analyzer reads and whether it can reuse or save earlier work. */
 export interface AnalyzeOptions {
@@ -350,7 +358,9 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
       : AnalysisCache.open(rootDir, fingerprintProject(project, TOOL_VERSION, pluginOptions));
   if (cache && caching === 'refresh') cache.clear();
   const next = Boolean(project.signals.nextAppDir || project.signals.nextPagesDir);
-  const plan = cache?.plan(project.files, next ? 3 : 1) ?? null;
+  // Any importer may follow re-exports and factories back to the Hono app it mounts.
+  const importHops = project.frameworks.includes('Hono') ? Infinity : next ? 3 : 1;
+  const plan = cache?.plan(project.files, importHops) ?? null;
 
   const warnings = [...project.warnings];
   const nodes: AtlasNode[] = [];
@@ -583,7 +593,8 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
   const unreadRouteFindings = findings.filter(
     (f): f is RouteUnreadFinding => f.type === 'route-unread' && !testFiles.has(f.path),
   );
-  const secrets = readSecretFindings(project, options.allLanguages);
+  // The doors are known by now, so a key a door sends back can be tied to that door.
+  const secrets = readSecretFindings(project, options.allLanguages, flowDoors(nodes));
   markLegacySupabaseJwt(nodes, secrets.legacyPublicJwt);
   const unreadByFramework = new Map<string, { count: number; first: CodeSite }>();
   for (const { framework, path, line } of unreadRouteFindings) {
@@ -609,23 +620,8 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
     if (node) node.meta.access = access;
   }
   // Checked before the tables are stamped below, which can remove a declared view.
-  const intentProblems = [...intentWarnings, ...(intent ? verifyIntent(intent, nodes) : [])];
-  // Tables the owner says are shared on purpose. Stamped on the table, not decided here:
-  // the rules are still read and kept, and the report shows the owner's reason instead
-  // of raising them.
-  for (const [entry, reason] of Object.entries(intent?.tables ?? {})) {
-    for (const node of nodes) {
-      if (node.kind !== 'type' || node.meta.typeKind !== 'table') continue;
-      if (tableEntryMatches(entry, node.name)) node.meta.sharedOnPurpose = { reason, file: intent!.path };
-      // A view can be declared shared by its own name: it is the thing the owner chose to publish.
-      const views = node.meta.exposedByViews as { view: string }[] | undefined;
-      if (views?.some((v) => tableEntryMatches(entry, v.view))) {
-        const left = views.filter((v) => !tableEntryMatches(entry, v.view));
-        if (left.length) node.meta.exposedByViews = left;
-        else delete node.meta.exposedByViews;
-      }
-    }
-  }
+  const intentProblems = [...intentWarnings, ...(intent ? verifyIntent(intent, nodes) : []), ...markIntendedSecrets(secrets.findings, intent)];
+  if (intent) applyTableIntent(intent, nodes);
   warnings.unshift(...intentProblems);
 
   options.onProgress?.('Building the map', 1, 1);

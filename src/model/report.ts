@@ -26,10 +26,11 @@
  * report. If a sentence here would need a fact the analyzer doesn't have, it belongs in
  * the analyzer, not here — which is why no sentence is ever parsed for meaning.
  */
+import { secretEntry } from './access.js';
 import { skippedLanguagesNote } from './coverage.js';
 import { redactCredentialValues } from './credentials.js';
-import { TABLE_OPERATIONS } from './tables.js';
-import type { TableOperation, TableRuleKind, TableRules, WritableEntitlement } from './tables.js';
+import { TABLE_OPERATIONS, TABLE_READ_LABEL, TABLE_READ_WIDENED, tablePrivilegeAudience, tableReadAudience } from './tables.js';
+import type { TableOperation, TableReadAudience, TableRuleKind, TableRules } from './tables.js';
 import type {
   AccessCounts,
   AccessGate,
@@ -42,6 +43,7 @@ import type {
   SecretFinding,
   ServiceMeta,
   StoreMeta,
+  TypeMeta,
 } from './types.js';
 
 /** Bumped when the report's JSON shape changes incompatibly (the skill and the browser read it). */
@@ -83,15 +85,21 @@ export interface ReceiptLine {
  * - `guards`: a function name that is the project's own check (for "calls requireX, which
  *   is named like a check, but App Atlas couldn't read it").
  * - `public`: a route pattern that is open on purpose.
- * - `tables`: a table whose rows are shared on purpose, `"menu": "<reason>"` — the answer
+ * - `tables`: a table whose rows are shared on purpose, with a read audience and reason — the answer
  *   to "anyone can read every row in menu; couldn't tell whether that is meant".
+ * - `secrets`: one credential a door sends to the browser on purpose, named by the door
+ *   and the credential: `"GET /rotate#PARTNER_SECRET": "<reason>"`. Only that: the same
+ *   door sending another credential is still raised, and the door's own checks and every
+ *   other question about it are untouched.
  */
 export interface IntentAction {
-  key: 'intended' | 'guards' | 'public' | 'tables';
-  /** The door (`POST /api/demo`), the function name, the pattern, or the table. */
+  key: 'intended' | 'guards' | 'public' | 'tables' | 'secrets';
+  /** The door (`POST /api/demo`), the function name, the pattern, the table, or the door and credential (`GET /rotate#PARTNER_SECRET`). */
   value: string;
-  /** A starting reason for `intended` and `tables`, for the person or agent to edit. */
+  /** A starting reason for `intended`, `tables` and `secrets`, for the person or agent to edit. */
   reason?: string;
+  /** For a table or view, who the migrations currently allow to read all rows. */
+  read?: TableReadAudience;
 }
 
 /** One line under a question. */
@@ -117,6 +125,8 @@ export interface ReportItem {
   fixPrompt?: string;
   /** What "This is intended" would record, when the thing can be declared intended. */
   intent?: IntentAction;
+  /** The cells this table finding explains, so the grid can repeat the Report's answer. */
+  tableOperations?: TableOperation[];
   /** The atlas node "Show me" opens the map on. */
   nodeId: string | null;
   /**
@@ -160,6 +170,8 @@ export interface Report {
   doors: AccessCounts | null;
   /** Always six, in order. */
   questions: ReportQuestion[];
+  /** The operations shown in Tables, present when migrations provide table rules. */
+  tables?: ReportTable[];
   coverage?: { skippedLanguages: string[] };
   /** Ids of the problems to look at first: at most five, most serious first. */
   lookAtThis: string[];
@@ -173,12 +185,32 @@ export interface Report {
   intentWarnings: string[];
   /**
    * The doors and tables that are quiet because atlas.json says they are meant to be
-   * like that (by atlas node id). Lets a comparison say "marked intended" instead of
-   * "fixed" when an item went away without any code changing.
+   * like that (by atlas node id), and the keys sent to the browser on purpose (by item
+   * id: they have no node). Lets a comparison say "marked intended" instead of "fixed"
+   * when an item went away without any code changing.
    */
   markedIntended?: string[];
+  /** Views whose current read audience an owner approved, named as in migrations. */
+  approvedViews?: string[];
   /** Present only on `app-atlas check --since <ref>`: what changed against that commit. */
   since?: ReportDiff;
+}
+
+/** One table in the browser and terminal tables grid, with proof behind each operation. */
+export interface ReportTable {
+  id: string;
+  name: string;
+  cells: Record<TableOperation, ReportTableCell>;
+}
+
+/** An audience, its rule and the Report items that explain this cell. */
+export interface ReportTableCell {
+  label: 'Anyone' | 'Signed-in users' | 'Only their own rows' | 'Staff only' | 'Nobody' | "Couldn't tell";
+  status: 'problem' | 'couldnt-tell' | 'fine';
+  rule: string;
+  receipt: ReceiptLine[];
+  itemIds: string[];
+  intended?: { reason: string; file: string };
 }
 
 /** The questions' words, in order. One table so the CLI, browser, skill and MCP say the same thing. */
@@ -224,7 +256,17 @@ export function buildReport(atlas: Atlas): Report {
   const titleCount = new Map<string, number>();
   for (const { node, meta: door } of doors) titleCount.set(doorTitle(door, node), (titleCount.get(doorTitle(door, node)) ?? 0) + 1);
   for (const { node, meta: door } of doors) items.push(...doorItems(node, door, (titleCount.get(doorTitle(door, node)) ?? 0) > 1));
-  for (const node of nodes) items.push(...tableItems(node));
+  const tables: ReportTable[] = [];
+  const approvedViews = new Set<string>();
+  for (const node of nodes) {
+    if (node.kind !== 'type' || node.meta.typeKind !== 'table') continue;
+    const meta = node.meta as unknown as TypeMeta;
+    const findings = tableItems(node, meta);
+    items.push(...findings);
+    if (meta.tableRules) tables.push(reportTable(node, meta.tableRules, findings, meta.sharedOnPurpose));
+    for (const view of meta.exposedByViews ?? []) if (view.approved) approvedViews.add(view.view);
+  }
+  tables.sort((a, b) => a.name.localeCompare(b.name));
   items.push(...secretItems(meta.secretFindings ?? []));
   items.push(...dataGoesItems(nodes));
 
@@ -261,6 +303,8 @@ export function buildReport(atlas: Atlas): Report {
     gate,
     doors: meta.stats.access ?? null,
     questions,
+    ...(tables.length ? { tables } : {}),
+    ...(approvedViews.size ? { approvedViews: [...approvedViews] } : {}),
     ...(meta.coverage?.skippedLanguages?.length ? { coverage: { skippedLanguages: meta.coverage.skippedLanguages } } : {}),
     lookAtThis,
     problemCount: problems.length,
@@ -270,7 +314,9 @@ export function buildReport(atlas: Atlas): Report {
       const access = (node.meta as unknown as EndpointMeta).access;
       if (node.kind === 'endpoint') return access?.verdict === 'intended-open' && access.source === 'intent-file';
       return node.kind === 'type' && Boolean((node.meta as { sharedOnPurpose?: unknown }).sharedOnPurpose);
-    }).map((node) => node.id),
+    }).map((node) => node.id)
+      // A key sent to the browser on purpose has no node of its own; its item id stands in.
+      .concat(unique.filter((it) => isSentToBrowserItem(it) && it.kind === 'info').map((it) => it.id)),
   };
 }
 
@@ -555,10 +601,10 @@ const VERB: Record<TableOperation, string> = { select: 'read', insert: 'add rows
  * "Any signed-in user can read, change and delete every row in tasks, and add rows."
  * Each operation is named once; nothing is repeated per policy.
  */
-function tableSentence(table: string, rules: TableRules, kinds: TableRuleKind[]): string {
+function tableSentence(table: string, rules: TableRules, kinds: TableRuleKind[], operations = TABLE_OPERATIONS): string {
   const clauses: string[] = [];
   for (const kind of kinds) {
-    const ops = TABLE_OPERATIONS.filter((op) => {
+    const ops = operations.filter((op) => {
       const rule = rules[op].kind;
       // A public write rule also lets signed-in users in; it is said once, under "anyone".
       return rule === kind || (kind === 'public-write' && op === 'select' && rule === 'public-read');
@@ -576,6 +622,44 @@ function tableSentence(table: string, rules: TableRules, kinds: TableRuleKind[])
   return clauses.join('; ') + '.';
 }
 
+const TABLE_RULE_LABELS: Record<Exclude<TableRuleKind, 'no-rls'>, ReportTableCell['label']> = {
+  'public-read': 'Anyone', 'public-write': 'Anyone', 'signed-in-all-rows': 'Signed-in users',
+  'owner-only': 'Only their own rows', 'staff-only': 'Staff only', 'service-only': 'Nobody', other: "Couldn't tell",
+};
+
+function reportTable(node: AtlasNode, rules: TableRules, findings: ReportItem[], approval: TypeMeta['sharedOnPurpose']): ReportTable {
+  const cells = {} as ReportTable['cells'];
+  for (const operation of TABLE_OPERATIONS) {
+    const rule = rules[operation];
+    const audience = tablePrivilegeAudience(rule);
+    const unsure = rule.privileges?.anon === 'unknown' || rule.privileges?.authenticated === 'unknown';
+    const label = rule.kind !== 'no-rls' ? TABLE_RULE_LABELS[rule.kind]
+      : audience ? TABLE_READ_LABEL[audience] : unsure ? "Couldn't tell" : 'Nobody';
+    const items = findings.filter((item) => item.tableOperations?.includes(operation));
+    const intended = operation === 'select' && tableReadAudience(rule) ? approval : undefined;
+    // A broad read that rides along on a write problem is the write's problem, not its
+    // own: alone it is a "check this" (is it meant to be shared?), so the Read cell says
+    // that rather than turning red beside the write that is.
+    const problem = items.some((item) => item.kind === 'problem'
+      && (operation !== 'select' || !item.tableOperations?.some((op) => op !== 'select')));
+    cells[operation] = {
+      label,
+      status: label === "Couldn't tell" ? 'couldnt-tell' : problem ? 'problem' : items.length ? 'couldnt-tell' : 'fine',
+      rule: rule.kind === 'no-rls'
+        ? 'Row rules are off. The table’s permissions decide who can use it.' + (unsure ? ' App Atlas could only confirm some of those permissions.' : '')
+        : rule.kind === 'service-only' ? 'No row rule allows people using the app to do this.' : rule.reason,
+      receipt: receiptOf([...rule.receipt, ...(rule.privilegeReceipt ?? [])]),
+      itemIds: [...new Set(items.map((item) => item.id))],
+      ...(intended ? { intended } : {}),
+    };
+  }
+  return { id: node.id, name: node.name, cells };
+}
+
+function tableIntent(value: string, read: TableReadAudience | undefined): IntentAction | undefined {
+  return read ? { key: 'tables', value, reason: 'shared on purpose: <say why>', read } : undefined;
+}
+
 /**
  * A table's row rules, said the way Fable framed them: one line per table, "tasks: any
  * signed-in user can change every row". A broad write is a problem — question 1 when
@@ -590,17 +674,7 @@ function tableSentence(table: string, rules: TableRules, kinds: TableRuleKind[])
  * read confidently is a couldn't-tell, never a problem. With row security off, what the
  * table's privileges leave each browser role decides it (`noRlsItem`).
  */
-function tableItems(node: AtlasNode): ReportItem[] {
-  if (node.kind !== 'type') return [];
-  const meta = node.meta as {
-    typeKind?: string;
-    tableRules?: TableRules;
-    writableEntitlements?: WritableEntitlement[];
-    sharedOnPurpose?: { reason: string; file: string };
-    fields?: { name: string }[];
-    exposedByViews?: { view: string; audience: 'anon' | 'authenticated'; receipt: CodeSite[]; unsure?: string }[];
-  };
-  if (meta.typeKind !== 'table') return [];
+function tableItems(node: AtlasNode, meta: TypeMeta): ReportItem[] {
   // What the table holds, so a reader can judge "meant to be shared?" without opening it.
   const columns = (meta.fields ?? []).map((f) => f.name);
   const holds = columns.length
@@ -610,10 +684,11 @@ function tableItems(node: AtlasNode): ReportItem[] {
   const rules = meta.tableRules;
   const short = tableName(node.name);
   const title = `${short} table`;
-  const intent: IntentAction = { key: 'tables', value: short, reason: 'shared on purpose: <say why>' };
   // "Shared on purpose" in atlas.json answers one question: may everyone *read* these rows?
   // It never approves writing to them — a broad insert, change or delete stays a problem.
   const shared = Boolean(meta.sharedOnPurpose);
+  const intent = shared ? undefined : tableIntent(node.name, tableReadAudience(rules?.select));
+  const widened = meta.readWidened && intent;
   if (rules) {
     const writes = TABLE_OPERATIONS.filter((op) => op !== 'select' && (rules[op].kind === 'public-write' || rules[op].kind === 'signed-in-all-rows'));
     const noRls = rules.select.kind === 'no-rls';
@@ -622,12 +697,12 @@ function tableItems(node: AtlasNode): ReportItem[] {
       const question: QuestionId = strangers ? 'strangers' : 'other-users';
       const kinds: TableRuleKind[] = ['public-write', 'signed-in-all-rows'];
       // The read rule rides along when it is as broad: it makes the write worse, not different.
-      const shown = [...writes, ...(['public-read', 'public-write', 'signed-in-all-rows'].includes(rules.select.kind) ? ['select' as const] : [])];
+      const shown = TABLE_OPERATIONS.filter((op) => writes.includes(op) || op === 'select' && Boolean(intent) && !widened);
       // A table of payment records anyone can add to is a payment nobody checked: someone can
       // record a purchase they never made. That is question 5's worry as much as 1's — but
       // only with evidence the table records payments (`recordsPayments`), not from its name.
       const payments = writes.includes('insert') && recordsPayments(short, columns);
-      const sentence = tableSentence(short, rules, kinds) + (payments ? ' That includes recording a payment that never happened.' : '');
+      const sentence = tableSentence(short, rules, kinds, shown) + (payments ? ' That includes recording a payment that never happened.' : '');
       const receipt = receiptOf(shown.flatMap((op) => rules[op].receipt));
       const also: QuestionId[] = [...(strangers ? ['other-users' as const] : []), ...(payments ? ['webhooks' as const] : [])];
       out.push({
@@ -639,14 +714,15 @@ function tableItems(node: AtlasNode): ReportItem[] {
         sentence,
         receipt,
         fixPrompt: tableFixPrompt(short, sentence, receipt),
-        intent,
+        ...(intent && !widened ? { intent } : {}),
+        tableOperations: shown,
         nodeId: node.id,
         weight: QUESTION_WEIGHT[question] + 8,
       });
     } else if (noRls) {
-      const item = noRlsItem(node, short, rules, holds, intent, shared);
+      const item = noRlsItem(node, short, rules, holds, widened ? undefined : intent, shared || Boolean(widened));
       if (item) out.push(item);
-    } else if (!shared && (rules.select.kind === 'public-read' || rules.select.kind === 'signed-in-all-rows')) {
+    } else if (!shared && !widened && (rules.select.kind === 'public-read' || rules.select.kind === 'signed-in-all-rows')) {
       const question: QuestionId = rules.select.kind === 'public-read' ? 'strangers' : 'other-users';
       const receipt = receiptOf(rules.select.receipt);
       const readLine = tableSentence(short, rules, [rules.select.kind]);
@@ -657,16 +733,30 @@ function tableItems(node: AtlasNode): ReportItem[] {
         title,
         sentence: `${readLine}${holds} Couldn't tell whether that is meant to be shared.`,
         receipt,
-        fixPrompt: tableGapPrompt(short, readLine, receipt),
-        intent,
+        fixPrompt: tableGapPrompt(short, readLine, receipt, intent),
+        ...(intent ? { intent } : {}),
+        tableOperations: ['select'],
         nodeId: node.id,
         weight: 0,
+      });
+    }
+    // Keep a widened read visible in --since even if a write finding on the same
+    // table already existed. It has its own approval and the lines that changed it.
+    if (widened) {
+      const receipt = receiptOf([...rules.select.receipt, ...(rules.select.privilegeReceipt ?? [])]);
+      out.push({
+        id: `strangers:read audience for table ${node.name}`, question: 'strangers', kind: 'couldnt-tell',
+        title: out.length ? `Read access to ${short}` : title,
+        sentence: TABLE_READ_WIDENED + holds,
+        receipt, fixPrompt: tableGapPrompt(short, TABLE_READ_WIDENED, receipt, widened), intent: widened,
+        tableOperations: ['select'], nodeId: node.id, weight: 0,
       });
     }
   }
   // A view that shows this table's rows past its row rules: the rules the owner wrote say
   // "not everyone", and the view says "everyone" without anyone deciding so.
   for (const exposure of meta.exposedByViews ?? []) {
+    if (exposure.approved) continue;
     const view = tableName(exposure.view);
     const anyone = exposure.audience === 'anon';
     const question: QuestionId = anyone ? 'strangers' : 'other-users';
@@ -687,11 +777,10 @@ function tableItems(node: AtlasNode): ReportItem[] {
           `App Atlas couldn’t tell whether the ${view} view shows ${short}’s rows to people who shouldn’t see them: ${sentence}`,
           `Evidence: ${receiptText(receipt)}`,
           `Read the view’s definition and tell me what it shows and who can read it. If it shows rows from ${short} that should stay private, ` +
-            'propose a new migration that recreates it `WITH (security_invoker = true)`. ' +
-            `If it is meant to be public, propose \`npx @app-atlas/cli intend --table ${view} --reason "<why>"\`.`,
+            'propose a new migration that recreates it `WITH (security_invoker = true)`.',
           'Don’t change anything until I agree. Then run `npx @app-atlas/cli check` again.',
         ]),
-        intent: { key: 'tables', value: view, reason: 'shared on purpose: <say why>' },
+        tableOperations: ['select'],
         nodeId: node.id,
         weight: 0,
       });
@@ -699,7 +788,8 @@ function tableItems(node: AtlasNode): ReportItem[] {
     }
     const sentence =
       `The ${view} view shows rows from ${short} without the row rules on ${short} — a view runs as the database owner unless ` +
-      `it is made with security_invoker — so ${anyone ? 'anyone who opens your app' : 'any signed-in user'} can read every row it shows.`;
+      `it is made with security_invoker — so ${anyone ? 'anyone who opens your app' : 'any signed-in user'} can read every row it shows.` +
+      (exposure.readWidened ? ` ${TABLE_READ_WIDENED}` : '');
     const receipt = receiptOf(exposure.receipt);
     out.push({
       id: `${question}:view ${exposure.view}`,
@@ -714,10 +804,11 @@ function tableItems(node: AtlasNode): ReportItem[] {
         `Evidence: ${receiptText(receipt)}`,
         `Write a new migration that recreates the view with \`WITH (security_invoker = true)\` so ${short}’s row rules apply to whoever reads it ` +
           '(or revoke select on it from anon and authenticated if only the server reads it). Don’t edit old migrations.',
-        `If everyone is meant to see what this view shows, don’t change anything: tell me, and run \`npx @app-atlas/cli intend --table ${view} --reason "<why>"\`.`,
+        `If this audience is meant to see what the view shows, ask for my approval before running \`npx @app-atlas/cli intend --table "${exposure.view}" --reason "<why>"\`.`,
         'Then run `npx @app-atlas/cli check` and confirm this item is gone.',
       ]),
-      intent: { key: 'tables', value: view, reason: 'shared on purpose: <say why>' },
+      intent: tableIntent(exposure.view, anyone ? 'anyone' : 'signed-in'),
+      tableOperations: ['select'],
       nodeId: node.id,
       weight: QUESTION_WEIGHT[question] + 7,
     });
@@ -732,6 +823,7 @@ function tableItems(node: AtlasNode): ReportItem[] {
       question: 'other-users',
       kind: 'problem',
       title: `${finding.column} in the ${short} table`,
+      tableOperations: ['update'],
       sentence,
       receipt,
       fixPrompt: prompt([
@@ -762,28 +854,28 @@ function tableItems(node: AtlasNode): ReportItem[] {
  *   changed): "row rules are off; couldn't tell who can reach it". Never red without
  *   evidence that a browser role keeps the privilege.
  */
-function noRlsItem(node: AtlasNode, short: string, rules: TableRules, holds: string, intent: IntentAction, shared: boolean): ReportItem | null {
+function noRlsItem(node: AtlasNode, short: string, rules: TableRules, holds: string, intent: IntentAction | undefined, omitRead: boolean): ReportItem | null {
   const title = `${short} table`;
-  const state = (op: TableOperation, role: 'anon' | 'authenticated') => rules[op].privileges?.[role] ?? 'yes';
-  const anyone = TABLE_OPERATIONS.filter((op) => state(op, 'anon') === 'yes');
-  const signedIn = TABLE_OPERATIONS.filter((op) => !anyone.includes(op) && state(op, 'authenticated') === 'yes');
-  const unsure = TABLE_OPERATIONS.some((op) => state(op, 'anon') === 'unknown' || state(op, 'authenticated') === 'unknown');
+  const shown = TABLE_OPERATIONS.filter((op) => !omitRead || op !== 'select');
+  const anyone = shown.filter((op) => tablePrivilegeAudience(rules[op]) === 'anyone');
+  const signedIn = shown.filter((op) => tablePrivilegeAudience(rules[op]) === 'signed-in');
+  const unsure = TABLE_OPERATIONS.filter((op) => rules[op].privileges?.anon === 'unknown' || rules[op].privileges?.authenticated === 'unknown');
   const receipt = receiptOf([...rules.select.receipt, ...TABLE_OPERATIONS.flatMap((op) => rules[op].privilegeReceipt ?? [])]);
   const reachable = [...anyone, ...signedIn];
   const writes = reachable.filter((op) => op !== 'select');
   if (!reachable.length) {
-    if (!unsure) return null;
+    if (!unsure.length || omitRead && tablePrivilegeAudience(rules.select)) return null;
     const sentence = `Row rules are off on ${short}, and the migrations change who may use it in a way App Atlas couldn’t follow — couldn’t tell who can reach it.${holds}`;
     return {
       id: `strangers:table ${node.name}`, question: 'strangers', kind: 'couldnt-tell', title, sentence, receipt,
-      fixPrompt: tableGapPrompt(short, sentence, receipt), intent, nodeId: node.id, weight: 0,
+      fixPrompt: tableGapPrompt(short, sentence, receipt), tableOperations: unsure, nodeId: node.id, weight: 0,
     };
   }
   if (anyone.length === TABLE_OPERATIONS.length) {
     const sentence = `Row security is off on ${short}, so anyone who opens your app can read and change every row.`;
     return {
       id: `strangers:table ${node.name}`, question: 'strangers', also: ['other-users'], kind: 'problem', title, sentence, receipt,
-      fixPrompt: tableFixPrompt(short, sentence, receipt), intent, nodeId: node.id, weight: QUESTION_WEIGHT.strangers + 8,
+      fixPrompt: tableFixPrompt(short, sentence, receipt), ...(intent ? { intent } : {}), tableOperations: anyone, nodeId: node.id, weight: QUESTION_WEIGHT.strangers + 8,
     };
   }
   const verbs = (ops: TableOperation[]) => {
@@ -797,19 +889,19 @@ function noRlsItem(node: AtlasNode, short: string, rules: TableRules, holds: str
   ].filter(Boolean);
   const line = `Row security is off on ${short}, and the table’s permissions still let people in: ${clauses.join('; ')}.`;
   if (!writes.length) {
-    if (shared) return null;
     const question: QuestionId = anyone.length ? 'strangers' : 'other-users';
     return {
       id: `${question}:table ${node.name}`, question, kind: 'couldnt-tell', title,
       sentence: `${line}${holds} Couldn't tell whether that is meant to be shared.`, receipt,
-      fixPrompt: tableGapPrompt(short, line, receipt), intent, nodeId: node.id, weight: 0,
+      fixPrompt: tableGapPrompt(short, line, receipt, intent), ...(intent ? { intent } : {}), tableOperations: ['select'], nodeId: node.id, weight: 0,
     };
   }
   const strangers = writes.some((op) => anyone.includes(op));
   const question: QuestionId = strangers ? 'strangers' : 'other-users';
   return {
     id: `${question}:table ${node.name}`, question, ...(strangers ? { also: ['other-users' as const] } : {}), kind: 'problem', title,
-    sentence: line, receipt, fixPrompt: tableFixPrompt(short, line, receipt), intent, nodeId: node.id, weight: QUESTION_WEIGHT[question] + 8,
+    sentence: line, receipt, fixPrompt: tableFixPrompt(short, line, receipt), ...(intent ? { intent } : {}),
+    tableOperations: reachable, nodeId: node.id, weight: QUESTION_WEIGHT[question] + 8,
   };
 }
 
@@ -818,12 +910,13 @@ function noRlsItem(node: AtlasNode, short: string, rules: TableRules, holds: str
 // ---------------------------------------------------------------------------
 
 /** Each place a secret is exposed. The value is never in the report, only where it is. */
-function secretItems(findings: SecretFinding[]): ReportItem[] {
+function secretItems(all: SecretFinding[]): ReportItem[] {
+  const findings = all.filter((f) => f.kind !== 'sent-to-browser');
   // A key named in browser code and also written out on the same line is one problem, not
   // two: said once, as the browser problem, with the fact that its value is in the code.
   const literalAt = new Set(findings.filter((f) => f.kind === 'source-literal').map((f) => `${f.path}:${f.line}`));
   const browserAt = new Set(findings.filter((f) => f.kind === 'browser-secret-reference').map((f) => `${f.path}:${f.line}`));
-  return findings.filter((f) => f.kind === 'browser-secret-reference' || !browserAt.has(`${f.path}:${f.line}`)).map((f) => {
+  return [...findings.filter((f) => f.kind === 'browser-secret-reference' || !browserAt.has(`${f.path}:${f.line}`)).map((f) => {
     const browser = f.kind === 'browser-secret-reference';
     const what = f.name.replace(/ literal$/, '');
     // "Signing secret" is a description, "jwtSecret" is a name from the code.
@@ -851,7 +944,140 @@ function secretItems(findings: SecretFinding[]): ReportItem[] {
       nodeId: null,
       weight: QUESTION_WEIGHT.secrets,
     };
-  });
+  }), ...all.filter((f) => f.kind === 'sent-to-browser').map(sentItem)];
+}
+
+/** Every id of a credential-sent-to-the-browser item starts with this, so other code can tell them apart. */
+const SENT_PREFIX = 'secrets:sent@';
+
+/**
+ * Whether a report item is about a credential the server sends to the browser at runtime.
+ * Its receipt lines show code that reads and returns the value, never the value, so they
+ * may be shown — unlike other secret receipts, which are hidden whole. Text written beside
+ * the key on those lines (a fallback value, text glued onto it) was hidden when the
+ * receipt was saved, and is hidden again when the live file is opened.
+ */
+export function isSentToBrowserItem(item: Pick<ReportItem, 'id'>): boolean {
+  return item.id.startsWith(SENT_PREFIX);
+}
+
+/** What was sent, in a reader's words: the subject of the sentence and a short title. */
+function sentWords(f: SecretFinding): { what: string; short: string; plural: boolean; key: boolean; noun: string } {
+  const credential = f.credential ?? { kind: 'stored-key' as const };
+  const many = Boolean(credential.many);
+  switch (credential.kind) {
+    case 'session-token':
+      return { what: 'your users’ session tokens', short: 'Session tokens', plural: true, key: false, noun: 'them' };
+    case 'provider-token':
+      return many
+        ? { what: 'the sign-in tokens your app keeps for another service', short: 'Service tokens', plural: true, key: true, noun: 'them' }
+        : { what: 'a sign-in token your app keeps for another service', short: 'Service token', plural: false, key: true, noun: 'the token' };
+    case 'env-key':
+      return { what: credential.envName ?? f.name, short: credential.envName ?? f.name, plural: false, key: true, noun: 'the key' };
+    default: {
+      const secret = credential.secret ?? (/secret/i.test(f.name) && !/key/i.test(f.name));
+      return many
+        ? { what: secret ? 'stored secrets' : 'stored API keys', short: secret ? 'Stored secrets' : 'Stored API keys', plural: true, key: true, noun: 'them' }
+        : { what: secret ? 'a stored secret' : 'a stored API key', short: secret ? 'Stored secret' : 'Stored API key', plural: false, key: true, noun: secret ? 'the secret' : 'the key' };
+    }
+  }
+}
+
+/**
+ * One credential the server hands to the browser while the app runs: a door's response,
+ * a client component's props, a server action's return value. A problem when App Atlas
+ * traced it to a door; a couldn't-tell when it could not say which door sends it. Each
+ * credential a door sends is its own item, and its approval names the door and the
+ * credential (`"GET /rotate#PARTNER_SECRET"`), so approving one never quiets another.
+ * When the owner says in `atlas.json` that it is meant to happen, it stays on the report
+ * as a plain line with their reason — it still happens, so it is never shown as fixed.
+ */
+function sentItem(f: SecretFinding): ReportItem {
+  const { what, short, plural, key, noun } = sentWords(f);
+  const where = f.door ?? `${f.path}:${f.line}`;
+  // One item, and one approval, per credential per door: approving one never covers another.
+  const entry = secretEntry(where, f.name);
+  const id = `${SENT_PREFIX}${entry}`;
+  const receipt: ReceiptLine[] = (f.trace?.length ? f.trace : [{ path: f.path, line: f.line }])
+    .map((site) => (site.code ? { path: site.path, line: site.line, code: redactSecrets(site.code) } : { path: site.path, line: site.line }));
+  const copy = key
+    ? `can copy ${noun} out of the browser and use ${plural ? 'them' : 'it'} outside your app`
+    : 'can copy them, and each one signs someone in';
+  const component = f.component ? ` (as props of ${f.component}, a client component)` : '';
+  let sentence: string;
+  let title: string;
+  if (f.via === 'client-props') {
+    title = `${short} in ${f.door ?? f.component ?? f.path}`;
+    sentence = f.door
+      ? `The ${f.door} puts ${what} into the page it sends to the browser${component}. ` +
+        (key ? `Anyone who can open that page ${copy}.` : 'Any script running on that page can read them, and each one signs someone in.')
+      : `${f.component ?? 'A client component'} gets ${what} as props in ${f.path}, which would put ${plural ? 'them' : 'it'} into a page sent to the browser — ` +
+        'couldn’t tell which page renders it, or who can open that page.';
+  } else if (f.via === 'server-action') {
+    title = `${short} sent by ${f.door ?? f.path}`;
+    sentence = f.door
+      ? `${f.door} sends ${what} back to the browser that calls it. Anyone who can use this action ${copy}.`
+      : `A server action in ${f.path} sends ${what} back to the browser that calls it — couldn’t tell which action it is, or who can use it.`;
+  } else {
+    title = `${short} sent by ${f.door ?? f.path}`;
+    sentence = f.door
+      ? `${f.door} sends ${what} back to whoever calls it. Anyone who can call this door ${copy}.`
+      : `A response in ${f.path} sends ${what} back to the browser — couldn’t tell which door sends it, or who can call it.`;
+  }
+  const intent: IntentAction = { key: 'secrets', value: entry, reason: 'sent to the browser on purpose: <say why>' };
+  const base = { id, question: 'secrets' as const, title, receipt, nodeId: null };
+  if (f.intended) {
+    // No "This is intended" button: it already is, and offering it again would read as
+    // if the save hadn't worked.
+    return {
+      ...base,
+      kind: 'info',
+      sentence: `${sentence} Marked intended in ${f.intended.file}: “${f.intended.reason}” It still happens; App Atlas no longer raises it.`,
+      weight: 0,
+    };
+  }
+  if (!f.door) {
+    return {
+      ...base,
+      intent,
+      kind: 'couldnt-tell',
+      sentence,
+      fixPrompt: prompt([
+        `App Atlas couldn’t tell where this goes: ${sentence}`,
+        `Evidence: ${receiptText(receipt)}`,
+        'Read this code and tell me which door or page it belongs to and who can reach it. If it really sends the value to the browser, propose a fix: ' +
+          sentFix(key) + ' If it is meant to be like that, propose ' +
+          `\`npx @app-atlas/cli intend "${id}" --reason "<why>"\`.`,
+        'Don’t change anything until I agree. Then run `npx @app-atlas/cli check` again. Do not print the value.',
+      ]),
+      weight: 0,
+    };
+  }
+  return {
+    ...base,
+    intent,
+    kind: 'problem',
+    sentence,
+    fixPrompt: prompt([
+      `App Atlas found a secret exposed: ${sentence}`,
+      `Evidence: ${receiptText(receipt)}`,
+      sentFix(key),
+      key ? 'If this has been live, tell me to rotate the key with the provider afterwards, because anyone who called it may still have it. Do not print the key’s value.' : 'Do not print any token’s value.',
+      `If I say it is meant to work like this, don’t change the code; with my OK, run \`npx @app-atlas/cli intend "${id}" --reason "<my reason>"\`. ` +
+        `That approves only ${f.name} sent by ${where}; any other key that door sends is still raised.`,
+      'After a fix, check the feature still works, then run `npx @app-atlas/cli check` and confirm this item is gone.',
+    ]),
+    weight: QUESTION_WEIGHT.secrets,
+  };
+}
+
+/** What to change, for a key or for session tokens. */
+function sentFix(key: boolean): string {
+  return key
+    ? 'Keep the key on the server: have the server make the call to the provider itself and send back only the result, ' +
+      'or hand the browser a short-lived token scoped to the one thing it needs. Don’t send the stored key.'
+    : 'Pass only ids or masked values (the last few characters) to client components and responses: show and revoke each session by its id, ' +
+      'and look the token up on the server when someone revokes one. Don’t send the tokens themselves.';
 }
 
 // ---------------------------------------------------------------------------
@@ -992,6 +1218,11 @@ function answerFor(id: QuestionId, status: QuestionStatus, items: ReportItem[], 
       return `${items.length} ${items.length === 1 ? 'place' : 'places'}: ${names.slice(0, 5).join(', ')}${items.length > 5 ? ` and ${items.length - 5} more` : ''}.`;
     }
     default:
+      if (id === 'secrets' && items.some((it) => it.kind === 'info')) {
+        // Keys sent on purpose are still sent: say so, rather than "no secret keys found".
+        const n = items.filter((it) => it.kind === 'info').length;
+        return `Nothing to fix: ${n} ${n === 1 ? 'key reaches' : 'keys reach'} the browser on purpose (atlas.json says why), and nothing else was found.`;
+      }
       if (id === 'strangers' && doors.length && everyDoorClosed(doors)) {
         const n = doors.length;
         return `No — all ${n} ${n === 1 ? 'door' : 'doors'} App Atlas found ${n === 1 ? 'is' : 'are'} checked or open on purpose.`;
@@ -1060,18 +1291,17 @@ function tableFixPrompt(table: string, sentence: string, receipt: ReceiptLine[])
     `App Atlas found a problem with the ${table} table’s row rules: ${sentence}`,
     `Evidence: ${receiptText(receipt)}`,
     'Write a new migration that limits these policies to the rows the signed-in user owns (for example `auth.uid() = user_id`), keeping anything that must stay public read-only. Don’t edit old migrations.',
-    `If you can’t tell whether everyone is meant to share these rows, ask me. If I say they are, don’t change anything; with my OK, run \`npx @app-atlas/cli intend "${table} table" --reason "<my reason>"\`.`,
     'Then run `npx @app-atlas/cli check` and confirm this item is gone.',
   ]);
 }
 
-function tableGapPrompt(table: string, sentence: string, receipt: ReceiptLine[]): string {
+function tableGapPrompt(table: string, sentence: string, receipt: ReceiptLine[], intent?: IntentAction): string {
   return prompt([
     `App Atlas couldn’t tell whether the ${table} table is meant to be shared: ${sentence}`,
     `Evidence: ${receiptText(receipt)}`,
     `Look at what ${table} holds and tell me whether every visitor (or every signed-in user) should be able to read all of it. ` +
-      'If it holds anything personal or private, propose a new migration that limits reading to the rows a user owns. ' +
-      `If it is meant to be shared, propose \`npx @app-atlas/cli intend "${table} table" --reason "<why>"\`.`,
+      'If it holds anything personal or private, propose a new migration that limits reading to the rows a user owns.' +
+      (intent ? ` If this audience is meant to read the rows, propose \`npx @app-atlas/cli intend --table "${intent.value}" --reason "<why>"\`.` : ''),
     'Don’t change anything until I agree. Then run `npx @app-atlas/cli check` again.',
   ]);
 }
@@ -1190,6 +1420,9 @@ function itemIdentity(item: ReportItem): string {
 function claimsMore(then: ReportItem, now: ReportItem): boolean {
   const before = new Set([then.question, ...(then.also ?? [])]);
   if ([now.question, ...(now.also ?? [])].some((q) => !before.has(q))) return true;
+  // A table that already let everyone insert and now also lets them delete is a new
+  // problem, even though the item (one per table) was there before.
+  if (now.tableOperations?.some((op) => !then.tableOperations?.includes(op))) return true;
   if (!now.effect) return false;
   if (!then.effect) return true;
   return now.effect.kind !== then.effect.kind || (Boolean(now.effect.anyUserId) && !then.effect.anyUserId);
@@ -1216,6 +1449,14 @@ export function diffReports(before: Report | null, after: Report, ref: string, c
   const now = index(after);
   const diff: ReportDiff = { ref, commit, newProblems: [], fixed: [], markedIntended: [], lostEvidence: [], newCouldntTell: [], clearedCouldntTell: [] };
   const intended = new Set(after.markedIntended ?? []);
+  const approvedViews = new Set(after.approvedViews ?? []);
+  const wasApproved = (item: ReportItem) => {
+    if (item.tableOperations?.some((op) => op !== 'select')) return false;
+    const subject = item.id.slice(item.id.indexOf(':') + 1);
+    if (item.tableOperations && subject.startsWith('view ')) return approvedViews.has(subject.slice(5));
+    // A key sent to the browser on purpose has no map node; it is marked by its item id.
+    return Boolean(item.nodeId && intended.has(item.nodeId)) || intended.has(item.id);
+  };
   for (const [key, item] of now) {
     const old = then.get(key);
     if (item.kind === 'problem') {
@@ -1223,12 +1464,12 @@ export function diffReports(before: Report | null, after: Report, ref: string, c
     } else if (!old) diff.newCouldntTell.push(item);
     // A paid door marked open on purpose stays as a couldn't-tell about the bill; that
     // is the owner's decision recorded, not evidence lost.
-    else if (old.kind === 'problem' && item.nodeId && intended.has(item.nodeId)) diff.markedIntended.push(old);
+    else if (old.kind === 'problem' && wasApproved(old)) diff.markedIntended.push(old);
     else if (old.kind === 'problem') diff.lostEvidence.push(item);
   }
   for (const [key, item] of then) {
     if (now.has(key)) continue;
-    if (item.nodeId && intended.has(item.nodeId)) diff.markedIntended.push(item);
+    if (wasApproved(item)) diff.markedIntended.push(item);
     else if (item.kind === 'problem') diff.fixed.push(item);
     else diff.clearedCouldntTell.push(item);
   }

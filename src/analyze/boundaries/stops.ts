@@ -23,8 +23,8 @@
  * brought nothing (see `shapeOf`).
  */
 import path from 'node:path';
-import { Node, SyntaxKind } from 'ts-morph';
-import type { CallExpression, SourceFile } from 'ts-morph';
+import { Node, SyntaxKind, VariableDeclarationKind } from 'ts-morph';
+import type { ArrowFunction, CallExpression, FunctionDeclaration, FunctionExpression, IfStatement, MethodDeclaration, SourceFile } from 'ts-morph';
 import type { GuardInfo } from '../../model/types.js';
 import { toPosix } from '../../util/paths.js';
 import { exactConstantString, functionBehind, objectBehind, objectProp } from './ast.js';
@@ -172,7 +172,7 @@ function readable(sf: SourceFile): boolean {
   return ok;
 }
 
-function isFunctionLike(node: Node): boolean {
+function isFunctionLike(node: Node): node is ArrowFunction | FunctionDeclaration | FunctionExpression | MethodDeclaration {
   return (
     Node.isFunctionDeclaration(node) ||
     Node.isFunctionExpression(node) ||
@@ -604,40 +604,71 @@ function endsTheRequest(node: Node, fn: Node): boolean {
   return true;
 }
 
+type Continuation = (call: CallExpression) => boolean;
+
+/** Hono passes the rest of the request as argument two, regardless of its name. */
+function honoContinuation(fn: Node): Continuation {
+  const second = isFunctionLike(fn) ? fn.getParameters()[1] : undefined;
+  function boundToSecond(target: Node, hops: number): boolean {
+    if (Node.isParenthesizedExpression(target) || Node.isAsExpression(target) ||
+        Node.isNonNullExpression(target) || Node.isPropertyAccessExpression(target) ||
+        Node.isElementAccessExpression(target)) return boundToSecond(target.getExpression(), hops);
+    if (!Node.isIdentifier(target)) return false;
+    const binding = target.getSymbol()?.getDeclarations()[0];
+    if (!binding || !second) return false;
+    if (binding === second || (Node.isBindingElement(binding) && binding.getAncestors().includes(second))) return true;
+    if (hops <= 0 || !Node.isVariableDeclaration(binding) ||
+        binding.getVariableStatement()?.getDeclarationKind() !== VariableDeclarationKind.Const) return false;
+    const init = binding.getInitializer();
+    return Boolean(init && boundToSecond(init, hops - 1));
+  }
+  return (call) => boundToSecond(call.getExpression(), 3);
+}
+
+function invokesContinuation(node: Node, continuation: Continuation): boolean {
+  if (isFunctionLike(node)) return false;
+  return (Node.isCallExpression(node) && continuation(node)) ||
+    node.forEachChild((child) => invokesContinuation(child, continuation) || undefined) === true;
+}
+
 /**
  * Whether a stranger can leave the function before reaching `node` — an earlier `return`
- * or `next()` on a condition that is not "the caller has an identity". `if (!token)
+ * or continuation on a condition that is not "the caller has an identity". `if (!token)
  * return null` before `throw new HttpError(401)` means the 401 is only for a bad token,
  * and somebody who sends none is let through. Exits on an allow-list of paths and for
  * CORS preflight are not counted here; `gateStop` reads those.
  */
-function strangerLeavesBefore(node: Node, fn: Node): boolean {
+function strangerLeavesBefore(node: Node, fn: Node, continuation?: Continuation): boolean {
+  if (continuation && invokesContinuation(node, continuation)) return true;
   let child: Node = node;
   let parent = node.getParent();
   while (parent && parent !== fn) {
     if (Node.isBlock(parent)) {
       const siblings = parent.getStatements();
       for (const sibling of siblings.slice(0, siblings.indexOf(child as never))) {
-        if (exitsForAStranger(sibling, fn)) return true;
+        if (exitsForAStranger(sibling, fn, continuation)) return true;
       }
     }
+    if (continuation && Node.isIfStatement(parent) && child !== parent.getExpression() &&
+        invokesContinuation(parent.getExpression(), continuation)) return true;
     child = parent;
     parent = parent.getParent();
   }
   return false;
 }
 
-function exitsForAStranger(statement: Node, fn: Node): boolean {
+function exitsForAStranger(statement: Node, fn: Node, continuation?: Continuation): boolean {
   const exits: Node[] = [];
   const visit = (n: Node) => {
     if (n !== statement && isFunctionLike(n)) return;
     if (Node.isReturnStatement(n)) exits.push(n);
-    else if (Node.isCallExpression(n) && /^(next|done)$/.test(n.getExpression().getText())) exits.push(n);
+    else if (Node.isCallExpression(n) && (continuation ? continuation(n) : /^(next|done)$/.test(n.getExpression().getText()))) exits.push(n);
     n.forEachChild(visit);
   };
   visit(statement);
   for (const exit of exits) {
-    if (containsRefusal(exit)) continue;
+    const continues = continuation && Node.isCallExpression(exit) && continuation(exit);
+    if (!continues && containsRefusal(exit)) continue;
     let ok = false;
     let child: Node = exit;
     let parent = exit.getParent();
@@ -646,7 +677,8 @@ function exitsForAStranger(statement: Node, fn: Node): boolean {
         const cond = parent.getExpression();
         const shape = shapeOf(cond);
         if (child === parent.getThenStatement()) {
-          ok = shape === 'present' || allowListPaths(cond) !== null || preflight(cond) || containsRefusal(child);
+          ok = shape === 'present' || allowListPaths(cond) !== null || preflight(cond) ||
+            (!continues && containsRefusal(child));
         } else if (child === parent.getElseStatement()) {
           ok = shape === 'absent';
         }
@@ -688,9 +720,11 @@ function stopAt(node: Node, how: string): Stop {
  * `requireUser` first stops whoever `requireUser` stops. A call it makes inside a
  * condition only counts when the function called *always* refuses — parse-server's
  * `if (!token) return invalidRequest(req, res)` — and the condition around the call is
- * then read exactly as it would be around a `throw`.
+ * then read exactly as it would be around a `throw`. For Hono middleware, the second
+ * parameter hands control to the door, even if it has a name other than `next`.
  */
-export function refusalIn(fn: Node, hops: number): Stop | null {
+export function refusalIn(fn: Node, hops: number, hono = false): Stop | null {
+  if (hono) return scanForRefusal(fn, hops, honoContinuation(fn));
   if (hops >= 1) {
     const memo = ownStops.get(fn);
     if (memo !== undefined && hops === 1) return memo;
@@ -700,7 +734,7 @@ export function refusalIn(fn: Node, hops: number): Stop | null {
   return found;
 }
 
-function scanForRefusal(fn: Node, hops: number): Stop | null {
+function scanForRefusal(fn: Node, hops: number, continuation?: Continuation): Stop | null {
   if (!isFunctionLike(fn) || !readable(fn.getSourceFile())) return null;
   let found: Stop | null = null;
   let budget = CALL_BUDGET;
@@ -719,10 +753,10 @@ function scanForRefusal(fn: Node, hops: number): Stop | null {
         return;
       }
     }
-    const kind = refusalKind(child);
+    const kind = Node.isCallExpression(child) && continuation?.(child) ? null : refusalKind(child);
     if (kind) {
       const allow: string[] = [];
-      if (reachedByStranger(child, fn, kind, allow) && !strangerLeavesBefore(child, fn)) {
+      if (reachedByStranger(child, fn, kind, allow) && !strangerLeavesBefore(child, fn, continuation)) {
         found = { ...stopAt(child, kind), ...(allow.length > 0 ? { allow } : {}) };
       }
       if (Node.isThrowStatement(child) || found) traversal.skip();
@@ -734,11 +768,11 @@ function scanForRefusal(fn: Node, hops: number): Stop | null {
     if (!callee || callee === fn) return;
     if (!conditional(child, fn)) {
       const inner = refusalIn(callee, hops - 1);
-      if (inner && !strangerLeavesBefore(child, fn)) found = inner;
+      if (inner && !strangerLeavesBefore(child, fn, continuation)) found = inner;
       return;
     }
     const always = alwaysRefuses(callee);
-    if (always && reachedByStranger(child, fn, always.how) && !strangerLeavesBefore(child, fn)) found = always;
+    if (always && reachedByStranger(child, fn, always.how) && !strangerLeavesBefore(child, fn, continuation)) found = always;
   });
   return found;
 }
@@ -836,14 +870,17 @@ function exits(statement: Node): boolean {
  * refuses a stranger makes the door checked, and the receipt is the refusal. An `if`
  * there that refuses on its own (`if (!session) redirect('/login')`) does the same.
  *
- * The names of the calls are returned either way, so an `atlas.json` that says
+ * Hono handlers can also continue past a standalone server-error branch. Calling
+ * their second parameter hands control to the next step. The names of the calls are returned
+ * either way, so an `atlas.json` that says
  * `requireAgent` is a check can be verified against what the handler really calls.
  */
-export function stopAtTop(handler: Node): TopReading {
+export function stopAtTop(handler: Node, hono = false): TopReading {
   const body = bodyStatements(handler);
   const firstCalls: string[] = [];
   const notRefusing: string[] = [];
   if (!body) return { check: null, firstCalls };
+  const continuation = hono ? honoContinuation(handler) : undefined;
   // `try { … } catch { return 500 }` around the whole handler is how agents write it; the
   // top of the handler is the top of the `try`.
   const statements = body.flatMap((statement) =>
@@ -855,14 +892,17 @@ export function stopAtTop(handler: Node): TopReading {
       // `if (refuseAnonymous(req, res)) return;` — the helper answers 401 itself and
       // reports that it did; the handler only stops. The helper's refusal is the check.
       const helper = checkingHelper(statement);
-      if (helper) return { check: helper, firstCalls };
-      const stop = refusalInStatement(statement, handler);
+      if (helper && (!continuation || !strangerLeavesBefore(statement.getExpression(), handler, continuation))) {
+        return { check: helper, firstCalls };
+      }
+      const stop = refusalInStatement(statement, handler, continuation);
       if (stop) return { check: { name: handlerRefusalName(stop.how), callLine: null, stop, direct: true }, firstCalls };
-      if (exits(statement) || writesData(statement)) break;
+      if (writesData(statement) || (exits(statement) && !(hono && throwsServerError(statement)))) break;
       continue;
     }
     const call = mainCall(statement);
     if (call && Node.isCallExpression(call)) {
+      if (continuation && strangerLeavesBefore(call, handler, continuation)) break;
       const name = calleeName(call.getExpression());
       if (name) firstCalls.push(name);
       const direct = refusalKind(call);
@@ -892,6 +932,17 @@ export function stopAtTop(handler: Node): TopReading {
   return { check: null, firstCalls, ...(notRefusing.length ? { notRefusing } : {}) };
 }
 
+/** A missing server setting sometimes aborts before a credential check can run. */
+function throwsServerError(statement: IfStatement): boolean {
+  if (statement.getElseStatement()) return false;
+  const branch = statement.getThenStatement();
+  const statements = Node.isBlock(branch) ? branch.getStatements() : [branch];
+  const thrown = statements.length === 1 && Node.isThrowStatement(statements[0]) ? statements[0].getExpression() : undefined;
+  if (!thrown || !Node.isNewExpression(thrown)) return false;
+  const status = thrown.getArguments()[0];
+  return Boolean(status && Node.isNumericLiteral(status) && /^5\d\d$/.test(status.getText()));
+}
+
 /** `if (helper(req, res)) return;` where `helper` refuses a stranger — that helper, as a check. */
 function checkingHelper(statement: Node): StopCheck | null {
   if (!Node.isIfStatement(statement)) return null;
@@ -908,7 +959,7 @@ function checkingHelper(statement: Node): StopCheck | null {
 }
 
 /** A refusal inside one statement of `fn`, read with `fn`'s conditions. */
-function refusalInStatement(statement: Node, fn: Node): Stop | null {
+function refusalInStatement(statement: Node, fn: Node, continuation?: Continuation): Stop | null {
   let found: Stop | null = null;
   statement.forEachDescendant((child, traversal) => {
     if (found) {
@@ -920,14 +971,15 @@ function refusalInStatement(statement: Node, fn: Node): Stop | null {
       return;
     }
     const kind = refusalKind(child);
-    if (kind && reachedByStranger(child, fn, kind)) {
+    if (kind && reachedByStranger(child, fn, kind) && (!continuation || !strangerLeavesBefore(child, fn, continuation))) {
       found = stopAt(child, kind);
       return;
     }
     if (Node.isCallExpression(child) && conditional(child, fn)) {
       const callee = projectFunction(child.getExpression());
       const always = callee ? alwaysRefuses(callee) : null;
-      if (always && reachedByStranger(child, fn, always.how)) found = always;
+      if (always && reachedByStranger(child, fn, always.how) &&
+          (!continuation || !strangerLeavesBefore(child, fn, continuation))) found = always;
     }
   });
   return found;
@@ -979,12 +1031,13 @@ export function middlewareFunction(arg: Node): Node | null {
  * Reads the middleware's own code and the functions it calls directly (one hop), and
  * returns the check with its refusal, or null when nothing there refuses. A middleware
  * whose name sounds like a check but that only reads the session and carries on is
- * deliberately not a check: the name is never the evidence.
+ * deliberately not a check: the name is never the evidence. For Hono, the second
+ * parameter continues the request, whatever it is called.
  */
-export function middlewareStop(arg: Node): StopCheck | null {
+export function middlewareStop(arg: Node, hono = false): StopCheck | null {
   const fn = middlewareFunction(arg);
   if (!fn) return null;
-  const stop = refusalIn(fn, 1);
+  const stop = refusalIn(fn, 1, hono);
   if (!stop) return null;
   const callee = Node.isCallExpression(arg) ? arg.getExpression() : arg;
   const name = isFunctionLike(arg) ? 'an inline check' : (calleeName(callee) ?? 'a middleware');
@@ -1015,14 +1068,16 @@ export interface GateReading {
  * before that refusal. `if (PUBLIC.has(path)) return;` is an allow-list and the paths in
  * it are read out of the code (following constants into other files). `if (token) {…
  * return }` is the signed-in path and is fine. Anything else that ends the middleware
- * early on a condition this cannot read makes the whole gate unclear — those doors are
+ * early on a condition this cannot read makes the whole gate unclear. For Hono, this
+ * follows the middleware's second parameter as well as returns. Those doors are
  * "couldn't tell", never "checked".
  */
-export function gateStop(fn: Node, hops = 1): GateReading | null {
+export function gateStop(fn: Node, hops = 1, hono = false): GateReading | null {
   const statements = bodyStatements(fn);
   if (!statements) return null;
-  const stop = refusalIn(fn, hops);
+  const stop = refusalIn(fn, hops, hono);
   if (!stop) return null;
+  const continuation = hono ? honoContinuation(fn) : undefined;
 
   const allow: string[] = [...(stop.allow ?? [])];
   let allowLine: number | null = stop.allow?.length ? stop.line : null;
@@ -1037,7 +1092,7 @@ export function gateStop(fn: Node, hops = 1): GateReading | null {
     if (inside && statement.getEndLineNumber() >= stop.line) break;
     if (!Node.isIfStatement(statement)) continue;
     const then = statement.getThenStatement();
-    if (!exitsOrContinues(then)) continue;
+    if (!exitsOrContinues(then, continuation)) continue;
     // A branch that refuses — on any condition — is not a way past the gate.
     if (containsRefusal(then)) continue;
     const cond = statement.getExpression();
@@ -1066,12 +1121,12 @@ function containsRefusal(node: Node): boolean {
   return found;
 }
 
-function exitsOrContinues(node: Node): boolean {
+function exitsOrContinues(node: Node, continuation?: Continuation): boolean {
   if (Node.isReturnStatement(node)) return true;
   return node.getDescendants().some(
     (n) =>
       Node.isReturnStatement(n) ||
-      (Node.isCallExpression(n) && /^(next|done)$/.test(n.getExpression().getText())),
+      (Node.isCallExpression(n) && (continuation ? continuation(n) : /^(next|done)$/.test(n.getExpression().getText()))),
   );
 }
 
@@ -1240,9 +1295,10 @@ const ROUTE_HOOKS = ['onRequest', 'preParsing', 'preValidation', 'preHandler'];
  * Everything in front of one route registration, read with the stop-the-caller rule:
  * the middleware handed to it (`app.get('/x', requireAuth, handler)`, Fastify's
  * `{ preHandler: … }`) and the top of the handler itself. Returns the checks found and
- * the names the handler calls first.
+ * the names the handler calls first. For Hono, this includes finding when a step
+ * hands the request off through its second parameter.
  */
-export function routeStops(call: CallExpression, pathIndex: number, ctx: DetectorContext): {
+export function routeStops(call: CallExpression, pathIndex: number, ctx: DetectorContext, hono = false): {
   guards: GuardInfo[];
   firstCalls: string[];
   notRefusing?: string[];
@@ -1266,11 +1322,11 @@ export function routeStops(call: CallExpression, pathIndex: number, ctx: Detecto
     }
   }
   for (const arg of middleware) {
-    const check = middlewareStop(arg);
+    const check = middlewareStop(arg, hono);
     if (check) guards.push(stopGuard(check, ctx));
   }
   const handler = handlerFunction(args[args.length - 1]);
-  const top = handler ? stopAtTop(handler) : { check: null, firstCalls: [] };
+  const top = handler ? stopAtTop(handler, hono) : { check: null, firstCalls: [] };
   if (top.check) guards.push(stopGuard(top.check, ctx));
   return { guards, firstCalls: top.firstCalls, ...(top.notRefusing ? { notRefusing: top.notRefusing } : {}) };
 }
@@ -1300,14 +1356,15 @@ export function handlerFunction(arg: Node | undefined): Node | null {
  * The checks at the top of a handler that is declared rather than registered — a
  * Next.js `export async function POST()`, an `export const GET = …`, a page component —
  * read with the same stop-the-caller rule as a registered route. Returns the checks
- * found and the names the handler calls first.
+ * found and the names the handler calls first. Also used by Hono OpenAPI handlers,
+ * whose second parameter can hand off the request.
  */
-export function declarationStops(decl: Node, ctx: DetectorContext): { guards: GuardInfo[]; firstCalls: string[]; notRefusing?: string[] } {
+export function declarationStops(decl: Node, ctx: DetectorContext, hono = false): { guards: GuardInfo[]; firstCalls: string[]; notRefusing?: string[] } {
   let fn: Node | null = decl;
   if (Node.isVariableDeclaration(decl)) fn = handlerFunction(decl.getInitializer());
   else if (Node.isExportAssignment(decl)) fn = handlerFunction(decl.getExpression());
   if (!fn || !isFunctionLike(fn)) return { guards: [], firstCalls: [] };
-  const top = stopAtTop(fn);
+  const top = stopAtTop(fn, hono);
   return {
     guards: top.check ? [stopGuard(top.check, ctx)] : [],
     firstCalls: top.firstCalls,

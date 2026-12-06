@@ -20,6 +20,7 @@ import type {
   ScopeInfo,
   StartingPoints,
   SourceSlice,
+  TableOperation,
   Tour,
   TypeView,
 } from './types';
@@ -66,6 +67,11 @@ export function saveIntent(action: IntentAction): Promise<{ report: Report; appl
 /** Opens the code at a cited location, which can differ from the thing shown on the Map. */
 export function fetchReceiptSource(itemId: string, index: number): Promise<SourceSlice> {
   return get<SourceSlice>(`/api/source?item=${encodeURIComponent(itemId)}&receipt=${index}`);
+}
+
+/** Opens the migration at one cited line behind a table cell. */
+export function fetchTableReceiptSource(tableId: string, operation: TableOperation, index: number): Promise<SourceSlice> {
+  return get<SourceSlice>(`/api/source?table=${encodeURIComponent(tableId)}&operation=${operation}&receipt=${index}`);
 }
 
 export function fetchOverview(): Promise<OverviewView> {

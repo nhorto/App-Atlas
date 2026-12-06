@@ -234,7 +234,9 @@ export function classifyOpenDoors(nodes: AtlasNode[], edges: AtlasEdge[]): Map<s
     if (meta.declaredPublic) {
       verdicts.set(node.id, {
         kind: 'declared-public',
-        because: 'a guard that permits everything is written on it — this door is open on purpose',
+        because: meta.endpointKind === 'server-action' && meta.framework === 'Next.js'
+          ? 'this action only redirects the caller and requires no sign-in'
+          : 'a guard that permits everything is written on it — this door is open on purpose',
       });
       continue;
     }

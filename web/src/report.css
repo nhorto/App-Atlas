@@ -223,6 +223,85 @@
   background: var(--surface-press);
 }
 
+/* Quiet on purpose: a way to tell us, not a fourth thing to do. */
+.report-actions .report-wrong {
+  align-self: center;
+  margin-left: auto;
+  color: var(--ink-soft);
+  font-size: 0.78rem;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.report-actions .report-wrong {
+  min-height: 0;
+  padding: 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.report-actions .report-wrong:hover {
+  color: var(--ink);
+  background: none;
+}
+
+.report-draft {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-size: 0.8rem;
+}
+
+.report-draft p {
+  margin: 0 0 8px;
+}
+
+.report-draft pre {
+  max-height: 16rem;
+  overflow: auto;
+  margin: 0 0 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.report-draft-open {
+  font-weight: 650;
+}
+
+.report-draft-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.report-draft-actions button {
+  color: var(--ink);
+  background: var(--surface);
+  padding: 5px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  font: inherit;
+}
+
+.report-question-wrong {
+  padding: 0 0 8px 2.2rem;
+}
+
+.report-question-wrong .report-wrong {
+  color: var(--ink-soft);
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  font-size: 0.75rem;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
 .report-actions .report-primary,
 .report-intent .report-primary {
   color: var(--surface);
@@ -406,6 +485,72 @@ details[open] > summary.report-row {
   background: var(--report-fine-bg);
 }
 
+.tables-screen {
+  width: min(100%, 1080px);
+}
+
+.tables-scroll {
+  overflow-x: auto;
+}
+
+.tables-grid {
+  width: 100%;
+  min-width: 610px;
+  border-collapse: collapse;
+  text-align: start;
+}
+
+.tables-grid th,
+.tables-grid td {
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--line-strong);
+  text-align: start;
+  vertical-align: top;
+}
+
+.tables-grid th[scope='row'] {
+  overflow-wrap: anywhere;
+  min-width: 120px;
+}
+
+.tables-cell {
+  display: grid;
+  gap: 3px;
+  justify-items: start;
+  width: 100%;
+  min-height: 40px;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  text-align: start;
+  white-space: normal;
+}
+
+.tables-cell:hover,
+.tables-cell[aria-expanded='true'] {
+  border-color: currentColor;
+}
+
+.tables-cell span {
+  font-weight: 400;
+}
+
+.tables-detail {
+  background: var(--surface);
+}
+
+.tables-proof {
+  max-width: 680px;
+  padding: 8px 12px 16px;
+}
+
+.tables-proof h2 {
+  margin-top: 0;
+}
+
+.tables-proof .report-card {
+  margin-top: 12px;
+}
+
 .report-row-items,
 .report-destinations {
   margin: 0;
@@ -536,4 +681,66 @@ details[open] > summary.report-row {
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
+}
+
+.tables-op {
+  display: none;
+}
+
+/*
+ * On a phone the grid becomes one card per table, its four permissions two by two, and
+ * a cell's evidence opens full width beneath it. As a scrolling table it hid Change and
+ * Delete off-screen and cut the evidence off (Week 4 owner review).
+ */
+@media (max-width: 700px) {
+  .tables-scroll {
+    overflow-x: visible;
+  }
+
+  .tables-grid {
+    min-width: 0;
+  }
+
+  .tables-grid thead {
+    display: none;
+  }
+
+  .tables-grid,
+  .tables-grid tbody,
+  .tables-grid tr,
+  .tables-grid th,
+  .tables-grid td {
+    display: block;
+  }
+
+  .tables-grid tbody tr:not(.tables-detail) {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line-strong);
+  }
+
+  .tables-grid tbody tr:not(.tables-detail) th[scope='row'] {
+    grid-column: 1 / -1;
+    padding: 0 2px;
+    border: 0;
+    font-weight: 650;
+  }
+
+  .tables-grid td {
+    padding: 0;
+    border: 0;
+  }
+
+  .tables-op {
+    display: block;
+    font-style: normal;
+    font-size: 0.72rem;
+    opacity: 0.75;
+  }
+
+  .tables-proof {
+    padding: 8px 4px 16px;
+  }
 }

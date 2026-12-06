@@ -6,7 +6,7 @@ export type TableOperation = 'select' | 'insert' | 'update' | 'delete';
 
 /** The broadest audience and row access the migrations establish for one operation. */
 export type TableRuleKind =
-  | 'owner-only' | 'signed-in-all-rows' | 'public-read' | 'public-write'
+  | 'owner-only' | 'staff-only' | 'signed-in-all-rows' | 'public-read' | 'public-write'
   | 'no-rls' | 'service-only' | 'other';
 
 /** A policy conclusion, with the migrations a reader can open to verify it. */
@@ -33,6 +33,36 @@ export type TableRules = Record<TableOperation, TableRule>;
 
 /** The order in which to show the four operations to a reader. */
 export const TABLE_OPERATIONS: TableOperation[] = ['select', 'insert', 'update', 'delete'];
+
+/** Headings for the four operations in the table rules grid. */
+export const TABLE_OPERATION_LABELS: Record<TableOperation, string> = { select: 'Read', insert: 'Add', update: 'Change', delete: 'Delete' };
+
+/** The two audiences an owner can approve when a table or view shares all its rows. */
+export type TableReadAudience = 'anyone' | 'signed-in';
+
+/** Why the owner shares rows, optionally limited to the audience they approved. */
+export type TableApproval = string | { read: TableReadAudience; reason: string };
+
+/** The broadest audience an operation's table permissions prove when row rules are off. */
+export function tablePrivilegeAudience(rule: TableRule): TableReadAudience | undefined {
+  if (!rule.privileges || rule.privileges.anon === 'yes') return 'anyone';
+  if (rule.privileges.authenticated === 'yes') return 'signed-in';
+  return undefined;
+}
+
+/** The audience the migrations establish for unrestricted reading, if one can be named. */
+export function tableReadAudience(rule: TableRule | undefined): TableReadAudience | undefined {
+  if (rule?.kind === 'public-read') return 'anyone';
+  if (rule?.kind === 'signed-in-all-rows') return 'signed-in';
+  if (rule?.kind === 'no-rls' && rule.privileges?.anon !== 'unknown') return tablePrivilegeAudience(rule);
+  return undefined;
+}
+
+/** Names a read audience in the words shown in the grid and approval form. */
+export const TABLE_READ_LABEL = { anyone: 'Anyone', 'signed-in': 'Signed-in users' } as const;
+
+/** A broader read than the owner named in atlas.json. */
+export const TABLE_READ_WIDENED = 'The approval in atlas.json covers signed-in users, and anyone can now read these rows.';
 
 /** A mutation the row policies let a broad audience perform, ready to show with its receipt. */
 export function broadTableWrite(table: string, operation: TableOperation, kind: TableRuleKind): string | null {

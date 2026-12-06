@@ -17,14 +17,15 @@
  * this file decides what to say and what exit code to give.
  */
 import path from 'node:path';
-import { writeIntent } from '../analyze/intent.js';
+import { resolveTableRead, writeIntent } from '../analyze/intent.js';
+import { secretEntryWords } from '../model/access.js';
 import {
   buildReport,
   buildWorkspaceReport,
   diffReports,
   findItem,
   numberedItems,
-  tableName,
+  QUESTIONS,
   type IntentAction,
   type Report,
   type ReportDiff,
@@ -34,7 +35,8 @@ import {
 import type { Atlas } from '../model/types.js';
 import { protectAtlasSource } from '../model/source-disclosure.js';
 import { skippedLanguagesNote } from '../model/coverage.js';
-import { renderDiff, renderPrompt, renderReport, renderWorkspaceReport, workspaceNumbered } from './render.js';
+import { wrongAnswerIssue, wrongQuestionIssue } from '../model/wrong-answer.js';
+import { renderDiff, renderPrompt, renderReport, renderTables, renderWorkspaceReport, renderWrongAnswer, workspaceNumbered } from './render.js';
 import { checkoutSnapshot, fillReceiptCode } from './source.js';
 
 /** One analysis, as `main.ts` hands it over: an app, or every app of a monorepo. */
@@ -66,7 +68,10 @@ export interface CheckDeps {
 /** `check`'s flags. */
 export interface CheckOptions {
   json?: boolean;
+  /** Print the table rules grid with the report's usual exit code. */
+  tables?: boolean;
   prompt?: string;
+  wrong?: string;
   failOn?: string;
   since?: string;
   open?: boolean;
@@ -154,15 +159,49 @@ async function check(dir: string, options: CheckOptions, deps: CheckDeps): Promi
     return EXIT.ok;
   }
 
+  if (options.wrong !== undefined) {
+    if (incomplete) {
+      deps.err('App Atlas couldn’t finish checking every requested app.');
+      return EXIT.error;
+    }
+    // `q2` is the whole of question 2: how an owner reports a "No issue found" that
+    // missed something, which has no numbered finding to point at.
+    const asked = /^q([1-6])$/i.exec(options.wrong.trim());
+    if (asked) {
+      if ('kind' in report) {
+        deps.err('In a repo with several apps, add --scope <app> to say which app’s answer is wrong.');
+        return EXIT.error;
+      }
+      const question = report.questions.find((one) => one.number === Number(asked[1]))!;
+      deps.out(renderWrongAnswer(wrongQuestionIssue(question, report.toolVersion)));
+      return EXIT.ok;
+    }
+    const item = pick(report, options.wrong);
+    if (!item) {
+      deps.err(`No item "${options.wrong}". Run check (with --all) to see the numbers, or use q1–q6 for a whole question.`);
+      return EXIT.error;
+    }
+    const question = QUESTIONS.find((one) => one.id === item.question)?.question ?? item.question;
+    deps.out(renderWrongAnswer(wrongAnswerIssue(item, { toolVersion: toolVersionOf(report), question })));
+    return EXIT.ok;
+  }
+
   if (options.json) deps.out(JSON.stringify(report, null, 2) + '\n');
   else {
     const render = { color: deps.tty, all: options.all, width: deps.width };
-    deps.out('kind' in report ? renderWorkspaceReport(report, render) : renderReport(report, render));
+    deps.out(options.tables ? renderTables(report, render)
+      : 'kind' in report ? renderWorkspaceReport(report, render) : renderReport(report, render));
   }
 
   if (incomplete) return EXIT.error;
   if (options.open && deps.serve) await deps.serve(dir, analyzed, options);
   return tripped(report, failOn, Boolean(options.since)) ? EXIT.failed : EXIT.ok;
+}
+
+/** The version that gave the answer: one report's, or the first app's in a monorepo. */
+function toolVersionOf(report: Report | WorkspaceReport): string {
+  if (!('kind' in report)) return report.toolVersion;
+  return report.apps.find((app) => app.report)?.report?.toolVersion ?? 'unknown';
 }
 
 function failedApps(report: Report | WorkspaceReport): string[] {
@@ -255,7 +294,7 @@ async function intend(dir: string, target: string | undefined, options: IntendOp
   let app: string | null = null;
   if (options.guard) action = { key: 'guards', value: options.guard };
   else if (options.public) action = { key: 'public', value: options.public };
-  else if (options.table) action = { key: 'tables', value: tableName(options.table.replace(/ table$/i, '')) };
+  else if (options.table) action = { key: 'tables', value: options.table.trim().replace(/ table$/i, '') };
   else if (target) {
     const found = locate(beforeReport, target);
     if (found) {
@@ -268,7 +307,7 @@ async function intend(dir: string, target: string | undefined, options: IntendOp
     } else if (/^([A-Za-z]+ )?\//.test(target.trim())) {
       action = { key: 'intended', value: target.trim() };
     } else if (/ table$/i.test(target.trim())) {
-      action = { key: 'tables', value: tableName(target.trim().replace(/ table$/i, '')) };
+      action = { key: 'tables', value: target.trim().replace(/ table$/i, '') };
     } else {
       deps.err(`No item, door or table "${target}". Give a number from \`check\`, an item id, a door ("POST /api/x") or "<name> table".`);
       return EXIT.error;
@@ -278,12 +317,25 @@ async function intend(dir: string, target: string | undefined, options: IntendOp
     return EXIT.error;
   }
 
-  if ((action.key === 'intended' || action.key === 'tables')) {
+  if (action.key === 'intended' || action.key === 'tables' || action.key === 'secrets') {
     if (!reason) {
       deps.err(`Say why with --reason "…": it is what a reader of the report sees instead of the warning.`);
       return EXIT.error;
     }
     action = { ...action, reason };
+  }
+
+  if (action.key === 'tables') {
+    const scopes = before.kind === 'app' ? [{ dir: null, atlas: before.atlas }] : before.apps.filter((scope) => !app || scope.dir === app);
+    const matches = scopes.flatMap(({ dir, atlas }) => {
+      const match = atlas && resolveTableRead(atlas.nodes, action!.value);
+      return match ? [{ dir, ...match }] : [];
+    });
+    if (matches.length > 1) throw new Error(`${action.value} matches more than one app. Pick one with --scope.`);
+    const match = matches[0];
+    if (!match) throw new Error(`App Atlas found no table or view named ${action.value}.`);
+    app = match.dir;
+    action = { ...action, value: match.name, read: match.read };
   }
 
   // In a monorepo the entry goes in the app's own folder (the analysis reads that first).
@@ -293,8 +345,9 @@ async function intend(dir: string, target: string | undefined, options: IntendOp
   const what =
     action.key === 'guards' ? `${action.value} is one of this project's checks`
       : action.key === 'public' ? `${action.value} is public on purpose`
-        : action.key === 'tables' ? `the ${action.value} table is shared on purpose: ${action.reason}`
-          : `${action.value} is open on purpose: ${action.reason}`;
+        : action.key === 'tables' ? `${action.value} can be read by ${action.read === 'anyone' ? 'anyone' : 'signed-in users'} on purpose: ${action.reason}`
+          : action.key === 'secrets' ? `${secretEntryWords(action.value)} on purpose: ${action.reason}`
+            : `${action.value} is open on purpose: ${action.reason}`;
   deps.out(`${written.changed ? 'Recorded' : 'Already recorded'} in ${shown}: ${what}\n`);
 
   const after = reportFor(await deps.analyze(dir, options.scope, options.allLanguages));
@@ -331,14 +384,21 @@ export function describeIntentEffect(
     ? after.apps.filter((a) => a.report).map((a) => [('kind' in before ? before.apps.find((b) => b.id === a.id)?.report : null) ?? null, a.report!])
     : [['kind' in before ? null : before, after]];
   const lines: string[] = [];
+  const tableApprovals: string[] = [];
   for (const [then, now] of pairs) {
+    const beforeReads = new Map(then?.tables?.map((table) => [table.id, table.cells.select.intended?.reason]));
+    for (const table of now.tables ?? []) {
+      const reason = table.cells.select.intended?.reason;
+      if (reason !== undefined && reason !== beforeReads.get(table.id)) tableApprovals.push(table.name);
+    }
     const diff = diffReports(then, now, 'before', null);
     const changed = diff.newProblems.length + diff.fixed.length + diff.markedIntended.length + diff.lostEvidence.length + diff.newCouldntTell.length + diff.clearedCouldntTell.length;
     if (!changed) continue;
     const ids = new Map(numberedItems(now).map((item, i) => [item.id, i + 1]));
     lines.push(...renderDiff(diff, render, ids).slice(1));
   }
-  if (!lines.length) lines.push('  The report is the same as before — the entry matched nothing App Atlas raised.');
+  if (!lines.length) lines.push(tableApprovals.length ? `  Read approval shown in Tables for ${tableApprovals.join(', ')}.`
+    : '  The report is the same as before — the entry matched nothing App Atlas raised.');
   const warnings = 'kind' in after ? after.apps.flatMap((a) => a.report?.intentWarnings ?? []) : after.intentWarnings;
   for (const warning of warnings) lines.push(`  ! ${warning}`);
   lines.push('', `Now: ${after.headline}`);

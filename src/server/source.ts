@@ -1,4 +1,5 @@
 /** @fileoverview Opens current source for the local viewer and for receipts, hiding credentials before showing any code. */
+import { credentialTraceLines, maskTextNearCredential } from '../analyze/source-literals.js';
 import { credentialLines, HIDDEN_SOURCE, sourceDisclosure } from '../model/source-disclosure.js';
 import type { AtlasNode, SecretFinding } from '../model/types.js';
 import { readProjectFile } from '../util/project-path.js';
@@ -18,10 +19,17 @@ export interface SourceSlice {
   truncated: boolean;
 }
 
-/** Reads a file once for a viewer or a group of receipts, after checking the project's real folder. */
-export function readSourceFile(root: string, file: string) {
-  const source = readProjectFile(root, file);
-  return source === null ? null : { lines: source.split(/\r?\n/), hidden: credentialLines(source) };
+/**
+ * Reads a file once for a viewer or a group of receipts, after checking the project's real
+ * folder. When a key sent to the browser passes through the file (`findings`), the written
+ * text on the lines it touches is hidden the same way its saved receipt was, so opening
+ * the live file never shows a fallback value written beside the key.
+ */
+export function readSourceFile(root: string, file: string, findings?: readonly SecretFinding[]) {
+  const read = readProjectFile(root, file);
+  if (read === null) return null;
+  const source = maskTextNearCredential(file, read, credentialTraceLines(findings, file));
+  return { lines: source.split(/\r?\n/), hidden: credentialLines(read) };
 }
 
 /** Hides an entire clicked declaration if any part of it contains a flagged or recognizable secret. */
@@ -32,7 +40,7 @@ export function readSource(
   findings?: readonly SecretFinding[],
 ): SourceSlice | null {
   if (!node.path || !node.startLine) return null;
-  const file = readSourceFile(root, node.path);
+  const file = readSourceFile(root, node.path, findings);
   if (!file) return null;
   const start = node.startLine;
   const declaredEnd = node.endLine ?? start;
@@ -57,7 +65,7 @@ export function readReceiptSource(
   root: string, receiptPath: string, line: number, findings?: readonly SecretFinding[], secret = false,
 ): SourceSlice | null {
   if (secret) return { path: receiptPath, startLine: line, endLine: line, code: HIDDEN_SOURCE, truncated: false };
-  const file = readSourceFile(root, receiptPath);
+  const file = readSourceFile(root, receiptPath, findings);
   const code = file?.lines[line - 1];
   if (!file || code === undefined) return null;
   const safe = sourceDisclosure(findings).code(receiptPath, line, code, line, file.hidden.has(line));

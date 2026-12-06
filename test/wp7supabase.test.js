@@ -111,9 +111,9 @@ test('a view that runs as its owner shows a protected table’s rows; the near m
 
 test('atlas.json "tables" quiets a table or a view the owner shares on purpose, and says when it names nothing', async (t) => {
   const root = fixture(t, migrations);
-  writeIntent(root, { key: 'tables', value: 'readings_summary', reason: 'the summary is public on purpose' });
-  writeIntent(root, { key: 'tables', value: 'menu', reason: 'the menu is public' });
-  writeIntent(root, { key: 'tables', value: 'ghosts', reason: 'nothing' });
+  writeIntent(root, { key: 'tables', value: 'readings_summary', read: 'anyone', reason: 'the summary is public on purpose' });
+  writeIntent(root, { key: 'tables', value: 'menu', read: 'anyone', reason: 'the menu is public' });
+  writeIntent(root, { key: 'tables', value: 'ghosts', read: 'signed-in', reason: 'nothing' });
   assert.throws(() => writeIntent(root, { key: 'tables', value: 'menu', reason: ' ' }), /Say why the menu table is shared/);
   const saved = JSON.parse(fs.readFileSync(path.join(root, 'atlas.json'), 'utf8'));
   assert.deepEqual(Object.keys(saved.tables), ['readings_summary', 'menu', 'ghosts']);

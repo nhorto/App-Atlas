@@ -8,8 +8,18 @@
  * here that could reach it.
  */
 
-/** The floor, and why. `package.json` engines says the same thing. */
-export const MINIMUM_NODE = { major: 22, minor: 5 } as const;
+/**
+ * The floor, and why. `package.json` engines says the same thing.
+ *
+ * `node:sqlite` arrived in 22.5 behind `--experimental-sqlite`, and only loads without
+ * that flag from 22.13 (and 23.4 on the odd line). A floor of 22.5 let 22.5–22.12
+ * through to a `node:sqlite` stack trace on the very first command, which is what a
+ * first-time owner hit in the Week 4 review.
+ */
+export const MINIMUM_NODE = { major: 22, minor: 13 } as const;
+
+/** Odd-numbered lines that shipped the flag requirement for a while: 23.0–23.3. */
+const LINE_FLOORS: Record<number, number> = { 22: MINIMUM_NODE.minor, 23: 4 };
 
 /**
  * Whether this Node is below the floor.
@@ -20,8 +30,9 @@ export const MINIMUM_NODE = { major: 22, minor: 5 } as const;
  */
 export function nodeIsTooOld(version: string): boolean {
   const [major = 0, minor = 0] = version.split('.').map((part) => Number.parseInt(part, 10) || 0);
-  if (major !== MINIMUM_NODE.major) return major < MINIMUM_NODE.major;
-  return minor < MINIMUM_NODE.minor;
+  if (major < MINIMUM_NODE.major) return true;
+  const floor = LINE_FLOORS[major];
+  return floor !== undefined && minor < floor;
 }
 
 /**

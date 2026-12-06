@@ -47,6 +47,7 @@ import { isCatchAllMatcher, matcherMatches } from './auth.js';
 import { nextMatcherCoverage } from './next-middleware.js';
 import { allowCovers } from './stops.js';
 import { answersTo, composeRoutePrefixes, moduleOf, mountGraph, routerKey as moduleRouterKey } from './mounts.js';
+import { composeHonoRoutes } from './hono-compose.js';
 import {
   guardThroughHops,
   reachableGuards,
@@ -226,6 +227,8 @@ function describesTheApp(): (finding: BoundaryFinding) => boolean {
         return !isTest(finding.site.path);
       case 'router-build':
       case 'router-mount':
+      case 'hono-mount':
+      case 'hono-factory-call':
       case 'router-handoff':
       case 'router-guard':
       case 'path-constant':
@@ -303,7 +306,7 @@ export function buildBoundaryGraph(raw: BuildInput): BoundaryGraph {
   // exactly the same terms as a route somebody wrote out longhand — the prefix, the
   // ellipsis when it cannot be read, and the ordering of the checks around it.
   const declared = raw.findings.filter(describesTheApp());
-  const shipped = composeRoutePrefixes([...declared, ...helperRoutes(declared)]);
+  const shipped = composeRoutePrefixes(composeHonoRoutes([...declared, ...helperRoutes(declared)]));
 
   // A call made through a wrapper module is a real call to a real company; it just
   // took two files to say so. Resolved before anything is merged, so those sites land
@@ -1201,6 +1204,8 @@ function applyGuards(
     // a server action or an IPC channel is not what a route middleware serves.
     const nextCoverage = (guard: GuardFinding) => guard.matchers.map((matcher) => nextMatcherCoverage(matcher, route));
     const covers = (guard: GuardFinding): boolean => {
+      if (guard.honoDoors) return guard.honoDoors.has(endpoint.id);
+      if (guard.routerVar && endpoint.meta.framework === 'Hono' && endpoint.routers.size === 0) return false;
       if (guard.nextMiddleware) {
         return (endpoint.kind === 'http-route' || endpoint.kind === 'webhook') &&
           endpoint.meta.framework === 'Next.js' && nextCoverage(guard).some((coverage) => coverage !== 'none');
@@ -1277,6 +1282,10 @@ function applyGuards(
       }
       for (const hop of reached.get(handlerId) ?? []) {
         const through = guardThroughHops(hop);
+        // Next.js actions use their own early-refusal reader. A reference to a
+        // helper can also come from an unawaited call or from after the work.
+        if (endpoint.kind === 'server-action' && endpoint.meta.framework === 'Next.js' &&
+            through.basis === 'refusal') continue;
         if (gated.has(head(through.name))) continue;
         pushGuard(endpoint, through);
       }
@@ -2017,6 +2026,13 @@ function pushGuard(endpoint: MergedEndpoint, guard: GuardInfo): void {
   // `.use` matcher carries its *registration* site as its path and #25 already drops it.
   if (endpoint.meta.declaredInTest) return;
 
+  // The Next.js reader traced this refusal to an unverified Supabase cookie session.
+  // A generic reader may have picked up the same 401 or redirect through a reference.
+  const at = guard.refusal ?? guard;
+  if (endpoint.meta.guards.some((reader) =>
+    reader.basis === 'session-read' && reader.refusal?.path === at.path &&
+    reader.refusal?.line === at.line)) return;
+
   // Two guards pointing at one line of one file are one check, whatever each of them
   // decided to call it. A controller that declares `@UseGuards(SessionGuard)` reaches
   // this twice — once as the decorator, once as the chain that inherits it — and
@@ -2037,6 +2053,7 @@ function pushGuard(endpoint: MergedEndpoint, guard: GuardInfo): void {
       (g.path !== null && g.path === guard.path && g.line !== null && g.line === guard.line),
   );
   if (already) {
+    if (already.basis === 'session-read' && already.refusal) return;
     // The same check, read twice: once as a bare name and once with the line that turns a
     // stranger away. The reading with the refusal is the one that proves anything, so it
     // wins whichever arrived first. Order used to decide this by accident — a router's

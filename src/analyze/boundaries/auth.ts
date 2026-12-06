@@ -25,6 +25,7 @@ import {
   alwaysContinues,
   argAt,
   dottedName,
+  exactConstantString,
   functionBehind,
   literalString,
   looksLikeRouter,
@@ -35,6 +36,7 @@ import type { BoundaryDetector, DetectorContext } from './types.js';
 import { nextMatcherConfig } from './next-middleware.js';
 import { gateStop, middlewareFunction, projectFunction, refusalIn } from './stops.js';
 import { transparentMiddleware } from './handlers.js';
+import { honoRegistration, honoRouter, joinHonoPath } from './hono.js';
 import type { Stop } from './stops.js';
 
 /** Function names that exist to answer "is this person allowed in?". */
@@ -458,7 +460,11 @@ export const authDetector: BoundaryDetector = {
     if (!Node.isCallExpression(node)) return;
 
     const dotted = dottedName(node.getExpression());
-    if (!dotted) return;
+    if (!dotted) {
+      const callee = node.getExpression();
+      if (Node.isPropertyAccessExpression(callee) && callee.getName() === 'use') routerMiddleware(node, '.use', ctx);
+      return;
+    }
 
     const guard = guardFromName(dotted, ctx, node.getExpression());
     if (guard) {
@@ -589,33 +595,43 @@ function routerMiddleware(call: CallExpression, dotted: string, ctx: DetectorCon
   if (!dotted.endsWith('.use')) return;
   const parts = dotted.split('.');
   const hostVar = parts[parts.length - 2];
+  const callee = call.getExpression();
+  const honoApp = Node.isPropertyAccessExpression(callee) ? honoRouter(callee.getExpression()) : undefined;
   // `queue.use(retryPolicy)` is not a route, and neither is anything else that happens
   // to have a `.use`. Only a name this file built a router from can carry doors.
-  if (!hostVar || !looksLikeRouter(hostVar, ctx.locals)) return;
+  if (!honoApp && (!hostVar || !looksLikeRouter(hostVar, ctx.locals))) return;
 
   const args = call.getArguments();
   if (args.length === 0) return;
 
-  const prefix = literalString(args[0]);
+  const prefix = honoApp ? exactConstantString(args[0]) : literalString(args[0]);
   const candidates = prefix ? args.slice(1) : args;
 
   // Hono writes "everything" as `'*'` and "everything under /api" as `'/api/*'`.
   const scopePath = prefix === null ? null : prefix.replace(/\/?\*$/, '').replace(/\/$/, '');
+  const placement = honoApp
+    ? { hono: honoRegistration(call, honoApp, ctx.project.root), routerVar: null }
+    : { routerVar: hostVar };
+  // With several arguments, an unread first value could be either a path or middleware.
+  const unreadPath = prefix === null && args.length > 1 && !middlewareFunction(args[0]);
+  const matchers = honoApp
+    ? [honoApp.prefix === null || unreadPath ? '…' : joinHonoPath(honoApp.prefix, prefix ?? '*')]
+    : [scopePath ? `${scopePath}/:path*` : '/:path*'];
+  const hono = Boolean(honoApp || /Hono/.test(ctx.locals.get(hostVar)?.callee ?? '') ||
+    (ctx.packages.has('hono') && !ctx.packages.has('express')));
   for (const arg of candidates) {
     const name = dottedName(Node.isCallExpression(arg) ? arg.getExpression() : arg);
     const target = Node.isCallExpression(arg) ? arg.getExpression() : arg;
-    const matchers = [scopePath ? `${scopePath}/:path*` : '/:path*'];
     // The stop-the-caller rule, whatever the middleware is called — and the only reading
     // an inline `app.use('*', async (c, next) => { … })` can get at all. It counts only
     // when it refuses a stranger: a Worker's same-origin check answers 403 to a browser
     // from another site and lets a caller with no origin header straight through, so it
     // is not a check on who is calling.
     const fn = middlewareFunction(arg);
-    const gate = fn ? gateStop(fn) : null;
+    const gate = fn ? gateStop(fn, 1, hono) : null;
     if (gate) {
       // Express hands a middleware mounted at `/api` a `req.path` with `/api` taken off,
       // so the allow-list it reads is relative to the mount. Hono keeps the full path.
-      const hono = /Hono/.test(ctx.locals.get(hostVar)?.callee ?? '') || (ctx.packages.has('hono') && !ctx.packages.has('express'));
       if (scopePath && !hono) {
         gate.allow = gate.allow.map((entry) => (entry.startsWith(`${scopePath}/`) ? entry : `${scopePath}${entry}`));
       }
@@ -636,7 +652,7 @@ function routerMiddleware(call: CallExpression, dotted: string, ctx: DetectorCon
         scope: 'matcher',
         nodeId: null,
         matchers,
-        routerVar: hostVar,
+        ...placement,
         coversFrom: { path: ctx.ref.relPath, line: call.getStartLineNumber() },
         ...(gate.allow.length > 0 ? { except: gate.allow, exceptAt: { path: ctx.ref.relPath, line: gate.allowLine ?? call.getStartLineNumber() } } : {}),
         ...(gate.unclear ? { exceptUnread: true } : {}),
@@ -662,7 +678,7 @@ function routerMiddleware(call: CallExpression, dotted: string, ctx: DetectorCon
         scope: 'matcher',
         nodeId: null,
         matchers,
-        routerVar: hostVar,
+        ...placement,
         coversFrom: { path: ctx.ref.relPath, line: call.getStartLineNumber() },
         exceptUnread: true,
         unreadStep: true,
@@ -674,6 +690,11 @@ function routerMiddleware(call: CallExpression, dotted: string, ctx: DetectorCon
       continue;
     }
     const guard = guardFromName(name, ctx, target);
+    // The general reader does not know which argument continues a Hono request.
+    if (hono && fn && guard?.basis === 'refusal') {
+      unreadStep();
+      continue;
+    }
     if (!guard) {
       // Named like a check and demonstrably not one. It reached every door this
       // registration covers, so those doors are told what stood in front of them rather
@@ -693,7 +714,7 @@ function routerMiddleware(call: CallExpression, dotted: string, ctx: DetectorCon
           scope: 'matcher',
           nodeId: null,
           matchers,
-          routerVar: hostVar,
+          ...placement,
           coversFrom: { path: ctx.ref.relPath, line: call.getStartLineNumber() },
           parsesOnly: true,
           sourceId: ctx.fileId,
@@ -709,7 +730,7 @@ function routerMiddleware(call: CallExpression, dotted: string, ctx: DetectorCon
       scope: 'matcher',
       nodeId: null,
       matchers,
-      routerVar: hostVar,
+      ...placement,
       coversFrom: { path: ctx.ref.relPath, line: call.getStartLineNumber() },
       sourceId: ctx.fileId,
     });

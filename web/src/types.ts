@@ -969,13 +969,17 @@ export interface ReceiptLine {
  * - `guards`: a function name that is the project's own check (for "calls requireX, which
  *   is named like a check, but App Atlas couldn't read it").
  * - `public`: a route pattern that is open on purpose.
+ * - `tables`: a table or view with its current read audience and a reason.
+ * - `secrets`: a door that sends a key to the browser on purpose, with the reason.
  */
 export interface IntentAction {
-  key: 'intended' | 'guards' | 'public' | 'tables';
+  key: 'intended' | 'guards' | 'public' | 'tables' | 'secrets';
   /** The door (`POST /api/demo`), the function name, or the pattern. */
   value: string;
   /** A starting reason for `intended`, for the person or agent to edit. */
   reason?: string;
+  /** Who can currently read all rows in a table or view. */
+  read?: 'anyone' | 'signed-in';
 }
 
 /** One line under a question. */
@@ -1019,6 +1023,26 @@ export interface ReportQuestion {
   items: ReportItem[];
 }
 
+/** The four ways an app's users can use a table. */
+export type TableOperation = 'select' | 'insert' | 'update' | 'delete';
+
+/** One table and the audience, state and evidence for each operation in the grid. */
+export interface ReportTable {
+  id: string;
+  name: string;
+  cells: Record<TableOperation, ReportTableCell>;
+}
+
+/** The row rule and its receipts, plus any Report findings about the operation. */
+export interface ReportTableCell {
+  label: 'Anyone' | 'Signed-in users' | 'Only their own rows' | 'Staff only' | 'Nobody' | "Couldn't tell";
+  status: 'problem' | 'couldnt-tell' | 'fine';
+  rule: string;
+  receipt: ReceiptLine[];
+  itemIds: string[];
+  intended?: { reason: string; file: string };
+}
+
 /** The whole report. */
 export interface Report {
   format: 1;
@@ -1036,6 +1060,10 @@ export interface Report {
   doors: AccessCounts | null;
   /** Always six, in order. */
   questions: ReportQuestion[];
+  /** Present when there are migrations with table rules to show. */
+  tables?: ReportTable[];
+  /** Views whose current read audience an owner approved. */
+  approvedViews?: string[];
   /** Languages skipped unless the user asks to include them. */
   coverage?: { skippedLanguages: string[] };
   /** Ids of the problems to look at first: at most five, most serious first. */

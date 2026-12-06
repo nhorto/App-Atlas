@@ -19,6 +19,7 @@ import type {
   ClassDeclaration,
   FunctionDeclaration,
   FunctionExpression,
+  PropertyAccessExpression,
   SourceFile,
   VariableDeclaration,
 } from 'ts-morph';
@@ -37,11 +38,13 @@ import {
 } from './ast.js';
 import { unreadHead } from './address.js';
 import { guardAt, guardFromName } from './auth.js';
-import { nextIdentityRefusal } from './next-auth.js';
+import { nextIdentityRefusal, redirectOnlyAction } from './next-auth.js';
 import { nextMetadataAddress, nextMetadataDoor } from './next-metadata.js';
 import { inlineFunction, pinnedHandler } from './handlers.js';
 import { readHandler, routeLimits } from './handlerfacts.js';
-import { declarationStops, handlerFunction, middlewareStop, routeStops, stopAtTop, stopGuard } from './stops.js';
+import { honoFactoryCall, honoMountTargets, honoOpenApiRoute, honoRegistration, honoRouter, honoRouterKey, joinHonoPath } from './hono.js';
+import { honoDispatchAddresses } from './hono-dispatch.js';
+import { declarationStops, handlerFunction, middlewareFunction, middlewareStop, routeStops, stopAtTop, stopGuard } from './stops.js';
 import type {
   ArgPosition,
   BoundaryDetector,
@@ -181,10 +184,17 @@ function appPage(ctx: DetectorContext, rest: string): void {
 }
 
 function nextHandlerStops(decl: Node, ctx: DetectorContext): ReturnType<typeof declarationStops> {
-  const stops = declarationStops(decl, ctx);
-  if (stops.guards.length) return stops;
   const refusal = nextIdentityRefusal(decl, ctx);
-  return refusal ? { ...stops, guards: [refusal] } : stops;
+  const stops = declarationStops(decl, ctx);
+  if (!refusal) return stops;
+  if (refusal.basis === 'refusal') return { ...stops, guards: [refusal] };
+  const rejected = stops.guards.filter((guard) =>
+    guard.refusal?.path === refusal.refusal?.path && guard.refusal?.line === refusal.refusal?.line);
+  return {
+    ...stops,
+    guards: [...stops.guards.filter((guard) => !rejected.includes(guard)), refusal],
+    notRefusing: [...(stops.notRefusing ?? []), ...rejected.map((guard) => guard.name)],
+  };
 }
 
 function pagesRouterFile(ctx: DetectorContext, rest: string): void {
@@ -223,6 +233,7 @@ function serverActions(ctx: DetectorContext): void {
     if (!fileLevel && !hasDirective(fn, 'use server')) continue;
     const name = fn.getName() ?? 'default';
     const refusal = nextIdentityRefusal(fn, ctx);
+    const redirect = redirectOnlyAction(fn);
     ctx.emit({
       type: 'endpoint',
       endpointKind: 'server-action',
@@ -231,9 +242,10 @@ function serverActions(ctx: DetectorContext): void {
       method: 'ACTION',
       route: null,
       framework: 'Next.js',
-      writes: true,
+      writes: !redirect,
+      ...(redirect ? { declaredPublic: true } : {}),
       guards: refusal ? [refusal] : [],
-      site: ctx.site(fn, `${name}()`),
+      site: redirect ? ctx.site(redirect) : ctx.site(fn, `${name}()`),
       handlerId: ctx.enclosing(fn),
     });
   }
@@ -244,6 +256,7 @@ function serverActions(ctx: DetectorContext): void {
     if (!decl.getVariableStatement()?.isExported()) continue;
     if (!fileLevel && !hasDirective(init, 'use server')) continue;
     const refusal = nextIdentityRefusal(decl, ctx);
+    const redirect = redirectOnlyAction(init);
     ctx.emit({
       type: 'endpoint',
       endpointKind: 'server-action',
@@ -252,9 +265,10 @@ function serverActions(ctx: DetectorContext): void {
       method: 'ACTION',
       route: null,
       framework: 'Next.js',
-      writes: true,
+      writes: !redirect,
+      ...(redirect ? { declaredPublic: true } : {}),
       guards: refusal ? [refusal] : [],
-      site: ctx.site(decl, `${decl.getName()}()`),
+      site: redirect ? ctx.site(redirect) : ctx.site(decl, `${decl.getName()}()`),
       handlerId: ctx.enclosing(decl),
     });
   }
@@ -315,6 +329,7 @@ const SERVER_PACKAGES: { pkg: string; name: string }[] = [
   { pkg: 'express', name: 'Express' },
   { pkg: 'fastify', name: 'Fastify' },
   { pkg: 'hono', name: 'Hono' },
+  { pkg: '@hono/zod-openapi', name: 'Hono' },
   { pkg: 'koa', name: 'Koa' },
   { pkg: '@koa/router', name: 'Koa' },
   // The unscoped package, which is the one in the wild: outline is on `koa-router@7.4.0`
@@ -349,6 +364,11 @@ export const nodeRoutesDetector: BoundaryDetector = {
   },
   visit(node, ctx) {
     if (Node.isCallExpression(node)) {
+      if (honoRouteCall(node, ctx)) return;
+      if (serverFrameworks(ctx).includes('Hono')) {
+        const instance = honoFactoryCall(node, ctx.project.root);
+        if (instance) ctx.emit(instance);
+      }
       routeCall(node, ctx);
       honoOnCall(node, ctx);
       fastifyRouteObject(node, ctx);
@@ -362,49 +382,9 @@ export const nodeRoutesDetector: BoundaryDetector = {
       mountMethod(node, ctx);
     } else if (Node.isVariableDeclaration(node)) {
       pathConstant(node, ctx);
-      honoBasePath(node, ctx);
     }
   },
 };
-
-/**
- * `const app = new Hono().basePath('/api')` — every route on `app` answers under `/api`.
- *
- * Agent-built Workers are often written exactly this way, and without this every one of their routes
- * was reported without the `/api` in front: an address nobody can call, and one that no
- * answer sheet or `atlas.json` entry could ever match. Emitted as a router built with a
- * prefix, so the same composition that handles `express.Router()` mounts puts it in
- * front of the routes — and of any `app.use('*', …)` check written on the same router.
- */
-function honoBasePath(decl: VariableDeclaration, ctx: DetectorContext): void {
-  const name = decl.getNameNode();
-  if (!Node.isIdentifier(name)) return;
-  let init: Node | undefined = decl.getInitializer();
-  while (init && (Node.isAsExpression(init) || Node.isParenthesizedExpression(init) || Node.isSatisfiesExpression(init))) {
-    init = init.getExpression();
-  }
-  if (!init || !Node.isCallExpression(init)) return;
-  const callee = init.getExpression();
-  if (!Node.isPropertyAccessExpression(callee) || callee.getName() !== 'basePath') return;
-  const base = callee.getExpression();
-  const builtHere =
-    (Node.isNewExpression(base) || Node.isCallExpression(base)) && /Hono/.test(base.getExpression().getText());
-  const fromRouter = Node.isIdentifier(base) && isRouter(base.getText(), ctx.locals);
-  if (!builtHere && !fromRouter) return;
-  const prefix = exactConstantString(argAt(init, 0));
-  ctx.emit({
-    type: 'router-build',
-    routerName: 'Hono',
-    varName: name.getText(),
-    path: ctx.ref.relPath,
-    line: decl.getStartLineNumber(),
-    // A prefix that could not be read is still a prefix: the routes get an ellipsis in
-    // front rather than an address that is missing its head.
-    hasPrefix: true,
-    prefix,
-    prefixName: null,
-  });
-}
 
 /**
  * Route helpers, and the calls that might be to one (#229).
@@ -1283,7 +1263,7 @@ function routeCall(call: CallExpression, ctx: DetectorContext): void {
   const httpMethod = method === 'all' ? 'ANY' : method.toUpperCase();
   // The stop-the-caller rule: middleware that refuses, or a call at the top of the
   // handler whose function refuses (`requirePerson(c)` → `throw new HttpError(401)`).
-  const stops = routeStops(call, named ? 1 : 0, ctx);
+  const stops = routeStops(call, named ? 1 : 0, ctx, framework === 'Hono');
   const args = call.getArguments();
   const pin = pinnedHandler(args[args.length - 1], call, ctx);
   const facts = pin.handlerIsScope ? null : factsFor(args[args.length - 1], ctx);
@@ -1297,7 +1277,7 @@ function routeCall(call: CallExpression, ctx: DetectorContext): void {
     route,
     framework,
     writes: WRITE_METHODS.has(httpMethod),
-    guards: mergeStops(middlewareGuards(call, ctx), stops.guards),
+    guards: mergeStops(middlewareGuards(call, ctx, framework === 'Hono'), stops.guards),
     firstCalls: stops.firstCalls,
     ...(stops.notRefusing ? { firstCallsNotRefusing: stops.notRefusing } : {}),
     site: ctx.site(call, `${dotted}('${route}', …)`),
@@ -1327,6 +1307,115 @@ function routeCall(call: CallExpression, ctx: DetectorContext): void {
 }
 
 /**
+ * The short form of a Hono route line that receipts show: what the owner wrote, as they
+ * would recognise it (`app.post('/api/notes', …)`, `api.openapi(createNote, …)`). A
+ * receiver that is itself a long fluent chain is shortened to `.post('/api/notes', …)`
+ * rather than printed whole.
+ */
+function honoSiteLabel(callee: PropertyAccessExpression, kind: string, path: string, first: Node | undefined): string {
+  const receiver = callee.getExpression().getText();
+  const head = /^[\w$.]{1,40}$/.test(receiver) ? `${receiver}.${kind}` : `.${kind}`;
+  if (kind === 'on') return `${head}(…, '${path}', …)`;
+  if (kind === 'openapi') {
+    const name = first?.getText() ?? '';
+    return /^[\w$.]{1,40}$/.test(name) ? `${head}(${name}, …)` : `${head}(…'${path}'…)`;
+  }
+  return `${head}('${path}', …)`;
+}
+
+/**
+ * Reads door and mount calls on a proven Hono instance, including fluent chains.
+ * OpenAPI descriptions name a door only where an app registers them with a handler.
+ */
+function honoRouteCall(call: CallExpression, ctx: DetectorContext): boolean {
+  const callee = call.getExpression();
+  if (!Node.isPropertyAccessExpression(callee)) return false;
+  const kind = callee.getName();
+  if (!ROUTER_METHODS.has(kind) && !['on', 'openapi', 'doc', 'doc31', 'route', 'use'].includes(kind)) return false;
+  const router = honoRouter(callee.getExpression());
+  if (!router) return false;
+  if (kind === 'use') return true; // Hono uses .route() to mount sub-apps.
+  const at = honoRegistration(call, router, ctx.project.root);
+  const [first, second] = call.getArguments();
+  const unread = () => ctx.emit({ type: 'route-unread', framework: 'Hono', path: ctx.ref.relPath, line: call.getStartLineNumber() });
+  if (kind === 'route') {
+    const children = honoMountTargets(second);
+    if (!children.length) {
+      unread();
+      return true;
+    }
+    const prefix = exactConstantString(first);
+    for (const child of children) {
+      ctx.emit({
+        type: 'hono-mount',
+        path: ctx.ref.relPath,
+        at,
+        child: honoRouterKey(child, ctx.project.root),
+        prefix: router.prefix === null || prefix === null ? null : joinHonoPath(router.prefix, prefix),
+      });
+    }
+    return true;
+  }
+
+  const openapi = kind === 'openapi';
+  const docs = kind === 'doc' || kind === 'doc31';
+  if ((openapi || docs) && !router.openapi) return true;
+  const config = openapi ? honoOpenApiRoute(first) : undefined;
+  const pathIndex = kind === 'on' ? 1 : 0;
+  const routes = openapi ? (config ? [config.path] : [])
+    : kind === 'on' ? stringArray(second)
+      : [exactConstantString(first)].filter((value): value is string => value !== null);
+  const methods = openapi ? (config ? [config.method] : [])
+    : kind === 'on' ? stringArray(first).map((method) => method.toUpperCase()).filter((method) => HTTP_METHODS.includes(method))
+      : [docs ? 'GET' : kind === 'all' ? 'ANY' : kind.toUpperCase()];
+  const args = call.getArguments();
+  const handler = openapi ? second : args.at(-1);
+  if (docs ? !second : openapi ? !second || !couldRun(second) : !handsOverAHandler(call, pathIndex)) return true;
+  if (!routes.length || !methods.length) {
+    unread();
+    return true;
+  }
+  const stops = docs ? { guards: [], firstCalls: [] } : openapi
+    ? declarationStops(handlerFunction(handler) ?? call, ctx, true)
+    : routeStops(call, pathIndex, ctx, true);
+  for (const arg of config?.middleware ?? []) {
+    const check = middlewareStop(arg, true);
+    if (check) stops.guards.push(stopGuard(check, ctx));
+  }
+  const pin = pinnedHandler(docs ? undefined : handler, call, ctx);
+  const facts = pin.handlerIsScope ? null : factsFor(handler, ctx);
+  const limits = routeLimits(config?.middleware ?? args.slice(pathIndex + 1, -1), ctx);
+  const dispatch = kind === 'on' && args.length === 3 ? honoDispatchAddresses(handler) : undefined;
+  for (const path of routes) {
+    const route = router.prefix === null ? `…${joinHonoPath('', path)}` : joinHonoPath(router.prefix, path);
+    for (const method of methods) {
+      ctx.emit({
+        type: 'endpoint',
+        endpointKind: 'http-route',
+        key: `${method} ${route}`,
+        name: `${method} ${route}`,
+        method,
+        route,
+        framework: 'Hono',
+        writes: WRITE_METHODS.has(method),
+        guards: mergeStops(docs || openapi ? [] : middlewareGuards(call, ctx, true), stops.guards),
+        firstCalls: stops.firstCalls,
+        ...('notRefusing' in stops && stops.notRefusing ? { firstCallsNotRefusing: stops.notRefusing } : {}),
+        site: ctx.site(call, honoSiteLabel(callee, kind, path, first)),
+        ...pin,
+        ...(facts ? { handlerFacts: facts } : {}),
+        ...(limits.length > 0 ? { limits } : {}),
+        ...(dispatch && path.endsWith('/*')
+          ? { honoDispatch: dispatch.filter((entry) => entry.method === method).map((entry) => entry.path) }
+          : {}),
+        hono: at,
+      });
+    }
+  }
+  return true;
+}
+
+/**
  * Hono's `app.on(['GET', 'POST'], '/api/auth/*', handler)`: several methods (or several
  * paths) answered by one handler. Better Auth's own setup guide mounts its handler this
  * way, so without it the door people sign in through was missing from the map.
@@ -1342,7 +1431,7 @@ function honoOnCall(call: CallExpression, ctx: DetectorContext): void {
   const methods = stringArray(argAt(call, 0)).map((m) => m.toUpperCase()).filter((m) => HTTP_METHODS.includes(m));
   const routes = stringArray(argAt(call, 1)).filter((r) => r.startsWith('/'));
   if (methods.length === 0 || routes.length === 0 || !handsOverAHandler(call, 1)) return;
-  const stops = routeStops(call, 1, ctx);
+  const stops = routeStops(call, 1, ctx, true);
   const args = call.getArguments();
   const pin = pinnedHandler(args[args.length - 1], call, ctx);
   const facts = pin.handlerIsScope ? null : factsFor(args[args.length - 1], ctx);
@@ -1357,7 +1446,7 @@ function honoOnCall(call: CallExpression, ctx: DetectorContext): void {
         route,
         framework: 'Hono',
         writes: WRITE_METHODS.has(method),
-        guards: mergeStops(middlewareGuards(call, ctx), stops.guards),
+        guards: mergeStops(middlewareGuards(call, ctx, true), stops.guards),
         firstCalls: stops.firstCalls,
         ...(stops.notRefusing ? { firstCallsNotRefusing: stops.notRefusing } : {}),
         site: ctx.site(call, `${dotted}(…, '${route}', …)`),
@@ -2043,12 +2132,13 @@ function mergeStops(named: GuardInfo[], stops: GuardInfo[]): GuardInfo[] {
   return out;
 }
 
-function middlewareGuards(call: CallExpression, ctx: DetectorContext): GuardInfo[] {
+function middlewareGuards(call: CallExpression, ctx: DetectorContext, hono = false): GuardInfo[] {
   const guards: GuardInfo[] = [];
   for (const arg of call.getArguments().slice(1, -1)) {
     const name = dottedName(Node.isCallExpression(arg) ? arg.getExpression() : arg);
     if (!name) continue;
     const guard = guardFromName(name, ctx, Node.isCallExpression(arg) ? arg.getExpression() : arg);
+    if (hono && guard?.basis === 'refusal' && middlewareFunction(arg)) continue; // Read by routeStops with the continuation binding.
     if (guard) guards.push({ ...guardAt(guard, call.getStartLineNumber()), how: 'middleware' });
   }
   return guards;
