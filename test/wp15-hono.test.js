@@ -45,3 +45,38 @@ test('finds served documentation and omits descriptions and changes never mounte
   assert.ok(doors.get('GET /api/schema.json'));
   assert.ok(![...doors.keys()].some((name) => /draft|added-too-late/.test(name)));
 });
+
+test('each fresh Hono app gets the factory registrations and only its own later registrations', () => {
+  for (const name of [
+    'POST /access/visitor/member/inside', 'POST /access/staff/member/inside',
+    'POST /access/visitor/member/added', 'POST /access/staff/review', 'POST /access/direct-staff/moderate',
+  ]) {
+    assert.equal(doors.get(name)?.meta.access.verdict, 'checked', name);
+  }
+  for (const name of [
+    'POST /access/visitor/comment', 'POST /access/visitor/shared-bulletin',
+    'POST /access/staff/shared-bulletin', 'POST /access/direct/message', 'POST …/unplaced',
+  ]) {
+    assert.equal(doors.get(name)?.meta.access.verdict, 'unknown', name);
+    assert.deepEqual(doors.get(name).meta.guards, [], name);
+  }
+  for (const name of [
+    'POST /access/staff/comment', 'POST /access/visitor/review', 'POST /access/direct-staff/message',
+    'POST /access/direct/moderate', 'POST /access/uncertain/unplaced', 'POST /member/inside',
+  ]) {
+    assert.ok(!doors.has(name), name);
+  }
+});
+
+test('Hono checks must refuse before calling the continuation bound to the second parameter', () => {
+  for (const name of ['late/mounted', 'late-inline', 'late-destructured', 'late-named']) {
+    const door = doors.get(`POST /access/${name}`);
+    assert.equal(door?.meta.access.verdict, 'unknown', name);
+    assert.deepEqual(door.meta.guards, [], name);
+  }
+  for (const name of ['before-next', 'unrelated-next']) {
+    const door = doors.get(`POST /access/${name}`);
+    assert.equal(door?.meta.access.verdict, 'checked', name);
+    assert.match(door.meta.access.receipt[0].snippet, /401/);
+  }
+});

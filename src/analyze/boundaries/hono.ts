@@ -14,8 +14,8 @@ export interface HonoRouter {
   origin: Node;
   prefix: string | null;
   openapi: boolean;
-  /** A constructor with no routes added by the expression that produced it. */
-  fresh: boolean;
+  /** The app created inside the factory, whose registrations each call starts with. */
+  template?: Node;
 }
 
 /** The call's position on a route table, used to tell whether a step runs before the handler. */
@@ -24,6 +24,16 @@ export interface HonoRegistration {
   offset: number;
   scope: number;
   conditional?: boolean;
+  /** The app was made inside a function and needs a known caller or mount. */
+  local?: boolean;
+}
+
+/** A factory call creates its own app, with the registrations from one local allocation. */
+export interface HonoFactoryCall {
+  type: 'hono-factory-call';
+  path: string;
+  at: HonoRegistration;
+  template: { router: string; path: string; scope: number };
 }
 
 /** One app copied into another by Hono's `.route()`, with the address the parent adds. */
@@ -71,22 +81,32 @@ export function honoInitializer(node: Node): Node | undefined {
   }
 }
 
-function returnedBy(callee: Node): { value: Node; onlyReturn: boolean } | undefined {
+function returnedBy(callee: Node): { value: Node; owner: Node } | undefined {
   const target = unwrapHonoExpression(callee);
   if (!Node.isIdentifier(target) && !Node.isPropertyAccessExpression(target)) return;
   const name = Node.isPropertyAccessExpression(target) ? target.getNameNode() : target;
   const fn = name.getDefinitionNodes().find(Node.isFunctionDeclaration) ?? honoInitializer(target);
   if (!fn || !(Node.isFunctionDeclaration(fn) || Node.isArrowFunction(fn) || Node.isFunctionExpression(fn))) return;
   const body = fn.getBody();
-  if (!body) return;
-  if (!Node.isBlock(body)) return { value: body, onlyReturn: true };
+  if (!body || fn.isAsync() || (Node.isArrowFunction(fn) ? false : fn.isGenerator())) return;
+  if (!Node.isBlock(body)) return { value: body, owner: fn };
   const statements = body.getStatements();
   const last = statements.at(-1);
   if (!last || !Node.isReturnStatement(last)) return;
   const returns = body.getDescendantsOfKind(SyntaxKind.ReturnStatement)
     .filter((ret) => ret.getFirstAncestor(Node.isFunctionLikeDeclaration) === fn);
   const value = last.getExpression();
-  if (value && returns.length === 1) return { value, onlyReturn: statements.length === 1 };
+  if (value && returns.length === 1) return { value, owner: fn };
+}
+
+function factoryRouter(call: CallExpression, seen: Set<Node>): HonoRouter | undefined {
+  if (call.hasQuestionDotToken()) return;
+  const returns = returnedBy(call.getExpression());
+  if (!returns) return;
+  const router = honoRouter(returns.value, seen);
+  if (!router) return;
+  const owner = router.origin.getFirstAncestor(Node.isFunctionLikeDeclaration);
+  return owner === returns.owner ? { ...router, origin: call, template: router.origin } : router;
 }
 
 /** Joins Hono path pieces, including the slashless address of a mounted sub-app's root. */
@@ -97,9 +117,8 @@ export function joinHonoPath(prefix: string, route: string): string {
 }
 
 /**
- * Resolves a Hono receiver through constants, imports, fluent calls and simple factories.
- * Both arms of a conditional can stand for the same router when they return the same
- * factory's route table. A function returning different apps needs more runtime evidence.
+ * Resolves a Hono receiver through constants, imports, fluent calls and factories that
+ * return one known app. A call gets its own table when the app is made in that factory.
  */
 export function honoRouter(expression: Node | undefined, seen = new Set<Node>()): HonoRouter | undefined {
   if (!expression) return;
@@ -109,8 +128,8 @@ export function honoRouter(expression: Node | undefined, seen = new Set<Node>())
   try {
     if (Node.isNewExpression(node)) {
       const imported = importOf(unwrapHonoExpression(node.getExpression()));
-      if (imported?.module === OPENAPI && imported.name === 'OpenAPIHono') return { origin: node, prefix: '', openapi: true, fresh: true };
-      if (imported?.name === 'Hono' && HONO_CONSTRUCTORS.has(imported.module)) return { origin: node, prefix: '', openapi: false, fresh: true };
+      if (imported?.module === OPENAPI && imported.name === 'OpenAPIHono') return { origin: node, prefix: '', openapi: true };
+      if (imported?.name === 'Hono' && HONO_CONSTRUCTORS.has(imported.module)) return { origin: node, prefix: '', openapi: false };
     }
     if (Node.isCallExpression(node)) {
       const callee = node.getExpression();
@@ -124,17 +143,10 @@ export function honoRouter(expression: Node | undefined, seen = new Set<Node>())
         }
         if (FLUENT.has(method) || HTTP_METHODS.has(method.toUpperCase())) {
           const router = honoRouter(callee.getExpression(), seen);
-          if (router) return { ...router, fresh: false };
+          if (router) return router;
         }
       }
-      const returns = returnedBy(callee);
-      const router = honoRouter(returns?.value, seen);
-      if (!router) return;
-      // A factory that only constructs an empty app gives each caller its own table.
-      // A factory that registers routes already has a table with evidence in its body.
-      const value = returns && unwrapHonoExpression(returns.value);
-      const local = value && (router.origin === value || router.origin.getAncestors().includes(value));
-      return returns?.onlyReturn && local && router.fresh ? { ...router, origin: node } : router;
+      return factoryRouter(node, seen);
     }
     if (Node.isConditionalExpression(node)) {
       const yes = honoRouter(node.getWhenTrue(), seen);
@@ -145,6 +157,19 @@ export function honoRouter(expression: Node | undefined, seen = new Set<Node>())
   } finally {
     seen.delete(node);
   }
+}
+
+/** Lists the possible apps at a mount when every arm of a conditional names a known app. */
+export function honoMountTargets(expression: Node | undefined, remaining = 8): HonoRouter[] {
+  if (!expression || remaining <= 0) return [];
+  const router = honoRouter(expression);
+  if (router) return [router];
+  const node = unwrapHonoExpression(expression);
+  if (!Node.isConditionalExpression(node)) return honoMountTargets(honoInitializer(node), remaining - 1);
+  const yes = honoMountTargets(node.getWhenTrue(), remaining - 1);
+  const no = honoMountTargets(node.getWhenFalse(), remaining - 1);
+  if (!yes.length || !no.length) return [];
+  return [...new Map([...yes, ...no].map((target) => [target.origin, target])).values()];
 }
 
 /** Resolves a registered OpenAPI description through `const`s and imports to the real `createRoute` call. */
@@ -185,10 +210,32 @@ export function honoRegistration(call: CallExpression, router: HonoRouter, root:
     offset: call.getEnd(),
     scope: call.getFirstAncestor(Node.isFunctionLikeDeclaration)?.getStart() ?? 0,
     ...(conditional ? { conditional: true } : {}),
+    ...(router.origin.getFirstAncestor(Node.isFunctionLikeDeclaration) ? { local: true } : {}),
   };
 }
 
-/** Each source constructor identifies one route table even when the app is named or returned elsewhere. */
+/** Records a factory call and the app it creates, even when it has no later registrations. */
+export function honoFactoryCall(call: CallExpression, root: string): HonoFactoryCall | undefined {
+  const router = factoryRouter(call, new Set([call]));
+  const origin = router?.template;
+  if (!router || !origin || router.origin !== call) return;
+  return {
+    type: 'hono-factory-call',
+    path: relPosix(root, call.getSourceFile().getFilePath()),
+    at: honoRegistration(call, router, root),
+    template: {
+      router: allocationKey(origin, root),
+      path: relPosix(root, origin.getSourceFile().getFilePath()),
+      scope: origin.getFirstAncestor(Node.isFunctionLikeDeclaration)!.getStart(),
+    },
+  };
+}
+
+function allocationKey(origin: Node, root: string): string {
+  return `${relPosix(root, origin.getSourceFile().getFilePath())}:${origin.getStart()}`;
+}
+
+/** Identifies the app by where it was made, using the call site for a fresh app from a factory. */
 export function honoRouterKey(router: HonoRouter, root: string): string {
-  return `${relPosix(root, router.origin.getSourceFile().getFilePath())}:${router.origin.getStart()}`;
+  return allocationKey(router.origin, root);
 }

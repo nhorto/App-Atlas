@@ -228,6 +228,7 @@ function describesTheApp(): (finding: BoundaryFinding) => boolean {
       case 'router-build':
       case 'router-mount':
       case 'hono-mount':
+      case 'hono-factory-call':
       case 'router-handoff':
       case 'router-guard':
       case 'path-constant':

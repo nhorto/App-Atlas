@@ -54,9 +54,10 @@ export interface CachePlan {
  * their own box and points doors at named handlers in other files (Week 2).
  * `type-only-1` lets the file map hide files that only declare types.
  * `hono-1` records the Hono route tables and their mounting order (Week 4).
+ * `hono-2` keeps fresh factory apps apart and follows the middleware's second argument.
  * `browser-credentials-1` traces keys a server hands to the browser (Week 4).
  */
-const DETECTION_REVISION = 'supabase-functions-1+next-4+handlers-1+type-only-1+hono-1+browser-credentials-1';
+const DETECTION_REVISION = 'supabase-functions-1+next-4+handlers-1+type-only-1+hono-2+browser-credentials-1';
 
 /** A shared key for project settings that can change the findings in any cached file. */
 export function fingerprintProject(project: ProjectInfo, toolVersion: string, options: PluginOptions): string {
