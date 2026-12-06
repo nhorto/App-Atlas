@@ -219,8 +219,10 @@ export interface TypeMeta {
    * `security_invoker`), sit in the schema the app's public key can read, and this table's
    * own read rule holds something back. `audience` is who can read through the view. A
    * view the owner declared shared in `atlas.json` ("tables") is left out by the analyzer.
+   * `unsure` says why App Atlas couldn't be sure the view shows this table's rows (it names
+   * the table only in a condition, say): the report then says "couldn't tell", not a problem.
    */
-  exposedByViews?: { view: string; audience: 'anon' | 'authenticated'; receipt: CodeSite[] }[];
+  exposedByViews?: { view: string; audience: 'anon' | 'authenticated'; receipt: CodeSite[]; unsure?: string }[];
 }
 
 /** What the migrations say protects a table's rows. */
