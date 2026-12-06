@@ -13,7 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyzeProject } from '../analyze/index.js';
 import { writeIntent } from '../analyze/intent.js';
-import { buildReport, reportItems, type IntentAction, type Report } from '../model/report.js';
+import { buildReport, isSentToBrowserItem, reportItems, type IntentAction, type Report } from '../model/report.js';
 import { protectAtlasSource } from '../model/source-disclosure.js';
 import type { Atlas } from '../model/types.js';
 import type { ScopeRecord } from '../model/store.js';
@@ -482,13 +482,15 @@ function handleRequest(
       /** The code behind one step of a walkthrough, read from disk on demand. */
       case '/api/source': {
         // A receipt can point at a different file from the map target. Only allow
-        // locations from the report, and never open the value behind a secret finding.
+        // locations from the report, and never open the value behind a secret finding. A key
+        // sent to the browser at runtime is the exception: its lines read and send the key,
+        // they don't hold it, and they still pass the same live secret check.
         const receiptId = url.searchParams.get('item');
         if (receiptId !== null) {
           const item = snapshot.report.questions.flatMap((question) => question.items).find((one) => one.id === receiptId);
           const receipt = item?.receipt[Number(url.searchParams.get('receipt'))];
           if (!item || !receipt) return sendJson(res, 404, { error: 'This evidence is no longer in the report.' });
-          const slice = readReceiptSource(graph.meta.root, receipt.path, receipt.line, graph.meta.secretFindings, item.question === 'secrets');
+          const slice = readReceiptSource(graph.meta.root, receipt.path, receipt.line, graph.meta.secretFindings, item.question === 'secrets' && !isSentToBrowserItem(item));
           if (!slice) return sendJson(res, 404, { error: 'App Atlas couldn’t open this line.' });
           return sendJson(res, 200, slice);
         }
@@ -584,7 +586,7 @@ function localWrite(req: http.IncomingMessage): boolean {
 function isIntentAction(value: unknown): value is IntentAction {
   if (!value || typeof value !== 'object') return false;
   const { key, value: entry, reason } = value as Partial<IntentAction>;
-  return (key === 'intended' || key === 'guards' || key === 'public' || key === 'tables')
+  return (key === 'intended' || key === 'guards' || key === 'public' || key === 'tables' || key === 'secrets')
     && typeof entry === 'string' && (reason === undefined || typeof reason === 'string');
 }
 

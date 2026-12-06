@@ -278,7 +278,7 @@ async function intend(dir: string, target: string | undefined, options: IntendOp
     return EXIT.error;
   }
 
-  if ((action.key === 'intended' || action.key === 'tables')) {
+  if (action.key === 'intended' || action.key === 'tables' || action.key === 'secrets') {
     if (!reason) {
       deps.err(`Say why with --reason "…": it is what a reader of the report sees instead of the warning.`);
       return EXIT.error;
@@ -294,7 +294,8 @@ async function intend(dir: string, target: string | undefined, options: IntendOp
     action.key === 'guards' ? `${action.value} is one of this project's checks`
       : action.key === 'public' ? `${action.value} is public on purpose`
         : action.key === 'tables' ? `the ${action.value} table is shared on purpose: ${action.reason}`
-          : `${action.value} is open on purpose: ${action.reason}`;
+          : action.key === 'secrets' ? `${action.value} sends a key to the browser on purpose: ${action.reason}`
+            : `${action.value} is open on purpose: ${action.reason}`;
   deps.out(`${written.changed ? 'Recorded' : 'Already recorded'} in ${shown}: ${what}\n`);
 
   const after = reportFor(await deps.analyze(dir, options.scope, options.allLanguages));

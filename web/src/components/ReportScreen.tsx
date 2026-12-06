@@ -275,7 +275,10 @@ function ReportCard({ item, label, location, saving, recorded, onRecord, onShow 
           <button type="submit" className="report-primary" disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
         </form>
       ) : null}
-      <div className="report-feedback" role="status">{message || (recorded ? 'Recorded in atlas.json. App Atlas still finds this after checking again.' : '')}</div>
+      {/* A key sent to the browser on purpose stays listed, now as the owner's reason ("info"). */}
+      <div className="report-feedback" role="status">{message || (recorded
+        ? item.kind === 'info' ? 'Recorded in atlas.json.' : 'Recorded in atlas.json. App Atlas still finds this after checking again.'
+        : '')}</div>
       {error ? <p className="report-error" role="alert">{error}</p> : null}
     </article>
   );
