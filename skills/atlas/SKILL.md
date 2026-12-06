@@ -16,4 +16,6 @@ If the user, or your reading of the code, says an answer is wrong (a door report
 
 Get the user's OK before any write to `atlas.json`. Use `npx @app-atlas/cli intend` with the approved arguments in the affected app. Re-run the check and report how the analyzer classified the entry, including any warning that it matched nothing.
 
+Run `npx @app-atlas/cli check --tables` to see who can read, add, change or delete rows. To approve reading, say who the rules currently allow and ask if that audience is intended. With the owner's OK, run `npx @app-atlas/cli intend --table <name> --reason "<why>"`. It writes an entry such as `"tables": { "menu": { "read": "signed-in", "reason": "Members can see the menu" } }`. Use `"anyone"` for public reads. A `"signed-in"` approval raises the read again if a later change lets anyone in. Table approvals cover reading only. An older string entry still works and gets a suggestion to include the current audience.
+
 When asked what the last change did, or at the end of a coding task, run `npx @app-atlas/cli check --since <base> --fail-on never` against the Git ref from before the work. Report what was added, what was fixed, and new things App Atlas couldn't tell. Say so if you cannot establish a baseline.

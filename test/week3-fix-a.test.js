@@ -182,7 +182,7 @@ test('scoped CLI, MCP and browser saves leave inherited intent and sibling apps 
   assert.equal(fs.readFileSync(shared, 'utf8'), parent);
 });
 
-const action = { key: 'tables', value: 'menu', reason: 'Anyone can read the menu.' };
+const action = { key: 'tables', value: 'menu', read: 'anyone', reason: 'Anyone can read the menu.' };
 
 test('intent rejects an invalid target map and atomically replaces a valid file', (t) => {
   const dir = temp(t);
@@ -207,7 +207,7 @@ test('intent rejects an invalid target map and atomically replaces a valid file'
     assert.equal(writeIntent(dir, action).changed, true);
     if (before !== null) assert.equal(JSON.parse(fs.readFileSync(before, 'utf8')).tables.menu, undefined);
     assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {
-      tables: { older: 'Earlier reason', menu: action.reason }, custom: 1,
+      tables: { older: 'Earlier reason', menu: { read: action.read, reason: action.reason } }, custom: 1,
     });
   } finally {
     if (before !== null) fs.closeSync(before);
@@ -233,6 +233,9 @@ test('check and the browser report skipped languages in the selected app', async
   const one = path.join(root, 'apps/one');
   fs.writeFileSync(path.join(one, 'requirements.txt'), 'fastapi\n');
   fs.writeFileSync(path.join(one, 'service.py'), 'from fastapi import FastAPI\napp = FastAPI()\n@app.get("/kitchen")\ndef kitchen():\n    return {}\n');
+  const migrations = path.join(one, 'supabase', 'migrations');
+  fs.mkdirSync(migrations, { recursive: true });
+  fs.writeFileSync(path.join(migrations, '001_menu.sql'), 'CREATE TABLE menu (dish text);\nALTER TABLE menu ENABLE ROW LEVEL SECURITY;\nCREATE POLICY browse ON menu FOR SELECT USING (true);\n');
   commitFixture(root);
   const selected = ['check', root, '--scope', 'one', '--fail-on', 'never'];
   const regular = run(...selected, '--json');
@@ -259,6 +262,7 @@ test('check and the browser report skipped languages in the selected app', async
   assert.deepEqual(complete.since.newProblems, []);
   assert.deepEqual(complete.since.newCouldntTell, []);
   assert.equal(run('intend', action.value + ' table', '-C', root, '--scope', 'one', '--reason', action.reason, '--all-languages').status, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(one, 'atlas.json'), 'utf8')).tables.menu, { read: action.read, reason: action.reason });
 });
 
 test('a failed current app or baseline and a CLI usage error all exit 2', async (t) => {

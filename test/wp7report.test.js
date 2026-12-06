@@ -145,7 +145,7 @@ test('a table any signed-in user can change is question 2, said once per audienc
   assert.equal(item.also, undefined);
   assert.equal(item.sentence, 'Any signed-in user can read, change and delete every row in tasks, and add rows.');
   assert.ok(!/app\.tasks/.test(item.title), 'the schema is plumbing');
-  assert.deepEqual(item.intent, { key: 'tables', value: 'tasks', reason: 'shared on purpose: <say why>' });
+  assert.deepEqual(item.intent, { key: 'tables', value: 'app.tasks', read: 'signed-in', reason: 'shared on purpose: <say why>' });
 });
 
 test('a table anyone can write to is question 1 and 2; payment records are question 5 too', () => {

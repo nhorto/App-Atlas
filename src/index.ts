@@ -36,9 +36,9 @@ export {
 } from './model/report.js';
 export type {
   Report, ReportDiff, ReportItem, ReportQuestion, QuestionId, QuestionStatus, ItemKind, IntentAction, ReceiptLine,
-  WorkspaceReport, WorkspaceReportApp,
+  ReportTable, ReportTableCell, WorkspaceReport, WorkspaceReportApp,
 } from './model/report.js';
-export { renderReport, renderWorkspaceReport, renderDiff, renderPrompt, renderWrongAnswer } from './check/render.js';
+export { renderReport, renderWorkspaceReport, renderTables, renderDiff, renderPrompt, renderWrongAnswer } from './check/render.js';
 export { wrongAnswerIssue, ISSUES_URL } from './model/wrong-answer.js';
 export type { WrongAnswerContext, WrongAnswerIssue } from './model/wrong-answer.js';
 export { writeIntent, loadIntent, parseIntent, verifyIntent } from './analyze/intent.js';

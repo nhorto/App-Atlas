@@ -153,7 +153,8 @@ export function buildMapPicture(graph: AtlasGraph): MapPicture {
     const sites = item ? item.receipt.map(({ path, line }) => ({ path, line, nodeId: node.id })) : rule.sites;
     places.push({
       state, changed: mark(node).changed, id: node.id, title: tableName(node.name), kind: 'table',
-      detail: item ? item.sentence : node.meta.sharedOnPurpose ? 'Shared on purpose (atlas.json).' : hasRules ? rule.text : 'A table your app keeps; the doors in front of it decide who reaches it.',
+      detail: item ? item.sentence : hasRules && node.meta.sharedOnPurpose ? `Read is intended (atlas.json) — ${(node.meta.sharedOnPurpose as { reason: string }).reason}`
+        : hasRules ? rule.text : 'A table your app keeps; the doors in front of it decide who reaches it.',
       evidence: evidence(sites.length || !node.path ? sites : [{ path: node.path, line: node.startLine ?? 1, nodeId: node.id }]),
     });
   }
@@ -233,8 +234,10 @@ function tableRule(name: string, rules: TableRules | undefined): { state: MapSta
   const unresolved = TABLE_OPERATIONS.find((operation) => rules[operation].kind === 'other');
   if (unresolved) return { state: 'unknown', text: 'Couldn’t tell who can read or change rows.', sites: rules[unresolved].receipt };
   const owners = TABLE_OPERATIONS.some((operation) => rules[operation].kind === 'owner-only');
+  const staff = TABLE_OPERATIONS.some((operation) => rules[operation].kind === 'staff-only');
   return {
-    state: 'fine', text: owners ? 'Row rules limit users to their own rows.' : 'Row rules keep this table out of the browser.',
+    state: 'fine', text: staff && owners ? 'Row rules check for staff or the owner of the row.'
+      : staff ? 'Row rules check for a staff role.' : owners ? 'Row rules limit users to their own rows.' : 'Row rules keep this table out of the browser.',
     sites: TABLE_OPERATIONS.flatMap((operation) => rules[operation].receipt),
   };
 }
