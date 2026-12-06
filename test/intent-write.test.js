@@ -16,11 +16,11 @@ test('creates atlas.json with a reasoned door, then adds a guard without droppin
   const root = dir(t);
   const first = writeIntent(root, { key: 'intended', value: 'POST /api/demo', reason: 'free demo, rate limited' });
   assert.equal(first.changed, true);
-  writeIntent(root, { key: 'guards', value: 'requireAgent' });
-  const again = writeIntent(root, { key: 'guards', value: 'requireAgent' });
+  writeIntent(root, { key: 'guards', value: 'requireStaff' });
+  const again = writeIntent(root, { key: 'guards', value: 'requireStaff' });
   assert.equal(again.changed, false);
   const saved = JSON.parse(fs.readFileSync(path.join(root, 'atlas.json'), 'utf8'));
-  assert.deepEqual(saved, { intended: { 'POST /api/demo': 'free demo, rate limited' }, guards: ['requireAgent'] });
+  assert.deepEqual(saved, { intended: { 'POST /api/demo': 'free demo, rate limited' }, guards: ['requireStaff'] });
 });
 
 test('keeps keys it does not own and refuses an intended door with no reason', (t) => {
