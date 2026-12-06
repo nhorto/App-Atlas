@@ -168,6 +168,10 @@ function problemEvidence(problem, matches, atlas) {
       return broadWrite || broadChangeWithRead || publicRead || oldEvidence;
     });
   }
+  if (kind === 'rls-bypass-view') {
+    return atlas.nodes.some((node) => (!table || table === node.name) &&
+      node.meta?.exposedByViews?.some((exposure) => exposure.receipt.some(at)));
+  }
   if (kind === 'privilege-escalation') {
     return atlas.nodes.some((node) => (!table || table === node.name) &&
       node.meta?.writableEntitlements?.some((finding) => finding.receipt.some(at)));

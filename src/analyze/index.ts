@@ -602,17 +602,24 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
     const node = byId.get(id);
     if (node) node.meta.access = access;
   }
+  // Checked before the tables are stamped below, which can remove a declared view.
+  const intentProblems = [...intentWarnings, ...(intent ? verifyIntent(intent, nodes) : [])];
   // Tables the owner says are shared on purpose. Stamped on the table, not decided here:
   // the rules are still read and kept, and the report shows the owner's reason instead
   // of raising them.
   for (const [entry, reason] of Object.entries(intent?.tables ?? {})) {
     for (const node of nodes) {
-      if (node.kind === 'type' && node.meta.typeKind === 'table' && tableEntryMatches(entry, node.name)) {
-        node.meta.sharedOnPurpose = { reason, file: intent!.path };
+      if (node.kind !== 'type' || node.meta.typeKind !== 'table') continue;
+      if (tableEntryMatches(entry, node.name)) node.meta.sharedOnPurpose = { reason, file: intent!.path };
+      // A view can be declared shared by its own name: it is the thing the owner chose to publish.
+      const views = node.meta.exposedByViews as { view: string }[] | undefined;
+      if (views?.some((v) => tableEntryMatches(entry, v.view))) {
+        const left = views.filter((v) => !tableEntryMatches(entry, v.view));
+        if (left.length) node.meta.exposedByViews = left;
+        else delete node.meta.exposedByViews;
       }
     }
   }
-  const intentProblems = [...intentWarnings, ...(intent ? verifyIntent(intent, nodes) : [])];
   warnings.unshift(...intentProblems);
 
   options.onProgress?.('Building the map', 1, 1);

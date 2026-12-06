@@ -146,7 +146,13 @@ export function verifyIntent(intent: IntentFile, nodes: AtlasNode[]): string[] {
       warnings.push(`${intent.path} explains ${pattern}, but no door matches it`);
     }
   }
-  const tables = nodes.filter((node) => node.kind === 'type' && node.meta.typeKind === 'table').map((node) => node.name);
+  const tableNodes = nodes.filter((node) => node.kind === 'type' && node.meta.typeKind === 'table');
+  // Views count as names too: "tables" can declare a view shared on purpose. Read before
+  // the analyzer removes a declared view from its table, so the entry that did it matches.
+  const tables = [
+    ...tableNodes.map((node) => node.name),
+    ...tableNodes.flatMap((node) => ((node.meta.exposedByViews ?? []) as { view: string }[]).map((v) => v.view)),
+  ];
   for (const entry of Object.keys(intent.tables ?? {})) {
     if (!tables.some((table) => tableEntryMatches(entry, table))) {
       warnings.push(`${intent.path} says the ${entry} table is shared on purpose, but App Atlas found no table by that name`);

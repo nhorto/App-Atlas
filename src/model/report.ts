@@ -489,6 +489,7 @@ function tableItems(node: AtlasNode): ReportItem[] {
     writableEntitlements?: WritableEntitlement[];
     sharedOnPurpose?: { reason: string; file: string };
     fields?: { name: string }[];
+    exposedByViews?: { view: string; audience: 'anon' | 'authenticated'; receipt: CodeSite[] }[];
   };
   if (meta.typeKind !== 'table') return [];
   // What the table holds, so a reader can judge "meant to be shared?" without opening it.
@@ -562,6 +563,37 @@ function tableItems(node: AtlasNode): ReportItem[] {
         weight: 0,
       });
     }
+  }
+  // A view that shows this table's rows past its row rules: the rules the owner wrote say
+  // "not everyone", and the view says "everyone" without anyone deciding so.
+  for (const exposure of meta.exposedByViews ?? []) {
+    const view = tableName(exposure.view);
+    const anyone = exposure.audience === 'anon';
+    const question: QuestionId = anyone ? 'strangers' : 'other-users';
+    const sentence =
+      `The ${view} view shows rows from ${short} without the row rules on ${short} — a view runs as the database owner unless ` +
+      `it is made with security_invoker — so ${anyone ? 'anyone who opens your app' : 'any signed-in user'} can read every row it shows.`;
+    const receipt = receiptOf(exposure.receipt);
+    out.push({
+      id: `${question}:view ${exposure.view}`,
+      question,
+      ...(anyone ? { also: ['other-users' as const] } : {}),
+      kind: 'problem',
+      title: `${view} view`,
+      sentence,
+      receipt,
+      fixPrompt: prompt([
+        `App Atlas found a problem with the ${view} view: ${sentence}`,
+        `Evidence: ${receiptText(receipt)}`,
+        `Write a new migration that recreates the view with \`WITH (security_invoker = true)\` so ${short}’s row rules apply to whoever reads it ` +
+          '(or revoke select on it from anon and authenticated if only the server reads it). Don’t edit old migrations.',
+        `If everyone is meant to see what this view shows, don’t change anything: tell me, and run \`npx @app-atlas/cli intend --table ${view} --reason "<why>"\`.`,
+        'Then run `npx @app-atlas/cli check` and confirm this item is gone.',
+      ]),
+      intent: { key: 'tables', value: view, reason: 'shared on purpose: <say why>' },
+      nodeId: node.id,
+      weight: QUESTION_WEIGHT[question] + 7,
+    });
   }
   for (const finding of meta.writableEntitlements ?? []) {
     const sentence =
@@ -740,7 +772,7 @@ function answerFor(id: QuestionId, status: QuestionStatus, items: ReportItem[], 
         .sort();
       const shared = problems.filter((it) => it.question !== id).length;
       const see = shared
-        ? ` (${shared === problems.length ? (shared === 1 ? 'it is' : 'all are') : `${shared} are`} also under ${elsewhere.length === 1 ? 'question' : 'questions'} ${joinAnd(elsewhere.map(String))})`
+        ? ` (${shared === problems.length ? (shared === 1 ? 'it is' : 'all are') : `${shared} ${shared === 1 ? 'is' : 'are'}`} also under ${elsewhere.length === 1 ? 'question' : 'questions'} ${joinAnd(elsewhere.map(String))})`
         : '';
       return `${problems.length} ${NOUNS[id][problems.length === 1 ? 0 : 1]}${see}${gapNote}.`;
     }

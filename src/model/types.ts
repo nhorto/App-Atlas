@@ -214,6 +214,13 @@ export interface TypeMeta {
    * row rules and shows the reason instead. The rules themselves are still read and kept.
    */
   sharedOnPurpose?: { reason: string; file: string };
+  /**
+   * Views that show this table's rows past its row rules: they run as their owner (no
+   * `security_invoker`), sit in the schema the app's public key can read, and this table's
+   * own read rule holds something back. `audience` is who can read through the view. A
+   * view the owner declared shared in `atlas.json` ("tables") is left out by the analyzer.
+   */
+  exposedByViews?: { view: string; audience: 'anon' | 'authenticated'; receipt: CodeSite[] }[];
 }
 
 /** What the migrations say protects a table's rows. */

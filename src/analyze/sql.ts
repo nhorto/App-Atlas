@@ -20,6 +20,7 @@
 import type { TableOperation, WritableEntitlement } from '../model/tables.js';
 import type { CodeSite } from '../model/types.js';
 import { readPolicyClauses } from './table-policies.js';
+import { readViewStatement, viewAudience, type SqlView, type ViewExposure } from './sql-views.js';
 import type { SchemaField, SchemaModel } from './signals.js';
 
 /** A surviving policy and its conditions, kept only while reading the migrations. */
@@ -49,6 +50,8 @@ export interface SqlTable extends SchemaModel {
   supabase: boolean;
   entitlementChecks: WritableEntitlement[];
   updateTrigger: boolean;
+  /** Views in the exposed schema that read this table past its row rules (see `sql-views.ts`). */
+  exposedByViews: ViewExposure[];
 }
 
 /** The schema left by the migrations and policies on tables owned outside the repo. */
@@ -78,13 +81,26 @@ export function parseSqlMigrations(files: SqlFile[]): SqlSchemaResult {
   const orphanPolicies: SqlPolicy[] = [];
   const entitlements = new Map<string, { table: string; column: string; site: CodeSite }>();
   const views = new Map<string, string>();
+  const sqlViews = new Map<string, SqlView>();
 
   for (const file of files) {
     for (const stmt of statements(file.text)) {
       readStatement(stmt, file, tables, orphanPolicies);
       if (file.path.startsWith('supabase/migrations/')) {
         readEntitlementStatement(stmt, file.path, entitlements, views, tables);
+        readViewStatement(stmt, file.path, sqlViews, supabaseTableKey);
       }
+    }
+  }
+
+  // A view that reads a table with row security on, and runs as its owner, shows that
+  // table's rows to whoever may read the view — past the policies the table relies on.
+  for (const view of sqlViews.values()) {
+    const audience = viewAudience(view);
+    if (!audience) continue;
+    for (const base of view.bases) {
+      const table = tables.get(base);
+      if (table?.supabase && table.rlsEnabled) table.exposedByViews.push({ view: view.name, audience, receipt: view.sites });
     }
   }
 
@@ -294,6 +310,7 @@ function readStatement(
       supabase,
       entitlementChecks: [],
       updateTrigger: false,
+      exposedByViews: [],
     };
     for (const entry of splitTopLevel(body)) readTableEntry(entry.trim(), table);
     tables.set(name, table);
