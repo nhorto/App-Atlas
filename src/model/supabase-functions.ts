@@ -6,6 +6,8 @@ export interface SupabaseEffect {
   kind: 'write' | 'read' | 'paid';
   target: string;
   site: CodeSite;
+  /** The rows it touches are picked by a user id or email the request supplied (see `DoorEffect.anyUserId`). */
+  anyUserId?: boolean;
 }
 
 /** The caller check, or the reachable effects that run without one, read from the handler. */
@@ -14,7 +16,13 @@ export interface SupabaseFunctionEvidence {
   effects: SupabaseEffect[];
 }
 
-/** Applies the function's own check. The platform's legacy public JWT establishes no caller identity. */
+/**
+ * Applies the function's own check. The platform's legacy public JWT establishes no caller identity.
+ *
+ * The first effect the function reaches without a check is also recorded on the verdict
+ * (`DoorAccess.effect`), so the report can file a function that calls a paid API under
+ * "can someone run up your bill" without reading the sentence.
+ */
 export function supabaseFunctionAccess(meta: EndpointMeta): DoorAccess {
   const evidence = meta.supabaseFunction;
   const entry = meta.sites[0];
@@ -29,24 +37,32 @@ export function supabaseFunctionAccess(meta: EndpointMeta): DoorAccess {
     };
   }
 
-  const effect = evidence?.effects[0];
+  // A write outranks a read, and one pointed at a user the caller names outranks one that isn't.
+  const effects = evidence?.effects ?? [];
+  const effect = effects.find((e) => e.kind === 'paid') ?? effects.find((e) => e.kind === 'write' && e.anyUserId)
+    ?? effects.find((e) => e.kind === 'write') ?? effects[0];
   // Where verify_jwt stays on, only call a sensitive path open if this analysis
   // also saw a legacy anon JWT used by the app, or it is explicitly off.
   if (effect && (disabled || meta.supabaseLegacyPublicJwt)) {
-    const who = disabled ? 'anyone' : "anyone with the app's public key";
+    // The public key ships inside every copy of the app, so "anyone with it" is anyone who opens it.
+    const who = disabled ? 'anyone' : 'anyone who opens your app (its public key is all this needs)';
     const verb = effect.kind === 'write' ? 'write to' : effect.kind === 'read' ? 'read from' : 'call';
+    const whose = effect.anyUserId && effect.kind !== 'paid' ? ' for any user they name' : '';
     return {
       verdict: 'open',
-      reason: `${who} can send a request to ${meta.route} and it will ${verb} ${effect.target}. App Atlas followed the code to ${effect.site.path}:${effect.site.line} and found no caller check on that path`,
-      receipt: [...receipt, effect.site],
+      reason: `${who} can send a request to ${meta.route} and it will ${verb} ${effect.target}${whose}. App Atlas followed the code to ${effect.site.path}:${effect.site.line} and found no caller check on that path`,
+      // In the order the sentence tells it: the function, what it reaches, and the setting that lets everyone in.
+      receipt: [entry, effect.site, disabled].filter((site): site is CodeSite => !!site),
       source: 'code',
+      effect: { kind: effect.kind, target: effect.target, ...(effect.anyUserId ? { anyUserId: true } : {}) },
     };
   }
   return {
     verdict: 'unknown',
-    reason: disabled ? 'the platform JWT check is off, and App Atlas could not prove what a caller can do'
-      : "the platform can accept the project's legacy public key, and App Atlas could not establish access from the function's own code",
+    reason: disabled ? "Supabase lets anyone call this function (verify_jwt is off), and App Atlas couldn't see what it does for them"
+      : "Supabase lets anyone with your app's public key call this function, and App Atlas couldn't see the function check who is calling",
     receipt,
     source: 'code',
+    ...(effect ? { effect: { kind: effect.kind, target: effect.target, ...(effect.anyUserId ? { anyUserId: true } : {}) } } : {}),
   };
 }

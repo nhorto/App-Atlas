@@ -56,7 +56,8 @@ export const SUPPORTED_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
  */
 const INSTRUCTIONS =
   'App Atlas maps this codebase from its source: every way in, what guards each one, where data goes, and what ' +
-  'reads which environment variable. Answers come from an analysis already written to `.app-atlas/`, so re-run ' +
+  'reads which environment variable. Start with the `check` tool: it answers "is anything wrong, how do you know, ' +
+  'and what do I do" with receipts and fix prompts. Answers come from an analysis already written to `.app-atlas/`, so re-run ' +
   '`app-atlas analyze` after editing code and call again to see the change. Everything is derived from the code as ' +
   'written — it cannot see deployed configuration, a running database, or a check in a file that would not parse — ' +
   'and each result says which of those limits applied. Where a result says nothing was found, that means nothing ' +

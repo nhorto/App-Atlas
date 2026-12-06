@@ -1,11 +1,4 @@
-/**
- * App Atlas — the boundary view and the security page.
- *
- * Same rules as styles.css: colour means zone, and nothing else is colour-coded —
- * with one deliberate exception on this page. Red, amber and green mean protection
- * status, because that is the whole point of SPEC.md 6.6 and a reader should be able
- * to see the answer before they read a word.
- */
+/** @fileoverview Lays out the app map, its evidence, and the shared map controls. */
 
 /* ---------- view tabs ---------- */
 
@@ -77,37 +70,6 @@
   overflow-x: hidden;
 }
 
-/* ---------- boundary view (SPEC 6.1) ---------- */
-
-.boundary {
-  display: flex;
-  flex-direction: column;
-  min-height: 100%;
-  padding: 20px 24px 28px;
-}
-
-.boundary-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-  margin-bottom: 8px;
-}
-
-.boundary-head h1 {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: 20px;
-  font-weight: 600;
-  letter-spacing: 0;
-}
-
-.boundary-head .sep {
-  color: var(--line-strong);
-  margin: 0 8px;
-}
-
 /* A cross-reference, set like one: "see page 12", not a button dressed as a pill. */
 .pill {
   border: 1px solid var(--line-strong);
@@ -136,275 +98,287 @@
   color: #8c2c20;
 }
 
-.boundary-scroll {
-  flex: 1;
-  display: flex;
-  overflow: auto;
-  padding: 8px 0;
+/* The app picture keeps text at reading size and lets its columns stack on narrow screens. */
+:root {
+  --map-fine: #346750;
+  --map-unknown: #805607;
+  --map-problem: #a32f36;
+  --map-changed: #355e9a;
+  --map-arrow: #847967;
 }
+.state-fine { --map-state: var(--map-fine); }
+.state-unknown { --map-state: var(--map-unknown); }
+.state-problem { --map-state: var(--map-problem); }
+.state-changed { --map-state: var(--map-changed); }
 
-/* `margin: auto` centres the picture while it fits and collapses to zero when it does
-   not. Centring with `justify-content` instead overflows equally into both ends, and
-   the half that spills past the start edge is unreachable — no scrollbar reaches it. */
-.boundary-fit {
-  position: relative;
-  flex: none;
-  margin: auto;
+.atlas-app-map {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 27px clamp(18px, 3.2vw, 54px) 40px;
+  font-size: 14px;
 }
-
-/* Scaled from the top-left so the wrapper's reserved box and the painted picture
-   start at the same point; the wrapper carries the scaled size. */
-.boundary-stage {
-  position: absolute;
-  top: 0;
-  left: 0;
-  transform-origin: top left;
-}
-
-.boundary-bands {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-
-.band {
-  fill: var(--zone-api);
-  opacity: 0.16;
-  transition: opacity 120ms ease;
-}
-
-.band-out {
-  fill: var(--zone-data);
-}
-
-.band.is-lit {
-  opacity: 0.45;
-}
-
-.band.is-dim {
-  opacity: 0.06;
-}
-
-.boundary-appbox {
-  position: absolute;
-  border: 1px solid var(--line-strong);
-  border-radius: 3px;
-  background: rgba(253, 252, 247, 0.6);
-}
-
-/* What each column is. Set as a caption rather than a heading — it labels the picture
-   from outside it, the way a figure's axis labels do, and must never compete with the
-   cards it sits above. The words change with the archetype; the geometry never does. */
-.boundary-caption {
-  position: absolute;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  padding-bottom: 4px;
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
-  color: var(--ink-faint);
-  white-space: nowrap;
-  overflow: hidden;
-  pointer-events: none;
-}
-
-.boundary-appname {
-  position: absolute;
-  top: 9px;
-  left: 0;
-  right: 0;
-  padding: 0 12px;
-  text-align: center;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-  color: var(--ink-faint);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* The zones inside the app box, ruled like the lines of a printed key: swatch,
-   name, count — the same three columns the map legend reads in. */
-.bzone {
-  position: absolute;
+.app-map-toolbar, .app-map-proof-head {
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 0 12px;
-  border: 1px solid var(--line);
-  border-radius: 2px;
-  background: var(--surface);
-  font-size: 13px;
+  justify-content: space-between;
+  gap: 16px;
 }
-
-.bzone::before {
-  content: '';
-  flex: none;
+.app-map-toolbar h1, .app-map-proof-head h2 {
+  margin: 0;
+  font: 650 32px/1.15 var(--font-display);
+  color: var(--ink);
+}
+.app-map-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  padding: 6px 11px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  font: inherit;
+}
+button.app-map-mode { cursor: pointer; }
+.app-map-mode:hover { background: var(--surface-press); }
+.app-map-mode input { accent-color: var(--ink-soft); }
+.map-state-key {
+  color: var(--ink-soft);
+  margin: 15px 0 22px;
+}
+.map-state-key.is-files {
+  margin: 0;
+  background: var(--surface);
+  max-width: calc(100% - 28px);
+}
+.map-state-key .mapkey-title { color: var(--ink-soft); }
+.map-key-state, .map-marks {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.map-state-key .mapkey-row { gap: 8px 15px; }
+.map-state-dot {
   width: 8px;
   height: 8px;
-  background: var(--zc, var(--zone-unknown));
+  border-radius: 50%;
+  background: var(--map-state);
 }
-
-.bzone-name {
-  font-weight: 500;
+.map-mark {
+  padding: 1px 5px;
+  color: var(--map-state);
+  background: color-mix(in srgb, var(--map-state) 9%, var(--surface));
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.4;
 }
-
-.bzone-count {
-  margin-left: auto;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-faint);
+.app-map-picture {
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) minmax(145px, .76fr) minmax(0, 1.12fr);
+  align-items: start;
+  gap: clamp(22px, 3.2vw, 53px);
+  padding-top: 16px;
+  border-top: 1px solid var(--line-strong);
 }
-
-/* Boundary cards are flat paper labels, like the map's: hairline frame, serif
-   name, mono detail. The glyph is a printed character in the margin — inked, not
-   boxed in a tile — and its ink says which way the data moves. */
-.bcard {
-  position: absolute;
+.app-map-picture > section > h2 {
+  margin: 0 0 12px;
+  font: 650 19px/1.2 var(--font-display);
+  color: var(--ink);
+}
+.app-map-audiences {
+  display: grid;
+  grid-template-columns: minmax(0, .9fr) minmax(0, 1.18fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+}
+.app-map-group {
+  min-width: 0;
+  padding: 9px;
+  background: color-mix(in srgb, var(--surface) 52%, var(--bg));
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.app-map-audiences > .app-map-group:first-child { grid-column: 1 / -1; }
+.app-map-audiences > .app-map-group:first-child .app-map-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.app-map-group.is-plain { padding: 0; border: 0; background: transparent; }
+.app-map-group h3 {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 0 12px;
-  text-align: left;
-  border: 1px solid var(--line-strong);
-  background: var(--label);
-  transition: opacity 120ms ease, border-color 120ms ease, background 120ms ease, box-shadow 120ms ease;
-}
-
-.bcard:hover {
-  border-color: var(--ink-faint);
-  background: var(--surface);
-}
-
-.bcard.is-selected {
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent);
-}
-
-.bcard.is-dim {
-  opacity: 0.35;
-}
-
-.bcard-glyph {
-  flex: none;
-  color: var(--ink-faint);
-  font-size: 15px;
-  line-height: 1;
-}
-
-.bcard-in .bcard-glyph {
-  color: #205e7c;
-}
-
-.bcard-out .bcard-glyph {
-  color: #266344;
-}
-
-.bcard-body {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.bcard-name {
-  font-family: var(--font-display);
-  font-size: 14px;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.bcard-detail {
-  font-size: 11px;
-  font-family: var(--mono);
-  color: var(--ink-faint);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* A count in red ink, not a lozenge: "3 open" written the way a proofreader
-   marks a fault in the margin. */
-.bcard-warn {
-  flex: none;
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: #a03325;
-}
-
-/*
- * The members of a group card.
- *
- * A card reading "Pages · 14 pages" used to open one of the fourteen, chosen by
- * nothing in particular — the reader saw a page they had not asked for and no sign
- * that thirteen others existed. It opens the list now.
- *
- * Absolutely positioned over the stage like the cards themselves, and above them, so a
- * long list can overlap the card below rather than reflowing the whole diagram.
- */
-.bcard-members {
-  position: absolute;
-  z-index: 6;
-  margin: 0;
-  padding: 5px;
-  list-style: none;
-  max-height: 240px;
-  overflow-y: auto;
-  border: 1px solid var(--line-strong);
-  border-radius: 3px;
-  background: var(--surface);
-  box-shadow: 0 8px 22px rgba(64, 54, 32, 0.16);
-}
-
-.bmember {
-  display: block;
-  width: 100%;
-  padding: 5px 7px;
-  border: 0;
-  border-radius: 5px;
-  background: none;
-  font: inherit;
-  font-size: 11.5px;
-  line-height: 1.35;
-  text-align: left;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 2px 7px;
   color: var(--ink);
+  font: 700 13px/1.35 var(--font);
+}
+.app-map-group h3 span { font-weight: 500; color: var(--ink-soft); }
+.app-map-cards {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.app-map-card {
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 3px;
+  height: 100%;
+  width: 100%;
+  padding: 8px 10px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-inline-start: 3px solid var(--map-state, var(--line-strong));
+  border-radius: 5px;
+  text-align: left;
   cursor: pointer;
+  font: inherit;
+}
+.app-map-card:hover, .app-map-card[aria-pressed='true'] {
+  background: var(--surface-press);
+  outline: 1px solid var(--ink-soft);
+  outline-offset: -1px;
+}
+.app-map-card-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 9px;
+  font-weight: 720;
   overflow-wrap: anywhere;
 }
-
-.bmember:hover {
-  background: var(--surface-press);
-}
-
-.bmember.is-selected {
-  background: var(--surface-press);
-  font-weight: 650;
-}
-
-/* Says the card has more behind it without competing with the name for room. At 10px
-   this rendered as an indeterminate dot, which is worse than no affordance at all. */
-.bcard-more {
-  flex: none;
-  font-size: 12px;
-  line-height: 1;
+.app-map-card-title small {
+  font-weight: 500;
   color: var(--ink-soft);
 }
-
-.boundary-foot {
-  margin: 12px 0 0;
+.app-map-card-detail {
+  color: var(--ink-soft);
   font-size: 12px;
-  color: var(--ink-faint);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.app-map-more {
+  margin-top: 7px;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  font: 650 12px var(--font);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.app-map-more:disabled { opacity: .55; cursor: default; }
+.app-map-core {
+  position: relative;
+  display: grid;
+  gap: 12px;
+  padding: 20px 12px;
+  min-height: 110px;
+  align-content: center;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
   text-align: center;
+}
+.app-map-name { font: 650 20px/1.25 var(--font-display); overflow-wrap: anywhere; }
+.app-map-core::before, .app-map-core::after {
+  content: '→';
+  position: absolute;
+  top: 37px;
+  color: var(--ink-soft);
+  font-size: 22px;
+}
+.app-map-core::before { right: calc(100% + clamp(3px, 1vw, 16px)); }
+.app-map-core::after { left: calc(100% + clamp(3px, 1vw, 16px)); }
+.app-map-empty, .app-map-notice { color: var(--ink-soft); line-height: 1.5; }
+.app-map-notice { border-inline-start: 3px solid var(--map-unknown); padding-inline-start: 10px; }
+.app-map-proof {
+  margin: 0 0 22px;
+  padding: 19px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  scroll-margin-top: 12px;
+}
+.app-map-proof:focus { outline: none; }
+.app-map-proof-head { align-items: flex-start; }
+.app-map-proof-head h2 { font-size: 23px; margin-bottom: 5px; }
+.app-map-proof .trace-head { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+.app-map-proof .trace-head h2 { font-size: 20px; }
+.app-map-proof .trace-chip { --zc: var(--line-strong); }
+.app-map-proof .trace-mark.is-writes { color: var(--ink-soft); background: var(--surface-press); }
+.app-map-proof .trace-chip-path, .app-map-proof .trace-sub { overflow-wrap: anywhere; }
+.app-map-evidence {
+  margin: 10px 0;
+  padding: 0;
+  display: grid;
+  gap: 7px;
+  list-style: none;
+}
+.app-map-evidence li { overflow-wrap: anywhere; }
+.app-map-evidence a { color: var(--ink); font-family: var(--mono); }
+.app-map-evidence pre {
+  margin: 4px 0 0;
+  padding: 7px 9px;
+  white-space: pre-wrap;
+  color: var(--ink);
+  background: var(--surface-press);
+}
+.app-map-step { margin: 12px 0 0; padding-top: 9px; border-top: 1px solid var(--line); }
+
+.map-files-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 13px; }
+.map-files-controls select { color: inherit; background: var(--surface); }
+.map-files-mode .card { --zc: var(--map-state, var(--line-strong)); }
+.map-files-mode .card .map-marks { margin: 3px 0 0; }
+.map-files-mode .card.is-focus,
+.map-files-mode .card.is-selected,
+.map-files-mode .react-flow__node.selected .card {
+  border-color: var(--ink-soft);
+  box-shadow: inset 0 0 0 1px var(--ink-soft);
+}
+.map-files-mode .card-open:hover { color: var(--ink); background: var(--surface); border-color: var(--ink-soft); }
+.map-files-mode .membrane-label { color: var(--ink-soft); background: var(--bg); }
+.map-files-mode .panel .dot, .map-files-mode .folder-tree .dot { --zc: var(--line-strong); }
+.map-files-mode .react-flow__controls { bottom: 87px; }
+.map-files-mode .react-flow__controls-button { background: var(--surface); color: var(--ink); fill: currentColor; }
+.map-files-mode .map-topline .hint { display: none; }
+
+@media (max-width: 850px) {
+  .app-map-audiences { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .app-map-picture { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .app-map-core { min-height: 70px; }
+  .app-map-core::before, .app-map-core::after { display: none; }
+  .map-files-mode .map-topline { flex-direction: column; }
+}
+@media (max-width: 500px) {
+  .app-map-audiences { grid-template-columns: minmax(0, 1fr); }
+  .app-map-audiences > .app-map-group:first-child .app-map-cards { grid-template-columns: minmax(0, 1fr); }
+}
+@media (prefers-color-scheme: dark) {
+  :root:has(.atlas-app-map, .map-files-mode) {
+    color-scheme: dark;
+    --bg: #1f2328;
+    --surface: #272c33;
+    --surface-press: #303640;
+    --label: #2a3037;
+    --ink: #f5eee4;
+    --ink-soft: #c2bcb0;
+    --ink-faint: #a6a193;
+    --line: #3b414b;
+    --line-strong: #505864;
+    --accent: #d8c9b1;
+    --accent-deep: #eee0c9;
+    --accent-soft: #3b414b;
+    --map-fine: #8ad0af;
+    --map-unknown: #edcb7b;
+    --map-problem: #ff9ca3;
+    --map-changed: #a1c6ff;
+    --map-arrow: #a19b90;
+  }
 }
 
 /* ---------- security badges (SPEC 6.6) ---------- */

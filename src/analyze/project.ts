@@ -73,6 +73,8 @@ export interface ProjectInfo {
 export interface DiscoverOptions {
   maxFiles: number;
   extraIgnores?: string[];
+  /** Include the experimental source readers and their project settings. Defaults to true. */
+  allLanguages?: boolean;
   /**
    * The directory the user actually asked about, when this run has narrowed to one app
    * inside it. Defaults to the root being discovered, which is the answer for every
@@ -103,7 +105,40 @@ export interface DiscoverOptions {
   inheritDeploymentFiles?: boolean;
 }
 
+const EXPERIMENTAL_LANGUAGES: Record<string, string> = {
+  '.py': 'Python',
+  '.pyi': 'Python',
+  '.ipynb': 'Python',
+  '.go': 'Go',
+  '.cs': 'C#',
+  '.xaml': 'C#',
+  '.rs': 'Rust',
+};
+
+const EXPERIMENTAL_SOURCE_GLOB = `**/*.{${Object.keys(EXPERIMENTAL_LANGUAGES).map((ext) => ext.slice(1)).join(',')}}`;
+const EXPERIMENTAL_IGNORES = [
+  EXPERIMENTAL_SOURCE_GLOB,
+  '**/{pyproject.toml,Pipfile,setup.cfg,go.mod,Cargo.toml}',
+  '**/{requirements.txt,requirements-dev.txt,requirements/base.txt}',
+  '**/*.{csproj,fsproj,vbproj}',
+  '**/Directory.{Packages,Build}.props',
+  '**/appsettings{,.*}.json',
+];
+
+/** The source files workspace discovery can weigh, including the experimental readers. */
 export const SOURCE_GLOB = '**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs,py,pyi,ipynb,go,cs,rs}';
+
+/** Names the experimental reader for a path, if one exists, without reading the file. */
+export function experimentalLanguage(file: string): string | undefined {
+  return EXPERIMENTAL_LANGUAGES[extOf(file)];
+}
+
+/** Lists experimental languages present in a project, using the same exclusions as discovery. */
+export async function experimentalLanguagesPresent(root: string, extraIgnores: string[] = []): Promise<string[]> {
+  const files = await scanRepoFiles(root, EXPERIMENTAL_SOURCE_GLOB, buildIgnoreMatcher(root, extraIgnores).patterns);
+  const found = new Set(files.map(experimentalLanguage));
+  return [...new Set(Object.values(EXPERIMENTAL_LANGUAGES))].filter((language) => found.has(language));
+}
 
 /**
  * Single-file component formats: a module in every sense except that nothing here can
@@ -219,6 +254,7 @@ const PYTHON_FRAMEWORKS: Record<string, string> = {
 };
 
 
+/** Finds the project's source and settings before any language reader runs. */
 export async function discoverProject(rootInput: string, options: DiscoverOptions): Promise<ProjectInfo> {
   const root = path.resolve(rootInput);
   if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
@@ -234,7 +270,11 @@ export async function discoverProject(rootInput: string, options: DiscoverOption
   // One matcher for the whole run. The source scans below hand their patterns to
   // fast-glob and the signal readers consult the compiled form, so a path left out of
   // one is left out of both — the flag means the same thing wherever it is honoured.
-  const ignores = buildIgnoreMatcher(root, options.extraIgnores ?? []);
+  const extraIgnores = [
+    ...(options.extraIgnores ?? []),
+    ...(options.allLanguages === false ? EXPERIMENTAL_IGNORES : []),
+  ];
+  const ignores = buildIgnoreMatcher(root, extraIgnores);
   // Where to look for deployment files. Above this app only when something above it
   // actually describes it — see `inheritDeploymentFiles`.
   const deploymentRoot =
@@ -326,7 +366,7 @@ export async function discoverProject(rootInput: string, options: DiscoverOption
     frameworks: detectFrameworks(packageJson, signals),
     signals,
     workspaces,
-    ignored: options.extraIgnores ?? [],
+    ignored: extraIgnores,
     unreadFormats,
     unreadLanguages,
     markupFiles,
@@ -364,25 +404,28 @@ export async function discoverProject(rootInput: string, options: DiscoverOption
 export async function countRepoLanguages(
   root: string,
   extraIgnores: string[] = [],
+  allLanguages = true,
 ): Promise<{ read: number; unreadLanguages: { ext: string; count: number }[] }> {
-  const ignores = buildIgnoreMatcher(root, extraIgnores);
-  const scan = async (glob: string): Promise<string[]> => {
-    const found = await fg(glob, {
-      cwd: root,
-      absolute: false,
-      dot: false,
-      onlyFiles: true,
-      followSymbolicLinks: false,
-      suppressErrors: true,
-      ignore: ignores.patterns,
-    });
-    return applyGitignore(root, found.map(toPosix));
-  };
+  const ignores = buildIgnoreMatcher(root, allLanguages ? extraIgnores : [...extraIgnores, EXPERIMENTAL_SOURCE_GLOB]);
+  const scan = (glob: string) => scanRepoFiles(root, glob, ignores.patterns);
 
   return {
     read: (await scan(SOURCE_GLOB)).length,
     unreadLanguages: countByExtension(await scan(UNREAD_LANGUAGE_GLOB)),
   };
+}
+
+async function scanRepoFiles(root: string, glob: string, ignore: string[]): Promise<string[]> {
+  const found = await fg(glob, {
+    cwd: root,
+    absolute: false,
+    dot: false,
+    onlyFiles: true,
+    followSymbolicLinks: false,
+    suppressErrors: true,
+    ignore,
+  });
+  return applyGitignore(root, found.map(toPosix));
 }
 
 /** `['a.vue', 'b.vue', 'c.svelte']` → `[{ ext: '.vue', count: 2 }, …]`, commonest first. */

@@ -1,7 +1,7 @@
 /**
  * @fileoverview Groups with a shape — the unit the words layer should describe (issue #49).
  *
- * From the [bake-off](../../docs/BAKEOFF.md): CodeBoarding's prose beat ours on our own
+ * From the [bake-off](../../docs/archive/BAKEOFF.md): CodeBoarding's prose beat ours on our own
  * fixture, and the reason was not the model. We ran the same family of model. They
  * cluster first, statically, and then ask for a description of *a group that already has
  * a shape*. We asked for a description of one file at a time and stacked the answers up.

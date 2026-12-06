@@ -46,7 +46,7 @@ function analyzeWithTheCli(fixture) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-cli-'));
   const root = path.join(dir, fixture);
   fs.cpSync(path.join(here, 'fixtures', fixture), root, { recursive: true });
-  execFileSync(process.execPath, [CLI, 'analyze', root, '--no-ai', '--quiet'], {
+  execFileSync(process.execPath, [CLI, 'analyze', root, '--no-ai', '--quiet', '--all-languages'], {
     stdio: 'pipe',
     encoding: 'utf8',
   });

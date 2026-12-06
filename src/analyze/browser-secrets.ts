@@ -3,14 +3,15 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ts } from 'ts-morph';
+import { credentialSpans, credentialValues } from '../model/credentials.js';
+import { credentialLines, protectAtlasSource } from '../model/source-disclosure.js';
 import type { Atlas, AtlasNode, SecretFinding } from '../model/types.js';
-import type { ProjectInfo } from './project.js';
+import { experimentalLanguage, type ProjectInfo } from './project.js';
 
 const JS = /\.[cm]?[jt]sx?$/i;
 const SOURCE = /\.(?:[cm]?[jt]sx?|pyi?|go|cs|rs|sql|vue|svelte|astro|html?|rb|php|java|kts?|swift|sh|bash|exs?|lua|dart|cpp|cc|c|h|hpp|scala|toml|json|ya?ml)$/i;
 const SERVER = /(?:^|\/)(?:api|server|supabase\/functions|node_modules|\.next|vendor)(?:\/|$)|(?:^|\/)(?:next|vite|vitest)\.config\.|\.server\./i;
 const PAID = /(?:^|_)(?:OPEN_?AI|ANTHROPIC|CLAUDE|STRIPE|ELEVEN_?LABS|PERPLEXITY|LOVABLE|REPLICATE|MIDJOURNEY|STABILITY|DEEPGRAM|ASSEMBLYAI|COHERE|RESEND|SENDGRID|TWILIO|GEMINI|MISTRAL|GROQ|FAL|RUNWAY|HUGGINGFACE|DEEPSEEK|XAI|OPENROUTER)(?:_|$)/i;
-const CREDENTIAL = /(?:eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{10,}|sk_live_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{16,})/g;
 const NAME = /^[A-Za-z_$][\w$.-]*$/;
 
 interface ParsedSource {
@@ -123,11 +124,6 @@ function jwtRole(value: string): string | undefined {
   }
 }
 
-function credentialValues(text: string): string[] {
-  return [...text.matchAll(CREDENTIAL)].map(([value]) => value).filter((value) =>
-    !/^(?:sk-|sk_live_)(?:your[-_]|example|placeholder|replace|dummy|x{8})/i.test(value));
-}
-
 function stringLabel(node: ts.Node, value: string): string {
   const owner = node.parent;
   let declaration = owner;
@@ -142,8 +138,11 @@ function stringLabel(node: ts.Node, value: string): string {
   return value.startsWith('eyJ') ? 'JWT literal' : value.startsWith('sk') ? 'API key literal' : 'Signing secret literal';
 }
 
-/** Collects locations only. The literal values stay in memory for removing them from other atlas text. */
-export function readSecretFindings(project: ProjectInfo): {
+/**
+ * Collects locations for secret findings, respecting the experimental language setting.
+ * The literal values stay in memory for removing them from other atlas text.
+ */
+export function readSecretFindings(project: ProjectInfo, allLanguages = true): {
   findings: SecretFinding[];
   redact: (atlas: Atlas) => void;
   legacyPublicJwt: boolean;
@@ -153,6 +152,14 @@ export function readSecretFindings(project: ProjectInfo): {
   const files = new Map<string, ParsedSource>();
   const findings: SecretFinding[] = [];
   const secrets = new Set<string>();
+  const hidden: Pick<SecretFinding, 'path' | 'line'>[] = [];
+  const inspectSource = (file: string, text: string) => {
+    const spans = credentialSpans(text);
+    for (const line of credentialLines(text, spans)) hidden.push({ path: file, line });
+    for (const { value } of spans) {
+      if (value.length >= 12 && jwtRole(value) !== 'anon') secrets.add(value);
+    }
+  };
   let legacyPublicJwt = false;
   const record = (name: string, kind: SecretFinding['kind'], path: string, line: number): void => {
     findings.push({ name, kind, path, line });
@@ -179,15 +186,20 @@ export function readSecretFindings(project: ProjectInfo): {
     }
   };
   for (const file of paths) {
+    if (!allLanguages && experimentalLanguage(file)) continue;
     if (/^\.env(?:\.[^/]+)?$/.test(path.posix.basename(file)) && committed.has(file)) {
       const body = read(project.root, file);
       if (body && credentialValues(body).some((value) => jwtRole(value) === 'anon')) legacyPublicJwt = true;
     } else if (JS.test(file)) {
       const body = read(project.root, file);
-      if (body !== undefined) files.set(file, parse(file, body));
+      if (body !== undefined) {
+        inspectSource(file, body);
+        files.set(file, parse(file, body));
+      }
     } else if (SOURCE.test(file) && committed.has(file)) {
       const body = read(project.root, file);
       if (!body) continue;
+      inspectSource(file, body);
       // Other source languages use quoted strings as well. Comments that open
       // the line are ignored, and the finding contains only the literal's kind.
       const lines = body.split('\n');
@@ -227,6 +239,7 @@ export function readSecretFindings(project: ProjectInfo): {
     findings: [...new Map(findings.map((item) => [`${item.path}:${item.line}:${item.name}`, item])).values()]
       .sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line || a.name.localeCompare(b.name)),
     redact(atlas) {
+      Object.assign(atlas, protectAtlasSource(atlas, hidden));
       if (!secrets.size) return;
       function visit(value: unknown): unknown {
         if (typeof value === 'string') {

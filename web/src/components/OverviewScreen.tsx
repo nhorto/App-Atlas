@@ -90,7 +90,6 @@ export function OverviewScreen({ view, tours, onDrill, onReveal, onStartTour, on
           did not come here to learn how many files they have. Whether the last run left
           anything to compare against is part of the answer, so the block appears even on
           a first run — silence would read as "nothing happened". */}
-      {view.changes ? <Changes report={view.changes} changes={meta.changes} onReveal={onReveal} /> : null}
 
       <section className="overview-stats">
         <Stat value={stats.files} label="files" />
@@ -291,6 +290,25 @@ function Unimported({ view, onReveal }: { view: UnimportedView; onReveal: (id: s
         ))}
       </ul>
     </Section>
+  );
+}
+
+/** Shows the existing comparison by itself, with an explicit first-run message. */
+export function ChangesScreen({ view, onReveal }: { view: OverviewView; onReveal: (id: string) => void }) {
+  return (
+    <div className="overview changes-page">
+      {view.changes && view.meta.changes?.baseline === 'compared' ? (
+        <Changes report={view.changes} changes={view.meta.changes} onReveal={onReveal} />
+      ) : (
+        <section className="changes changes-muted">
+          <h2>Since the last run</h2>
+          <p className="changes-headline">There is no earlier check to compare with.</p>
+          {view.meta.changes?.baseline === 'incomparable' && view.meta.changes.because ? (
+            <p className="changes-line">{sentenceCase(view.meta.changes.because)}.</p>
+          ) : null}
+        </section>
+      )}
+    </div>
   );
 }
 

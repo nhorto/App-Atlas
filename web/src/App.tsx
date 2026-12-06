@@ -1,20 +1,9 @@
 /**
- * @fileoverview The app shell and its six lenses.
+ * @fileoverview Opens on the Report and takes the reader from a finding to the right
+ * place in the Map. Also keeps the existing views and their shared links available.
  *
- * Each tab is one question about the same atlas — what gets in (SPEC.md 6.1), what
- * this app is, how the code is organized (6.2), where one way in leads and where a
- * pasted error came from (6.4), what the data looks like (6.3), who can get in
- * (6.6) — and each says its question in a fixed strip under the tabs. They share one
- * detail panel, because whatever you click the question is the same: what is this?
- *
- * Which one opens first is not fixed. A bare URL lands on the boundary view only when
- * there is a boundary to show; a project with none goes to the map instead, because
- * being dropped on an empty diagram reads as "this tool did not work". An explicit
- * `#hash` always wins over that.
- *
- * The rule this file exists to enforce: the canvas never receives the whole graph —
- * one level of the atlas is on screen at a time, with the connections between the
- * things on screen rolled up into single arrows.
+ * The canvas receives one level at a time, with connections between things on that
+ * level rolled up into single arrows.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -22,7 +11,6 @@ import {
   BackgroundVariant,
   Controls,
   MarkerType,
-  MiniMap,
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
@@ -37,6 +25,7 @@ import {
   fetchLevel,
   fetchNode,
   fetchOverview,
+  fetchReport,
   fetchScopes,
   fetchTours,
   fetchTourFor,
@@ -46,7 +35,6 @@ import {
 } from './api';
 import { layoutLevel, layoutOutsideWorld, MEMBRANE_ID, sizeOf, type Positioned } from './layout';
 import {
-  ARROW_BUDGET,
   arrowStyle,
   budgetEdges,
   edgeLabel,
@@ -56,25 +44,25 @@ import {
 } from './mapview';
 import type {
   AtlasNode,
-  AtlasStats,
   BoundaryView,
   EdgeKind,
   InsightsView,
   LevelView,
   NodeView,
   OverviewView,
+  Report,
   ScopeInfo,
   Tour,
   TypeView,
-  Zone,
 } from './types';
-import { AtlasNodeCard, MembraneNode, zoneLabel } from './components/AtlasNodeCard';
+import { AtlasNodeCard, MembraneNode } from './components/AtlasNodeCard';
 import { BoundaryScreen } from './components/BoundaryScreen';
 import { DetailPanel } from './components/DetailPanel';
 import { FolderTree } from './components/FolderTree';
 import { InsightsScreen } from './components/InsightsScreen';
 import { MapKey } from './components/MapKey';
-import { OverviewScreen } from './components/OverviewScreen';
+import { ChangesScreen, OverviewScreen } from './components/OverviewScreen';
+import { ReportScreen } from './components/ReportScreen';
 import { SearchPalette } from './components/SearchPalette';
 import { TraceScreen } from './components/TraceScreen';
 import { TypeScreen } from './components/TypeScreen';
@@ -83,40 +71,24 @@ import { atlasKey, forgetTour, recallTour, rememberTour, type ResumePoint } from
 
 const nodeTypes = { atlas: AtlasNodeCard, membrane: MembraneNode };
 
-const ZONES: Zone[] = ['ui', 'api', 'logic', 'data', 'config', 'test'];
+const MAP_VIEWS = ['boundaries', 'map', 'trace'] as const;
+type MapView = typeof MAP_VIEWS[number];
+type ViewName = MapView | 'report' | 'changes' | 'overview' | 'types' | 'insights';
 
 /**
- * Hidden when the Map first opens.
- *
- * Someone opening the Map is asking *what is my app*, and test code is not part of that
- * answer — it is part of how the app is checked. On this repo `test/fixtures` alone is
- * 175 files against 84 of source, so the default the other way round shows a picture of
- * the tests with the tool somewhere inside it.
- *
- * A map that quietly omits a sixth of the repo is the failure this project exists to
- * avoid, so the key says what it is holding back, with the count, at all times (#91).
+ * The top tabs are Report · Map · Changes (synthesis §4). The views a first-time reader
+ * doesn't need stay one click away under More, so shared links and habits keep working.
+ * Within the Map, the app picture, Files and Trace are linked from the strip under the tabs.
  */
-const HIDDEN_BY_DEFAULT: Zone[] = ['test'];
-
-type ViewName = 'boundaries' | 'overview' | 'map' | 'trace' | 'types' | 'insights';
-
-// Boundaries stays first: it is the home screen (SPEC.md 6.1) and the thing no other
-// tool does. Overview sits beside it for the reader who wants prose before a diagram.
-//
-// "Data model" and not "Data": the word on its own was claimed three times over — the
-// boundary view answers where data *goes*, the map's legend has a Data *zone*, and
-// this tab is about the shapes data is *in*. Whoever wanted "the data one" had to
-// guess.
-// Trace sits after the Map because it is the question you ask once you have seen the
-// shape of the code: not "what is here" but "where does this one way in get to".
-const TABS: { view: ViewName; label: string }[] = [
-  { view: 'boundaries', label: 'Boundaries' },
-  { view: 'overview', label: 'Overview' },
-  { view: 'map', label: 'Map' },
-  { view: 'trace', label: 'Trace' },
-  { view: 'types', label: 'Data model' },
+const MORE_LINKS = [
+  { view: 'overview', label: 'Overview and guided tours' },
   { view: 'insights', label: 'Security' },
-];
+  { view: 'types', label: 'Data model' },
+] as const;
+
+function isMapView(view: ViewName): view is MapView {
+  return MAP_VIEWS.some((name) => view === name);
+}
 
 /**
  * The question each view exists to answer, stated on screen.
@@ -133,10 +105,10 @@ const TABS: { view: ViewName; label: string }[] = [
  * the Data model is the data you keep.** One is files you would open; the other is the
  * records that are still there after the process exits.
  */
-const LEDES: Record<ViewName, string> = {
+const LEDES: Record<Exclude<ViewName, 'report' | 'changes'>, string> = {
   boundaries: 'What gets into your app, and where it ends up.',
   overview: 'What this app is, and where to start reading.',
-  map: 'The code you would open and edit — your real folders and files, and what uses what.',
+  map: 'Who can get in, and where your data goes.',
   trace: 'Pick a way in, and follow where it can get to and where it leaves your app.',
   types: 'The data your app keeps — the shapes and tables that outlive a single run.',
   insights: 'Who can get in, where your data goes, and what you rely on.',
@@ -150,7 +122,6 @@ const LEDES: Record<ViewName, string> = {
  * that — it is "which of these two did I want".
  */
 const NEIGHBOURS: Partial<Record<ViewName, { lead: string; view: ViewName; name: string }>> = {
-  map: { lead: 'For the shapes this code puts data into, see the', view: 'types', name: 'Data model' },
   types: { lead: 'For the files that read and write them, see the', view: 'map', name: 'Map' },
   // Boundaries counts the ways in; Trace follows one of them. Somebody looking at 45
   // doors and wanting to know what one of them does has landed one screen short.
@@ -158,6 +129,7 @@ const NEIGHBOURS: Partial<Record<ViewName, { lead: string; view: ViewName; name:
   trace: { lead: 'For everything that gets in and where it all ends up, see', view: 'boundaries', name: 'Boundaries' },
 };
 
+/** Opens the App Atlas browser at the Report or at the place named by a shared link. */
 export function App() {
   return (
     <ReactFlowProvider>
@@ -169,6 +141,13 @@ export function App() {
 function AtlasApp() {
   const initial = useMemo(readHash, []);
   const [view, setView] = useState<ViewName>(initial.view);
+  const [traceDoorId, setTraceDoorId] = useState(initial.doorId);
+  const [report, setReport] = useState<Report | null>(null);
+  const [reportError, setReportError] = useState(false);
+  const moreMenu = useRef<HTMLDetailsElement>(null);
+  const mapTab = useRef<HTMLButtonElement>(null);
+  const page = useRef<HTMLElement>(null);
+  const activeScope = useRef('');
   const [overview, setOverview] = useState<OverviewView | null>(null);
   const [boundaries, setBoundaries] = useState<BoundaryView | null>(null);
   const [insights, setInsights] = useState<InsightsView | null>(null);
@@ -184,7 +163,11 @@ function AtlasApp() {
   /** The level after the zone filter — what is actually on the canvas. */
   const [shown, setShown] = useState<ShownLevel | null>(null);
   const [positions, setPositions] = useState<Map<string, Positioned>>(new Map());
-  const [hiddenZones, setHiddenZones] = useState<Set<Zone>>(() => new Set(HIDDEN_BY_DEFAULT));
+  const [filesMode, setFilesMode] = useState(Boolean(initial.levelId));
+  const [showAllFiles, setShowAllFiles] = useState(false);
+  const [filePage, setFilePage] = useState<number | null>(null);
+  const [focusFileId, setFocusFileId] = useState<string | null>(null);
+  const [focusNodeId, setFocusNodeId] = useState(initial.focusNodeId ?? null);
   const [showAllArrows, setShowAllArrows] = useState(false);
   const [treeOpen, setTreeOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -199,11 +182,6 @@ function AtlasApp() {
   const [scopeId, setScopeId] = useState('');
   const { fitView } = useReactFlow();
 
-  // Latches the moment the landing view is settled, one way or the other. Without it,
-  // a watch-mode rebuild — which reloads the overview — would yank someone back to the
-  // home view mid-read, and switching app in a monorepo would too.
-  const landed = useRef(initial.asked);
-
   // The URL bar is an input too: pasting a different #view, or the browser's own
   // back/forward, should move the atlas without needing a reload. Our own writes
   // use replaceState, which never fires this event, so there is no loop to guard.
@@ -211,12 +189,21 @@ function AtlasApp() {
     const onHashChange = () => {
       const next = readHash();
       setView(next.view);
-      if (next.view === 'map' && next.levelId) setLevelId(next.levelId);
+      setFilesMode(Boolean(next.levelId));
+      setLevelId(next.levelId);
+      setFilePage(null);
+      setFocusFileId(null);
+      setFocusNodeId(next.focusNodeId ?? null);
+      setTraceDoorId(next.doorId);
       setSelectedId(null);
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
-  }, []);
+  }, [overview?.rootId]);
+
+  useEffect(() => {
+    if (page.current) page.current.scrollTop = 0;
+  }, [view]);
 
   // --- which apps there are, in a monorepo ---
   // Asked once, before anything else, because every other request is about one of them.
@@ -228,8 +215,14 @@ function AtlasApp() {
         // extra request — it just stops the switcher showing one app while the page
         // is quietly displaying it under a different name.
         if (list.length > 0) {
+          activeScope.current = list[0].id;
           setScope(list[0].id);
           setScopeId(list[0].id);
+          // Open on the app that needs looking at. Landing on the first app's "No
+          // problems found" while another app has the only problem hides the one thing
+          // the reader came for.
+          const needsLook = [...list].sort((a, b) => (b.problems ?? 0) - (a.problems ?? 0))[0];
+          if ((needsLook.problems ?? 0) > 0 && needsLook.id !== list[0].id) chooseScope(needsLook.id);
         }
       })
       .catch(() => setScopes([]));
@@ -241,41 +234,54 @@ function AtlasApp() {
    * level again. Keeping the old breadcrumb would point at folders that do not exist.
    */
   const chooseScope = useCallback((id: string) => {
+    activeScope.current = id;
     setScope(id);
     setScopeId(id);
+    setReport(null);
+    setReportError(false);
+    setError(null);
+    setTraceDoorId(null);
     setOverview(null);
     setBoundaries(null);
     setInsights(null);
     setTypes(null);
     setLevel(null);
     setLevelId(null);
+    setFocusNodeId(null);
+    setFocusFileId(null);
+    setFilePage(null);
     setSelectedId(null);
     setTourId(null);
     setLoading(true);
     setRevision((n) => n + 1);
   }, []);
 
+  // The first screen only waits on the Report, never on the map or walkthroughs.
+  useEffect(() => {
+    if (view !== 'report') return;
+    let current = true;
+    setReportError(false);
+    fetchReport()
+      .then((next) => {
+        if (current) setReport((previous) => previous && previous.generatedAt > next.generatedAt ? previous : next);
+      })
+      .catch(() => { if (current) setReportError(true); });
+    return () => { current = false; };
+  }, [view, revision, scopeId]);
+
   // --- load the atlas ---
   useEffect(() => {
+    let current = true;
     Promise.all([fetchOverview(), fetchBoundaries()])
       .then(([overviewData, boundaryData]) => {
+        if (!current) return;
         setOverview(overviewData);
         setBoundaries(boundaryData);
-        setLevelId((current) => current ?? overviewData.rootId);
-        // What kind of project this is decides where a bare URL lands. It cannot be
-        // decided any earlier: the archetype is derived from the doors the analyzer
-        // found, and this is the request that carries them.
-        if (!landed.current) {
-          landed.current = true;
-          const home = homeViewFor(overviewData.meta.stats);
-          if (home !== 'boundaries') {
-            setView(home);
-            writeHash(home, null);
-          }
-        }
+        setLevelId((id) => id ?? overviewData.rootId);
         setLoading(false);
       })
       .catch((err: Error) => {
+        if (!current) return;
         setError(err.message);
         setLoading(false);
       });
@@ -288,8 +294,9 @@ function AtlasApp() {
     // Tours are pure graph traversal — no model, no cost — so they load with everything
     // else and the offer to walk someone through the app is there from the first screen.
     fetchTours()
-      .then(setTours)
-      .catch(() => setTours([]));
+      .then((next) => { if (current) setTours(next); })
+      .catch(() => { if (current) setTours([]); });
+    return () => { current = false; };
   }, [revision]);
 
   // --- follow the code while --watch is running ---
@@ -330,10 +337,10 @@ function AtlasApp() {
 
   // --- load the current level ---
   useEffect(() => {
-    if (view !== 'map' || !levelId) return;
+    if (view !== 'map' || !filesMode || (!levelId && !overview)) return;
     let cancelled = false;
     setLoading(true);
-    fetchLevel(levelId)
+    fetchLevel(levelId ?? overview?.rootId)
       .then((data) => {
         if (!cancelled) setLevel(data);
       })
@@ -350,17 +357,17 @@ function AtlasApp() {
     return () => {
       cancelled = true;
     };
-  }, [view, levelId, overview, revision]);
+  }, [view, filesMode, levelId, overview, revision]);
 
   // --- filter it, then lay out what is left ---
   // Separate from the fetch because the filter changes without the level doing so, and
-  // elk has to run again when it does: hiding the tests removes boxes, and the arrows
+  // elk has to run again when it does: the Files toggle removes boxes, and the arrows
   // that ended in them go too. What is drawn and where it sits are set together, so the
   // canvas can never be handed a node list its positions do not cover.
   useEffect(() => {
-    if (view !== 'map' || !level) return;
+    if (view !== 'map' || !filesMode || !level || level.levelId !== (levelId ?? overview?.rootId)) return;
     let cancelled = false;
-    const next = filterLevel(level, hiddenZones);
+    const next = filterLevel(level, showAllFiles || Boolean(tourId), filePage, focusFileId);
     setLoading(true);
     layoutLevel(next.nodes, next.edges)
       .then((laid) => {
@@ -376,7 +383,7 @@ function AtlasApp() {
     return () => {
       cancelled = true;
     };
-  }, [view, level, hiddenZones]);
+  }, [view, filesMode, level, levelId, overview?.rootId, showAllFiles, tourId, filePage, focusFileId]);
 
   // --- load detail for the selection ---
   useEffect(() => {
@@ -420,15 +427,25 @@ function AtlasApp() {
   // Lives below the walkthrough state because it frames the current step when there is
   // one. See the effect itself, further down.
 
-  const go = useCallback((next: ViewName, id?: string | null) => {
+  const go = useCallback((next: ViewName) => {
     setView(next);
-    if (next === 'map' && id) setLevelId(id);
-    writeHash(next, next === 'map' ? (id ?? null) : null);
+    setTraceDoorId(null);
+    if (next === 'report' || next === 'changes') setSelectedId(null);
+    if (moreMenu.current) moreMenu.current.open = false;
+    if (next === 'map') {
+      setFilesMode(false);
+      setFocusNodeId(null);
+      setSelectedId(null);
+    }
+    writeHash(next, null);
   }, []);
 
   const drill = useCallback(
     (id: string) => {
       setLevelId(id);
+      setFilesMode(true);
+      setFilePage(null);
+      setFocusFileId(null);
       setSelectedId(null);
       setView('map');
       writeHash('map', id);
@@ -460,15 +477,6 @@ function AtlasApp() {
     writeHash('types', null);
   }, []);
 
-  const toggleZone = useCallback((zone: Zone) => {
-    setHiddenZones((hidden) => {
-      const next = new Set(hidden);
-      if (next.has(zone)) next.delete(zone);
-      else next.add(zone);
-      return next;
-    });
-  }, []);
-
   // --- guided tours (SPEC.md 6.4) ---
 
   // The five offered on the overview, plus every one fetched because somebody opened
@@ -489,6 +497,9 @@ function AtlasApp() {
       const at = target.steps[next];
       if (!at) return;
       setView('map');
+      setFilesMode(true);
+      setFilePage(null);
+      setFocusFileId(at.focusIds[0] ?? null);
       if (at.levelId) setLevelId(at.levelId);
       // The panel would cover the drawer and answer a question nobody asked yet.
       setSelectedId(null);
@@ -609,7 +620,7 @@ function AtlasApp() {
   // the step's lit card underneath the drawer often enough to measure — the words were
   // covering the very thing they pointed at.
   useEffect(() => {
-    if (view !== 'map' || !shown || positions.size === 0) return;
+    if (view !== 'map' || !filesMode || !shown || positions.size === 0) return;
     const lit = step ? step.focusIds.filter((id) => positions.has(id)) : [];
     const frameIt = (duration?: number) =>
       void fitView({
@@ -624,21 +635,34 @@ function AtlasApp() {
       cancelAnimationFrame(frame);
       window.clearTimeout(timer);
     };
-  }, [view, shown, positions, fitView, step, drawerHeight]);
+  }, [view, filesMode, shown, positions, fitView, step, drawerHeight]);
 
   /** Bring a node into view on the map, changing level first if it lives elsewhere. */
   const reveal = useCallback(
-    async (id: string) => {
+    async (id: string, fromReport = false) => {
+      const askedScope = activeScope.current;
       try {
         const data = await fetchNode(id);
+        if (askedScope !== activeScope.current) return;
         const parent = data.breadcrumb[data.breadcrumb.length - 2];
         setView('map');
-        if (parent) {
-          setLevelId(parent.id);
-          writeHash('map', parent.id);
+        const { kind, meta } = data.node;
+        if (kind === 'endpoint' || kind === 'service' || kind === 'store' || (kind === 'type' && meta.typeKind === 'table')) {
+          setFilesMode(false);
+          setFocusNodeId(id);
+          setSelectedId(null);
+          window.history.replaceState(null, '', '#map/focus/' + encodeURIComponent(id));
+        } else {
+          setFilesMode(true);
+          setFilePage(null);
+          setFocusFileId(id);
+          setLevelId(parent?.id ?? id);
+          writeHash('map', parent?.id ?? id);
+          setSelectedId(id);
         }
-        setSelectedId(id);
-      } catch {
+        if (fromReport) mapTab.current?.focus();
+      } catch (err) {
+        if (fromReport) throw err;
         /* the node may have vanished between analyses */
       }
     },
@@ -664,14 +688,14 @@ function AtlasApp() {
         return;
       }
       const typing = (event.target as HTMLElement | null)?.tagName === 'INPUT';
-      if (!typing && view === 'map' && (event.key === 'Backspace' || (event.altKey && event.key === 'ArrowLeft'))) {
+      if (!typing && filesMode && view === 'map' && (event.key === 'Backspace' || (event.altKey && event.key === 'ArrowLeft'))) {
         event.preventDefault();
         goUp();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [endTour, goUp, searchOpen, selectedId, tourId, view]);
+  }, [endTour, filesMode, goUp, searchOpen, selectedId, tourId, view]);
 
   /** The selection plus everything one hop away from it. */
   const neighborIds = useMemo(() => {
@@ -737,7 +761,7 @@ function AtlasApp() {
           type: 'atlas',
           position: { x: placed.x, y: placed.y },
           data: {
-            node: { ...neighbor.node, childCount: 0, drillable: false, outsideIn: 0, outsideOut: 0, preview: [] },
+            node: { ...neighbor.node, mapMark: neighbor.mapMark, childCount: 0, drillable: false, outsideIn: 0, outsideOut: 0, preview: [] },
             dim: litIds ? !litIds.has(neighbor.node.id) : false,
             focus: neighbor.node.id === selectedId,
             ghost: true,
@@ -784,8 +808,8 @@ function AtlasApp() {
         source: fromId,
         target: toId,
         label: lit || labelAll ? edgeLabel(kinds, weight) : undefined,
-        labelBgStyle: { fill: '#f4f1e9' },
-        labelStyle: { fontSize: 11, fill: '#5f594b' },
+        labelBgStyle: { fill: 'var(--bg)' },
+        labelStyle: { fontSize: 11, fill: 'var(--ink-soft)' },
         style: {
           stroke: colour,
           strokeWidth: lit ? Math.max(1.6, width) : width,
@@ -832,7 +856,7 @@ function AtlasApp() {
     return drawn;
   }, [shown, arrows, selectedId]);
 
-  if (error) {
+  if (error && view !== 'report') {
     return (
       <div className="fatal">
         <h1>App Atlas couldn't load the map</h1>
@@ -843,16 +867,18 @@ function AtlasApp() {
   }
 
   const crumbs = level?.breadcrumb ?? [];
-  const quiet = quietViews(overview?.meta.stats);
+  const mapView = isMapView(view);
   const neighbour = NEIGHBOURS[view];
-  const legendZones = zonesPresent(overview, shown);
+  const inFiles = view === 'map' && filesMode;
+  const inPicture = view === 'boundaries' || (view === 'map' && !filesMode);
 
-  // The overview page already answers "what is this app?" at full width. Showing the
-  // same numbers again in the side panel is just the page twice.
-  const showPanel = Boolean(detail) || view !== 'overview';
+  // The app picture opens its own evidence in place, and the Report and Changes are
+  // pages to read. Files only needs the side panel while a reader is looking at a card.
+  const reading = view === 'report' || view === 'changes';
+  const showPanel = !reading && !inPicture && (inFiles ? detail?.node.id === selectedId : Boolean(detail) || view !== 'overview');
 
   return (
-    <div className={showPanel ? 'app' : 'app is-wide'}>
+    <div className={`app atlas-shell${showPanel ? '' : ' is-wide'}${reading ? ' atlas-reading' : ''}${inFiles ? ' map-files-mode' : ''}`}>
       <header className="topbar">
         <span className="brand">
           {/* A compass point, not a sparkle: the mark of a map, drawn in route-red. */}
@@ -860,27 +886,27 @@ function AtlasApp() {
           App Atlas
         </span>
         <nav className="tabs" aria-label="Views">
-          {TABS.map((tab) => (
-            <button
-              key={tab.view}
-              className={[
-                'tab',
-                tab.view === view ? 'is-current' : '',
-                quiet.has(tab.view) && tab.view !== view ? 'is-quiet' : '',
-              ]
-                .filter(Boolean)
-                .join(' ')}
-              // Which view you are on is otherwise carried by weight and colour alone,
-              // which says nothing to a screen reader — and these tabs are the only way
-              // to know where you are, since the ledes below them all read as prose.
-              aria-current={tab.view === view ? 'page' : undefined}
-              title={quiet.has(tab.view) ? `${LEDES[tab.view]} Nothing found in this project.` : LEDES[tab.view]}
-              onClick={() => go(tab.view, levelId)}
-            >
-              {tab.label}
-            </button>
-          ))}
+          <button className={`tab${view === 'report' ? ' is-current' : ''}`} aria-current={view === 'report' ? 'page' : undefined} onClick={() => go('report')}>Report</button>
+          <button ref={mapTab} className={`tab${mapView ? ' is-current' : ''}`} aria-current={mapView ? 'page' : undefined} onClick={() => go('map')}>Map</button>
+          <button className={`tab${view === 'changes' ? ' is-current' : ''}`} aria-current={view === 'changes' ? 'page' : undefined} onClick={() => go('changes')}>Changes</button>
         </nav>
+        <details className="atlas-more" ref={moreMenu}
+          onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape') return;
+            event.stopPropagation();
+            event.currentTarget.open = false;
+            event.currentTarget.querySelector('summary')?.focus();
+          }}>
+          <summary>More</summary>
+          <div className="atlas-more-links">
+            {MORE_LINKS.map((link) => (
+              <button key={link.view} aria-current={link.view === view ? 'page' : undefined} onClick={() => go(link.view)}>
+                {link.label}
+              </button>
+            ))}
+          </div>
+        </details>
 
         {scopes.length > 1 ? (
           <label className="scope-picker">
@@ -894,13 +920,14 @@ function AtlasApp() {
                 <option key={scope.id} value={scope.id}>
                   {scope.name}
                   {scope.kind === 'library' ? ' (shared)' : ''}
+                  {scope.problems ? ` · ${scope.problems} ${scope.problems === 1 ? 'problem' : 'problems'}` : ''}
                 </option>
               ))}
             </select>
           </label>
         ) : null}
 
-        <span className="topbar-title">{overview?.meta.name ?? ''}</span>
+        <span className="topbar-title">{view === 'report' ? '' : overview?.meta.name ?? ''}</span>
 
         <div className="topbar-right">
           {justUpdated ? <span className="live-badge">code changed · updated</span> : null}
@@ -908,12 +935,10 @@ function AtlasApp() {
               moving. A number that stayed at 238 while 6 boxes were held back would be
               the one thing #91 said was not available: silently disagreeing with the
               picture beside it. */}
-          {view === 'map' && level && level.totalChildren > 0 ? (
-            <span className="topbar-count" title={itemCountTitle(level, shown)}>
-              {shown && shown.hiddenTotal > 0
-                ? `${shown.nodes.length} of ${level.totalChildren} items`
-                : `${level.totalChildren} ${level.totalChildren === 1 ? 'item' : 'items'}`}
-              {level.truncated ? ' (showing first 400)' : ''}
+          {inFiles && level && shown ? (
+            <span className="topbar-count">
+              {shown.hiddenTotal > 0 ? `${shown.hiddenTotal} hidden · ` : ''}
+              {shown.visibleCount} across this level{level.truncated ? ' (first 400)' : ''}
             </span>
           ) : null}
           <button className="btn-ghost" onClick={() => setSearchOpen(true)}>
@@ -923,19 +948,24 @@ function AtlasApp() {
         </div>
       </header>
 
-      <p className="view-lede">
-        {LEDES[view]}
-        {neighbour ? (
-          <span className="lede-neighbour">
-            {' '}
-            {neighbour.lead}{' '}
-            <button className="lede-link" onClick={() => go(neighbour.view, levelId)}>
-              {neighbour.name}
-            </button>
-            .
-          </span>
-        ) : null}
-      </p>
+      {!reading ? (
+        <div className="view-lede">
+          {mapView ? (
+            <nav className="atlas-map-links" aria-label="Map views">
+              <button aria-current={inPicture ? 'page' : undefined} onClick={() => go('map')}>App map</button>
+              <button aria-current={inFiles ? 'page' : undefined} onClick={() => { if (overview) drill(overview.rootId); }}>Files</button>
+              <button aria-current={view === 'trace' ? 'page' : undefined} onClick={() => go('trace')}>Trace</button>
+            </nav>
+          ) : null}
+          {LEDES[view]}
+          {neighbour ? (
+            <span className="lede-neighbour">
+              {' '}{neighbour.lead}{' '}
+              <button className="lede-link" onClick={() => go(neighbour.view)}>{neighbour.name}</button>.
+            </span>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* While a walkthrough runs the map gives up the strip the drawer sits on, rather
           than lying underneath it. React Flow centres what it frames inside its own
@@ -943,21 +973,33 @@ function AtlasApp() {
           card could be framed perfectly and still be invisible. Shortening the
           container is the version of that fix that cannot drift: what the map can use
           and what the reader can see become the same rectangle. */}
-      <main
-        className={view === 'map' ? 'canvas' : 'canvas canvas-page'}
-        style={tour && view === 'map' ? { paddingBottom: drawerHeight } : undefined}
+      <main ref={page}
+        className={inFiles ? 'canvas' : 'canvas canvas-page'}
+        style={tour && inFiles ? { paddingBottom: drawerHeight } : undefined}
       >
-        {view === 'boundaries' ? (
+        {view === 'report' ? (
+          report ? (
+            <>
+              {reportError ? <p className="report-load-error" role="alert">App Atlas couldn’t refresh this check. The previous check is shown below.</p> : null}
+              <ReportScreen key={scopeId} report={report} noDoors={overview?.meta.stats.endpoints === 0}
+                onReport={(next) => { if (activeScope.current === scopeId) setReport(next); }}
+                onShow={(id) => reveal(id, true)} />
+            </>
+          ) : <div className="loading" role="status">{reportError ? 'App Atlas couldn’t load the report. Try reloading the page.' : 'Reading your check…'}</div>
+        ) : null}
+
+        {view === 'changes' ? (
+          overview ? <ChangesScreen view={overview} onReveal={reveal} /> : <div className="loading">Reading what changed…</div>
+        ) : null}
+
+        {inPicture ? (
           boundaries ? (
             <BoundaryScreen
+              key={scopeId}
               view={boundaries}
-              selectedId={selectedId}
-              summary={overview?.app?.summary ?? null}
-              summarySource={overview?.app?.summarySource ?? null}
-              archetype={overview?.meta.archetype ?? null}
-              onSelect={select}
-              onOpenInsights={() => go('insights')}
-              onOpenMap={() => go('map', levelId)}
+              focusNodeId={focusNodeId}
+              sourceRoot={overview?.meta.root}
+              onOpenFiles={() => { if (overview) drill(overview.rootId); }}
             />
           ) : (
             <div className="loading">Reading the boundaries…</div>
@@ -995,9 +1037,9 @@ function AtlasApp() {
           )
         ) : null}
 
-        {view === 'trace' ? <TraceScreen onReveal={reveal} onSelect={select} selectedId={selectedId} aiEnabled={aiEnabled} /> : null}
+        {view === 'trace' ? <TraceScreen key={`${revision}:${traceDoorId ?? ''}`} initialDoorId={traceDoorId} onReveal={reveal} onSelect={select} selectedId={selectedId} aiEnabled={aiEnabled} /> : null}
 
-        {view === 'map' ? (
+        {inFiles ? (
           <>
             {/* The path you drilled, drawn on the map it describes. It used to live in
                 the top chrome, where it read as decoration and nobody found it — where
@@ -1029,15 +1071,28 @@ function AtlasApp() {
                 Click to inspect · Press › or double-click to look inside · Backspace to go back
               </div>
 
-              {/* The other half of "I think we kind of need both" (#94): the grouped,
-                  named boxes answer what the parts are; this answers where they are. */}
-              <button
-                className={treeOpen ? 'map-tree-toggle is-on' : 'map-tree-toggle'}
-                onClick={() => setTreeOpen((open) => !open)}
-                aria-pressed={treeOpen}
-              >
-                {treeOpen ? 'Hide folders' : 'Folders'}
-              </button>
+              <div className="map-files-controls">
+                {shown && shown.pages.length > 1 ? (
+                  <label className="app-map-mode">
+                    Page
+                    <select aria-label="Which files to show" value={shown.pageIndex} onChange={(event) => {
+                      setSelectedId(null);
+                      setFilePage(Number(event.target.value));
+                    }}>
+                      {shown.pages.map((page, index) => <option key={index} value={index}>{page.label}</option>)}
+                    </select>
+                  </label>
+                ) : null}
+                <label className="app-map-mode">
+                  <input type="checkbox" checked={showAllFiles} onChange={(event) => {
+                    setFilePage(null);
+                    setShowAllFiles(event.target.checked);
+                  }} />
+                  Show all files
+                </label>
+                <button className="app-map-mode" onClick={() => setTreeOpen((open) => !open)} aria-pressed={treeOpen}>Folders</button>
+                <button className="app-map-mode" onClick={() => go('map')}>App map</button>
+              </div>
             </div>
             {loading ? <div className="loading">Drawing the map…</div> : null}
             {!loading && shown && shown.nodes.length === 0 ? (
@@ -1057,6 +1112,7 @@ function AtlasApp() {
                 key={revision}
                 rootId={overview.rootId}
                 levelId={levelId}
+                showAllFiles={showAllFiles}
                 onDrill={drill}
                 onReveal={reveal}
                 onClose={() => setTreeOpen(false)}
@@ -1083,35 +1139,23 @@ function AtlasApp() {
               }}
               onPaneClick={() => setSelectedId(null)}
             >
-              <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="#d9d2bf" />
+              <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="var(--line-strong)" />
               <Controls showInteractive={false} />
-              <MiniMap
-                pannable
-                zoomable
-                nodeColor={(node) =>
-                  zoneColor(((node.data as { node?: { zone?: Zone } }).node?.zone ?? 'unknown') as Zone)
-                }
-                maskColor="rgba(244,241,233,0.78)"
-              />
             </ReactFlow>
 
-            <MapKey
-              zones={legendZones}
-              hiddenZones={hiddenZones}
-              hidden={shown?.hidden ?? []}
-              onToggleZone={toggleZone}
-              arrowsShown={arrows.length}
-              arrowsTotal={shown?.edges.length ?? 0}
-              showAllArrows={showAllArrows}
-              onToggleArrows={() => setShowAllArrows((all) => !all)}
-            />
+            <MapKey arrows={{
+              shown: arrows.length,
+              total: shown?.edges.length ?? 0,
+              all: showAllArrows,
+              onToggle: () => setShowAllArrows((all) => !all),
+            }} />
 
           </>
         ) : null}
 
         {/* Anchored inside the canvas, not the window: the drawer belongs to the map it
             is narrating and must never lie across the detail panel. */}
-        {tour ? (
+        {tour && inFiles ? (
           <Walkthrough
             tour={tour}
             index={stepIndex}
@@ -1119,7 +1163,7 @@ function AtlasApp() {
             onShowAgain={() => showStep(tour, stepIndex)}
             onClose={endTour}
           />
-        ) : resumable ? (
+        ) : view === 'map' && resumable ? (
           <ResumeOffer
             tour={resumable.tour}
             index={resumable.index}
@@ -1132,6 +1176,7 @@ function AtlasApp() {
       {showPanel ? (
         <DetailPanel
           detail={detail}
+          showAllFiles={showAllFiles}
           overview={overview}
           view={view}
           aiEnabled={aiEnabled}
@@ -1154,113 +1199,31 @@ function AtlasApp() {
 // ---------------------------------------------------------------------------
 
 /**
- * `asked` separates "someone opened #boundaries" from "someone opened the app". Only
- * the second one may be overruled by the archetype, because a link to a view is a
- * request and a bare URL is not.
+ * Keeps old view and folder links working. A bare URL opens the Report.
+ * `#map/focus/<id>` opens the app map on one door, table or service (Show me);
+ * `#map/<levelId>` addresses a folder or file in Files; `#trace/<id>` opens Trace on one way in.
  */
-function readHash(): { view: ViewName; levelId: string | null; asked: boolean } {
-  const raw = decodeURIComponent(window.location.hash.replace(/^#/, ''));
-  if (!raw) return { view: 'boundaries', levelId: null, asked: false };
-  if (raw === 'boundaries') return { view: 'boundaries', levelId: null, asked: true };
-  if (raw === 'overview') return { view: 'overview', levelId: null, asked: true };
-  // The hash stayed `types` when the tab became "Data model": links in exported
-  // ATLAS.md files and anything anyone has shared still point here.
-  if (raw === 'types') return { view: 'types', levelId: null, asked: true };
-  if (raw === 'insights') return { view: 'insights', levelId: null, asked: true };
-  if (raw === 'trace') return { view: 'trace', levelId: null, asked: true };
-  if (raw === 'map') return { view: 'map', levelId: null, asked: true };
-  if (raw.startsWith('map/')) return { view: 'map', levelId: raw.slice(4), asked: true };
-  // Links made by M1 were a bare node id and still mean "show me this on the map".
-  return { view: 'map', levelId: raw, asked: true };
-}
-
-/**
- * Where a bare URL lands.
- *
- * The question is not "which archetype is this" but "is there a boundary worth
- * showing" — and it is asked with the very predicate that dims the tab, so the landing
- * page and the tab bar can never disagree. The archetype has already done its work by
- * this point: it decided what counts as a door, which is why a library with exports
- * has a boundary at all, and that boundary is the most interesting thing about it.
- *
- * A project with nothing on that screen goes to the Map instead. Being dropped on an
- * empty diagram reads as "this tool did not work", which is the whole reason any of
- * this exists.
- */
-function homeViewFor(stats: AtlasStats | undefined): ViewName {
-  return quietViews(stats).has('boundaries') ? 'map' : 'boundaries';
-}
-
-/**
- * Tabs whose view has nothing in it for this project.
- *
- * Read off the counts rather than off the archetype on purpose: a misclassified
- * project still gets an honest tab bar this way, and the two facts stay independent —
- * the archetype decides where you land, the counts decide what is worth shouting
- * about. Nothing is ever hidden. "You have no doors" is a useful answer; it just
- * should not be the loudest thing on screen for a project that was never going to
- * have any.
- */
-function quietViews(stats: AtlasStats | undefined): Set<ViewName> {
-  const quiet = new Set<ViewName>();
-  if (!stats) return quiet;
-  if (stats.endpoints === 0 && stats.services === 0 && stats.stores === 0) quiet.add('boundaries');
-  if (stats.routes === 0 && stats.externalServices === 0 && stats.envVars === 0) quiet.add('insights');
-  if (stats.types === 0) quiet.add('types');
-  // Nothing to pick from, so nothing to follow. A library with no doors lands here.
-  if (stats.endpoints === 0) quiet.add('trace');
-  return quiet;
-}
-
-/**
- * The zones this project actually has, in the fixed order the colour language uses.
- *
- * The old legend printed all six whether or not the repo had any of them, so a project
- * with no `api` zone still got an API dot — inviting the reader to go looking for
- * something that is not there. Counted app-wide rather than per level, because the key
- * describes the colours of the whole map; the union with what is on screen covers the
- * kinds of node that are not files and so are not in the file census.
- */
-function zonesPresent(overview: OverviewView | null, shown: ShownLevel | null): Zone[] {
-  const present = new Set<Zone>();
-  for (const [zone, count] of Object.entries(overview?.zoneCounts ?? {})) {
-    if (count > 0) present.add(zone as Zone);
+function readHash(): { view: ViewName; levelId: string | null; focusNodeId?: string; doorId: string | null } {
+  const hash = window.location.hash.replace(/^#/, '');
+  let raw: string;
+  try { raw = decodeURIComponent(hash); } catch { raw = hash; }
+  const rest = { levelId: null, doorId: null };
+  if (!raw) return { view: 'report', ...rest };
+  switch (raw) {
+    case 'report': case 'changes': case 'boundaries': case 'overview':
+    case 'types': case 'insights': case 'trace': case 'map':
+      return { view: raw, ...rest };
   }
-  for (const node of shown?.nodes ?? []) present.add(node.zone);
-  for (const entry of shown?.hidden ?? []) present.add(entry.zone);
-  return ZONES.filter((zone) => present.has(zone));
+  if (raw.startsWith('map/focus/')) return { ...rest, view: 'map', focusNodeId: raw.slice(10) };
+  if (raw.startsWith('trace/')) return { ...rest, view: 'trace', doorId: raw.slice(6) };
+  // Links made by M1 were a bare id and still mean "show me this on the map".
+  return { ...rest, view: 'map', levelId: raw.startsWith('map/') ? raw.slice(4) : raw };
 }
 
-/** What the item count means when a filter is on, spelled out rather than implied. */
-function itemCountTitle(level: LevelView, shown: ShownLevel | null): string {
-  if (!shown || shown.hiddenTotal === 0) return `Everything at this level of the map`;
-  const parts = shown.hidden.map((entry) => `${entry.count} ${zoneLabel(entry.zone).toLowerCase()}`);
-  return `${shown.nodes.length} of ${level.totalChildren} boxes are drawn — the filter is holding back ${parts.join(', ')}.`;
-}
-
-function writeHash(view: ViewName, levelId: string | null): void {
-  const hash = view === 'map' && levelId ? `map/${encodeURIComponent(levelId)}` : view;
+function writeHash(view: ViewName, targetId: string | null): void {
+  const hash = (view === 'map' || view === 'trace') && targetId ? `${view}/${encodeURIComponent(targetId)}` : view;
   window.history.replaceState(null, '', `#${hash}`);
 }
 
 /** Breathing room between the bottom of the map and the top of the drawer. */
 const DRAWER_GAP = 12;
-
-function zoneColor(zone: Zone): string {
-  switch (zone) {
-    case 'ui':
-      return '#6a55c4';
-    case 'api':
-      return '#2d7ea3';
-    case 'logic':
-      return '#c4881c';
-    case 'data':
-      return '#37845a';
-    case 'config':
-      return '#857c68';
-    case 'test':
-      return '#b04f7c';
-    default:
-      return '#a49c8a';
-  }
-}

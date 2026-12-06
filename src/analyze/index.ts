@@ -20,7 +20,7 @@ import type {
   Zone,
 } from '../model/types.js';
 import { classifyOpenDoors, isAuthRelevant, tallyOpenDoors } from '../model/exposure.js';
-import { accessGateFor, computeAccess, tallyAccess } from '../model/access.js';
+import { accessGateFor, computeAccess, tableEntryMatches, tallyAccess } from '../model/access.js';
 import { nextStaticMetadata } from './boundaries/next-metadata.js';
 import { loadIntent, verifyIntent } from './intent.js';
 import { authProviderForPackage } from './boundaries/catalog.js';
@@ -265,6 +265,7 @@ import { dominantZone } from './zones.js';
  */
 export const TOOL_VERSION = '0.31.0';
 
+/** Chooses what the analyzer reads and whether it can reuse or save earlier work. */
 export interface AnalyzeOptions {
   maxFiles?: number;
   /**
@@ -274,6 +275,8 @@ export interface AnalyzeOptions {
    * makes the one number that matters wrong.
    */
   ignore?: string[];
+  /** Include experimental Python, Go, C# and Rust readers. Library calls include them by default. */
+  allLanguages?: boolean;
   followReferences?: boolean;
   /** Run the boundary detectors (SPEC.md 5.3). On by default. */
   detectBoundaries?: boolean;
@@ -304,6 +307,7 @@ export interface AnalyzeOptions {
   onProgress?: (stage: string, done: number, total: number) => void;
 }
 
+/** The completed map and the project settings used to make it. */
 export interface AnalyzeResult {
   atlas: Atlas;
   project: ProjectInfo;
@@ -316,6 +320,7 @@ export interface AnalyzeResult {
  */
 const PLUGINS: LanguagePlugin[] = [typescriptPlugin, pythonPlugin, ...genericPlugins];
 
+/** Reads a project into an atlas, including experimental languages unless the caller opts out. */
 export async function analyzeProject(rootDir: string, options: AnalyzeOptions = {}): Promise<AnalyzeResult> {
   const started = Date.now();
   const maxFiles = options.maxFiles ?? 5000;
@@ -327,6 +332,7 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
   const project = await discoverProject(rootDir, {
     maxFiles,
     extraIgnores: options.ignore,
+    allLanguages: options.allLanguages,
     repoRoot: options.repoRoot,
     inheritDeploymentFiles: options.inheritDeploymentFiles,
   });
@@ -577,7 +583,7 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
   const unreadRouteFindings = findings.filter(
     (f): f is RouteUnreadFinding => f.type === 'route-unread' && !testFiles.has(f.path),
   );
-  const secrets = readSecretFindings(project);
+  const secrets = readSecretFindings(project, options.allLanguages);
   markLegacySupabaseJwt(nodes, secrets.legacyPublicJwt);
   const unreadByFramework = new Map<string, { count: number; first: CodeSite }>();
   for (const { framework, path, line } of unreadRouteFindings) {
@@ -597,12 +603,29 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
   // The project's own atlas.json: names of its checks and doors it means to leave open.
   // Verified against this run's doors, and anything in it that matches nothing is said
   // first among the warnings, where a reader will see it.
-  const { intent, warnings: intentWarnings } = loadIntent(project.root, options.repoRoot ?? null);
+  const { intent, file: intentPath, warnings: intentWarnings } = loadIntent(project.root, options.repoRoot ?? null);
   for (const [id, access] of computeAccess(nodes, liveEdges, { gate: accessGate, intent })) {
     const node = byId.get(id);
     if (node) node.meta.access = access;
   }
+  // Checked before the tables are stamped below, which can remove a declared view.
   const intentProblems = [...intentWarnings, ...(intent ? verifyIntent(intent, nodes) : [])];
+  // Tables the owner says are shared on purpose. Stamped on the table, not decided here:
+  // the rules are still read and kept, and the report shows the owner's reason instead
+  // of raising them.
+  for (const [entry, reason] of Object.entries(intent?.tables ?? {})) {
+    for (const node of nodes) {
+      if (node.kind !== 'type' || node.meta.typeKind !== 'table') continue;
+      if (tableEntryMatches(entry, node.name)) node.meta.sharedOnPurpose = { reason, file: intent!.path };
+      // A view can be declared shared by its own name: it is the thing the owner chose to publish.
+      const views = node.meta.exposedByViews as { view: string }[] | undefined;
+      if (views?.some((v) => tableEntryMatches(entry, v.view))) {
+        const left = views.filter((v) => !tableEntryMatches(entry, v.view));
+        if (left.length) node.meta.exposedByViews = left;
+        else delete node.meta.exposedByViews;
+      }
+    }
+  }
   warnings.unshift(...intentProblems);
 
   options.onProgress?.('Building the map', 1, 1);
@@ -660,7 +683,9 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
       // this atlas sees whatever the tree has moved to since, which is the comparison
       // this is here to make possible rather than a substitute for it.
       ...(commit ? { vcs: { commit } } : {}),
-      ...(intent ? { intentFile: { ...intent, problems: intentProblems } } : {}),
+      ...(intent || intentProblems.length ? {
+        intentFile: { ...(intent ?? { path: intentPath ?? 'atlas.json', guards: [], public: [], intended: {} }), problems: intentProblems },
+      } : {}),
       ...(secrets.findings.length ? { secretFindings: secrets.findings } : {}),
       warnings,
     },

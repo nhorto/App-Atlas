@@ -24,11 +24,14 @@ interface Props {
   /** Select something, which fills the detail panel beside this screen. */
   onSelect: (id: string) => void;
   selectedId: string | null;
+  /** The way in chosen on the Report, when opening Trace directly. */
+  initialDoorId?: string | null;
   /** False under --no-ai, which hides the one button on this tab that costs anything. */
   aiEnabled: boolean;
 }
 
-export function TraceScreen({ onReveal, onSelect, selectedId, aiEnabled }: Props) {
+/** Follows one way into the app or works back from a pasted error. */
+export function TraceScreen({ onReveal, onSelect, selectedId, aiEnabled, initialDoorId }: Props) {
   const [doors, setDoors] = useState<DoorList | null>(null);
   const [doorId, setDoorId] = useState<string | null>(null);
   const [flow, setFlow] = useState<FlowView | null>(null);
@@ -56,15 +59,19 @@ export function TraceScreen({ onReveal, onSelect, selectedId, aiEnabled }: Props
         if (stale) return;
         setDoors(list);
         // Land on something rather than an empty stage: the first door that has code
-        // behind it shows what this screen is for, and an unanswered one does not.
-        const first = list.groups.flatMap((group) => group.doors).find((door) => door.answered);
-        setDoorId((current) => current ?? first?.id ?? null);
+        // behind it shows what this screen is for, and an unanswered one does not. A door
+        // App Atlas could follow beats one it couldn't (a catch-all `/*` wired elsewhere),
+        // whose trace mostly says what is missing.
+        const answered = list.groups.flatMap((group) => group.doors).filter((door) => door.answered);
+        const first = answered.find((door) => door.access?.verdict !== 'unknown') ?? answered[0];
+        const requested = list.groups.flatMap((group) => group.doors).find((door) => door.id === initialDoorId);
+        setDoorId((current) => current ?? requested?.id ?? first?.id ?? null);
       })
       .catch((problem: Error) => !stale && setError(problem.message));
     return () => {
       stale = true;
     };
-  }, []);
+  }, [initialDoorId]);
 
   useEffect(() => {
     if (!doorId) return;
@@ -189,6 +196,41 @@ export function TraceScreen({ onReveal, onSelect, selectedId, aiEnabled }: Props
 
 // ---------------------------------------------------------------------------
 
+/** Opens the same trace inside the Map when a reader picks a specific door. */
+export function DoorTrace({ id, revision, onSelect }: { id: string; revision: unknown; onSelect: (id: string) => void }) {
+  const [flow, setFlow] = useState<FlowView | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [branchFrom, setBranchFrom] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+
+  useEffect(() => {
+    let stale = false;
+    setFailed(false);
+    setFlow(null);
+    fetchFlow(id)
+      .then((found) => { if (!stale) setFlow(found); })
+      .catch(() => { if (!stale) setFailed(true); });
+    return () => { stale = true; };
+  }, [id, revision]);
+  const onBranch = useMemo(() => branchOf(flow, branchFrom), [flow, branchFrom]);
+
+  if (failed) return <p>Couldn’t follow this door through the code.</p>;
+  if (!flow || flow.door.id !== id) return <p role="status">Following this door…</p>;
+  return (
+    <Flow
+      flow={flow}
+      onBranch={onBranch}
+      branchFrom={branchFrom}
+      setBranchFrom={setBranchFrom}
+      selectedId={selected}
+      onSelect={(step) => {
+        setSelected(step);
+        onSelect(step);
+      }}
+    />
+  );
+}
+
 function Flow({
   flow,
   onBranch,
@@ -202,9 +244,11 @@ function Flow({
   onBranch: Set<string> | null;
   branchFrom: string | null;
   setBranchFrom: (id: string | null) => void;
-  onReveal: (id: string) => void;
+  onReveal?: (id: string) => void;
   onSelect: (id: string) => void;
   selectedId: string | null;
+  /** The way in chosen on the Report, when opening Trace directly. */
+  initialDoorId?: string | null;
 }) {
   const hops = useMemo(() => byHop(flow.stops), [flow.stops]);
 
@@ -216,7 +260,7 @@ function Flow({
           {flow.door.framework}
           {flow.door.path ? ` · ${flow.door.path}` : ''}
         </p>
-        <div className="trace-badges">
+        {onReveal ? <div className="trace-badges">
           {flow.door.access ? (
             // The verdict, worded as on every other screen.
             <span
@@ -233,10 +277,10 @@ function Flow({
             <span className="trace-badge is-open">No auth check found</span>
           ) : null}
           {flow.door.writes ? <span className="trace-badge is-writes">Writes data</span> : null}
-        </div>
-        <button className="trace-open" onClick={() => onReveal(flow.door.id)}>
+        </div> : null}
+        {onReveal ? <button className="trace-open" onClick={() => onReveal(flow.door.id)}>
           Show this door on the map →
-        </button>
+        </button> : null}
       </header>
 
       {!flow.door.answered ? (
@@ -295,6 +339,12 @@ function Flow({
             ))}
           </div>
         </section>
+      ) : flow.door.answered && flow.door.access?.verdict === 'unknown' ? (
+        // Finding no exit on a path App Atlas couldn't follow is not evidence that there
+        // is none: a catch-all `/*` whose routes are wired elsewhere lands here.
+        <p className="trace-nowhere">
+          App Atlas couldn’t follow this path far enough to tell where data goes.
+        </p>
       ) : flow.door.answered ? (
         <p className="trace-nowhere">
           Nothing on this path reaches a database or another company’s API. Whatever it does, it keeps to itself.

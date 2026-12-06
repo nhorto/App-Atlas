@@ -75,9 +75,9 @@ test('a flow across the boundary says which way the data moves, not which side c
   assert.equal(arrowStyle(write.kinds).head, 'end', 'a write points at the service');
 });
 
-test('a read and a use are not drawn in the same colour', () => {
-  assert.notEqual(arrowStyle(['reads-from']).stroke, arrowStyle(['imports']).stroke);
-  assert.equal(arrowStyle(['reads-from']).stroke, arrowStyle(['writes-to']).stroke, 'both are data');
+test('all arrow kinds use neutral ink so colour belongs to state', () => {
+  assert.equal(arrowStyle(['reads-from']).stroke, arrowStyle(['imports']).stroke);
+  assert.equal(arrowStyle(['reads-from']).stroke, arrowStyle(['writes-to']).stroke);
 });
 
 test('the number on an arrow says what it counts', () => {
@@ -117,54 +117,43 @@ test('a level with thousands of connections draws its heaviest, and never drops 
 // #91 — the legend looked like a filter and was not one
 // ---------------------------------------------------------------------------
 
-test('hiding a zone takes its boxes, its arrows, and says how many went', () => {
-  const level = graph.getLevel('module:src');
-  const zones = new Set(level.nodes.map((n) => n.zone));
-  assert.ok(zones.has('api') && zones.has('logic'), 'the fixture needs two zones here to be a test');
+test('hiding plumbing takes its boxes and arrows and gives the reader a count', () => {
+  const level = withHiddenApp();
+  const shown = filterLevel(level, false);
 
-  const before = level.nodes.filter((n) => n.zone === 'api').length;
-  const shown = filterLevel(level, new Set(['api']));
+  assert.equal(shown.nodes.length, level.nodes.length - 1);
+  assert.ok(shown.nodes.every((node) => node.id !== 'module:src/app'));
+  assert.equal(shown.hiddenTotal, 1);
 
-  assert.equal(shown.nodes.length, level.nodes.length - before);
-  assert.ok(shown.nodes.every((n) => n.zone !== 'api'));
-  assert.deepEqual(shown.hidden, [{ zone: 'api', count: before }]);
-  assert.equal(shown.hiddenTotal, before, 'the screen has to be able to say what it is not showing');
-
-  const ids = new Set(shown.nodes.map((n) => n.id));
+  const ids = new Set(shown.nodes.map((node) => node.id));
   for (const edge of shown.edges) {
     assert.ok(ids.has(edge.fromId) && ids.has(edge.toId), 'an arrow to a hidden box is not an arrow');
   }
 });
 
 test('the outside world keeps the flows that survive, and loses the ones that do not', () => {
-  const level = graph.getLevel('module:src');
-  const shown = filterLevel(level, new Set(['api']));
+  const level = withHiddenApp();
+  const shown = filterLevel(level, false);
 
-  // The dashboard page is reached only through the folder that has just been hidden, so
-  // it goes with it. A ghost card wired to nothing on screen is a loose end, not a fact.
-  assert.ok(
-    !shown.outside.some((n) => n.node.id === 'endpoint:http-route:PAGE /dashboard'),
-    'nothing left on screen is behind it',
-  );
-
-  const prisma = shown.outside.find((n) => n.node.id === 'store:prisma');
+  assert.ok(!shown.outside.some((entry) => entry.node.id === 'endpoint:http-route:PAGE /dashboard'));
+  const prisma = shown.outside.find((entry) => entry.node.id === 'store:prisma');
   assert.ok(prisma, 'the store the surviving folder still queries stays');
   assert.ok(prisma.flows.every((flow) => flow.insideId !== 'module:src/app'));
-  assert.equal(
-    prisma.total,
-    prisma.flows.reduce((sum, flow) => sum + flow.weight, 0),
-    'its count moves in step with the flows it kept',
-  );
-  assert.ok(prisma.total < level.outside.find((n) => n.node.id === 'store:prisma').total);
+  assert.equal(prisma.total, prisma.flows.reduce((sum, flow) => sum + flow.weight, 0));
+  assert.ok(prisma.total < level.outside.find((entry) => entry.node.id === 'store:prisma').total);
 });
 
-test('nothing hidden means nothing said', () => {
-  const shown = filterLevel(lib, new Set());
+test('show all files restores the full small level', () => {
+  const shown = filterLevel(lib, true);
   assert.equal(shown.hiddenTotal, 0);
-  assert.deepEqual(shown.hidden, []);
   assert.equal(shown.nodes.length, lib.nodes.length);
   assert.equal(shown.edges.length, lib.edges.length);
 });
+
+function withHiddenApp() {
+  const level = graph.getLevel('module:src');
+  return { ...level, nodes: level.nodes.map((node) => ({ ...node, plumbing: node.id === 'module:src/app' })) };
+}
 
 // ---------------------------------------------------------------------------
 // #94 — the label and the count described different things

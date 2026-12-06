@@ -126,6 +126,7 @@ function appRouteHandlers(ctx: DetectorContext, rest: string): void {
       writes: WRITE_METHODS.has(method),
       guards: stops.guards,
       firstCalls: stops.firstCalls,
+      ...(stops.notRefusing ? { firstCallsNotRefusing: stops.notRefusing } : {}),
       site: ctx.site(decl, `${method} ${route}`),
       // Attribute the door to the handler itself, so an `auth()` call inside it is an
       // exact match rather than a same-file guess.
@@ -158,7 +159,7 @@ function appPage(ctx: DetectorContext, rest: string): void {
   const component = defaultExport(ctx.sf);
   // A page refuses by redirecting to sign-in (or `notFound()`) when nobody is signed in.
   // Reading the session and rendering anyway is not that, and earns nothing here.
-  const stops = component ? nextHandlerStops(component, ctx) : { guards: [], firstCalls: [] };
+  const stops = component ? nextHandlerStops(component, ctx) : { guards: [], firstCalls: [], notRefusing: undefined };
   ctx.emit({
     type: 'endpoint',
     endpointKind: 'http-route',
@@ -170,6 +171,7 @@ function appPage(ctx: DetectorContext, rest: string): void {
     writes: false,
     guards: stops.guards,
     firstCalls: stops.firstCalls,
+    ...(stops.notRefusing ? { firstCallsNotRefusing: stops.notRefusing } : {}),
     site: ctx.site(component ?? ctx.sf, route),
     // The page component is the handler, so an `auth()` call in its body is an exact
     // match rather than a same-file guess.
@@ -1297,6 +1299,7 @@ function routeCall(call: CallExpression, ctx: DetectorContext): void {
     writes: WRITE_METHODS.has(httpMethod),
     guards: mergeStops(middlewareGuards(call, ctx), stops.guards),
     firstCalls: stops.firstCalls,
+    ...(stops.notRefusing ? { firstCallsNotRefusing: stops.notRefusing } : {}),
     site: ctx.site(call, `${dotted}('${route}', …)`),
     // The function that answers this door: an inline handler's own box, or a named
     // handler wherever it is declared. Only when neither can be found does the door fall
@@ -1356,6 +1359,7 @@ function honoOnCall(call: CallExpression, ctx: DetectorContext): void {
         writes: WRITE_METHODS.has(method),
         guards: mergeStops(middlewareGuards(call, ctx), stops.guards),
         firstCalls: stops.firstCalls,
+        ...(stops.notRefusing ? { firstCallsNotRefusing: stops.notRefusing } : {}),
         site: ctx.site(call, `${dotted}(…, '${route}', …)`),
         ...pin,
         ...(facts ? { handlerFacts: facts } : {}),
@@ -1372,7 +1376,7 @@ function fastifyRouteObject(call: CallExpression, ctx: DetectorContext): void {
   const config = argAt(call, 0);
   const route = exactConstantString(objectProp(config, 'url')) ?? exactConstantString(objectProp(config, 'path'));
   if (!route) return;
-  const stops = config && Node.isObjectLiteralExpression(config) ? fastifyObjectStops(config, ctx) : { guards: [], firstCalls: [] };
+  const stops = config && Node.isObjectLiteralExpression(config) ? fastifyObjectStops(config, ctx) : { guards: [], firstCalls: [], notRefusing: undefined };
 
   const methodNode = objectProp(config, 'method');
   const methods = literalString(methodNode) ? [literalString(methodNode)!] : ['ANY'];
@@ -1405,6 +1409,7 @@ function fastifyRouteObject(call: CallExpression, ctx: DetectorContext): void {
             ]
           : [],
       firstCalls: stops.firstCalls,
+      ...(stops.notRefusing ? { firstCallsNotRefusing: stops.notRefusing } : {}),
       site: ctx.site(call, `route({ method: '${method}', url: '${route}' })`),
       ...fastifyPin(objectProp(config, 'handler'), call, ctx),
     });
@@ -1429,10 +1434,11 @@ function factsFor(handler: Node | undefined, ctx: DetectorContext): HandlerFacts
  * of its handler. Read through `routeStops` by treating the object as the options bag
  * and the handler as the last argument.
  */
-function fastifyObjectStops(config: Node, ctx: DetectorContext): { guards: GuardInfo[]; firstCalls: string[] } {
+function fastifyObjectStops(config: Node, ctx: DetectorContext): { guards: GuardInfo[]; firstCalls: string[]; notRefusing?: string[] } {
   const handler = objectProp(config, 'handler');
   const guards: GuardInfo[] = [];
   let firstCalls: string[] = [];
+  let notRefusing: string[] | undefined;
   const hooks = ['onRequest', 'preParsing', 'preValidation', 'preHandler']
     .map((hook) => objectProp(config, hook))
     .filter((value): value is Node => Boolean(value))
@@ -1446,8 +1452,9 @@ function fastifyObjectStops(config: Node, ctx: DetectorContext): { guards: Guard
     const top = stopAtTop(fn);
     if (top.check) guards.push(stopGuard(top.check, ctx));
     firstCalls = top.firstCalls;
+    notRefusing = top.notRefusing;
   }
-  return { guards, firstCalls };
+  return { guards, firstCalls, ...(notRefusing ? { notRefusing } : {}) };
 }
 
 /**

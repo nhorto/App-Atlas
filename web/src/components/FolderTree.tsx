@@ -21,13 +21,15 @@ interface Props {
   rootId: string;
   /** The level the map is on, marked in the tree so the two views stay tied together. */
   levelId: string | null;
+  showAllFiles: boolean;
   onDrill: (id: string) => void;
   onReveal: (id: string) => void;
   onClose: () => void;
 }
 
-export function FolderTree({ rootId, levelId, onDrill, onReveal, onClose }: Props) {
-  const [children, setChildren] = useState<Map<string, AtlasNode[]>>(new Map());
+/** Shows the real folders and files at the current level, respecting the Files toggle. */
+export function FolderTree({ rootId, levelId, showAllFiles, onDrill, onReveal, onClose }: Props) {
+  const [children, setChildren] = useState<Map<string, (AtlasNode & { plumbing?: boolean })[]>>(new Map());
   const [open, setOpen] = useState<Set<string>>(new Set([rootId]));
   const [loading, setLoading] = useState<Set<string>>(new Set());
   /** Folders already asked for. Kept in a ref so the guard sees the answer immediately,
@@ -92,6 +94,7 @@ export function FolderTree({ rootId, levelId, onDrill, onReveal, onClose }: Prop
   const rows: { node: AtlasNode; depth: number }[] = [];
   const walk = (id: string, depth: number) => {
     for (const node of children.get(id) ?? []) {
+      if (node.plumbing && !showAllFiles && node.id !== levelId) continue;
       rows.push({ node, depth });
       if (node.kind === 'module' && open.has(node.id)) walk(node.id, depth + 1);
     }
@@ -103,7 +106,6 @@ export function FolderTree({ rootId, levelId, onDrill, onReveal, onClose }: Prop
       <header className="folder-tree-head">
         <div>
           <h3>Folders</h3>
-          <p className="muted">The tree as it is on disk — real names, nothing generated.</p>
         </div>
         <button className="panel-close" onClick={onClose} aria-label="Close the folder tree">
           ×
@@ -135,7 +137,6 @@ export function FolderTree({ rootId, levelId, onDrill, onReveal, onClose }: Prop
                 title={node.path ?? node.name}
                 onClick={() => (isFolder ? onDrill(node.id) : onReveal(node.id))}
               >
-                <span className={`dot zone-${node.zone}`} />
                 <span className="folder-label">
                   {node.name}
                   {isFolder ? '/' : ''}

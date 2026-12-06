@@ -99,6 +99,7 @@ export function diffAtlas(previous: Atlas | null, next: Atlas): AtlasChanges {
   const after = new Map(next.nodes.map((node) => [node.id, node]));
 
   const total = emptyCounts();
+  const changedIds: string[] = [];
   const byKind: Partial<Record<NodeKind, ChangeCounts>> = {};
   const count = (kind: NodeKind, field: keyof ChangeCounts) => {
     total[field]++;
@@ -110,6 +111,7 @@ export function diffAtlas(previous: Atlas | null, next: Atlas): AtlasChanges {
     const old = before.get(node.id);
     if (!old) count(node.kind, 'added');
     else if (old.hash !== node.hash) count(node.kind, 'changed');
+    if (!old || old.hash !== node.hash) changedIds.push(node.id);
   }
   for (const node of previous.nodes) {
     if (!after.has(node.id)) count(node.kind, 'removed');
@@ -121,6 +123,7 @@ export function diffAtlas(previous: Atlas | null, next: Atlas): AtlasChanges {
     since: previous.meta.generatedAt ?? null,
     total,
     byKind,
+    changedIds,
     doors: diffDoors(previous.nodes, next.nodes, before, after),
   };
 }

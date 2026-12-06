@@ -508,7 +508,10 @@ test('a generated sentence is marked, and a docstring is not', () => {
 });
 
 test('the export stays small enough to paste into a context window', () => {
-  assert.ok(markdown.length < 12000, `2.7 KB expected for this fixture, got ${markdown.length}`);
+  // Raised from 12,000 in Week 3 for the report that now leads the file (about 2 KB on
+  // this fixture): the six questions and the problems to look at are what an agent most
+  // needs first, and they are bounded (five problems, twelve couldn't-tells) like every list here.
+  assert.ok(markdown.length < 14500, `about 12 KB expected for this fixture, got ${markdown.length}`);
   assert.match(markdown, /Re-run `app-atlas export` after the code changes/);
 });
 

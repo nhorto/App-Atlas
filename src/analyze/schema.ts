@@ -273,6 +273,10 @@ function sqlTableNode(id: string, table: SqlTable): AtlasNode {
       rls: { enabled: table.rlsEnabled, policies: table.policies.map(({ name, command, path, line }) => ({ name, command, path, line })) },
       ...(tableRules ? { tableRules } : {}),
       ...(writableEntitlements.length ? { writableEntitlements } : {}),
+      // Only where the table's own read rule holds something back: a table everyone can
+      // already read loses nothing to a view.
+      ...(tableRules && table.exposedByViews.length && !['public-read', 'no-rls'].includes(tableRules.select.kind)
+        ? { exposedByViews: table.exposedByViews } : {}),
     },
   };
 }

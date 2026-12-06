@@ -1,7 +1,7 @@
 {
   "name": "@app-atlas/cli",
   "version": "0.31.0",
-  "description": "Understand any app - including the one your AI built. An interactive, always-accurate atlas of your application.",
+  "description": "Launch checks and a code map for TypeScript web apps built with agents. Focused on Cloudflare Workers with Hono, Supabase, and Next.js.",
   "license": "MIT",
   "author": "nhorto",
   "repository": {
@@ -25,24 +25,20 @@
   "files": [
     "dist",
     "README.md",
+    "skills/",
     "!dist/**/__pycache__"
   ],
   "keywords": [
-    "codebase",
-    "visualization",
-    "architecture",
     "static-analysis",
     "typescript",
-    "python",
-    "golang",
-    "csharp",
-    "dotnet",
-    "rust",
-    "documentation",
+    "javascript",
+    "web-security",
+    "cloudflare-workers",
+    "hono",
+    "supabase",
+    "nextjs",
     "ai-agents",
     "vibe-coding",
-    "mcp",
-    "model-context-protocol",
     "code-map"
   ],
   "scripts": {

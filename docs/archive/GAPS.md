@@ -30,7 +30,7 @@ what changed since yesterday. That is the honest position.
 
 ## Gap 1. Two languages
 
-> **Closed, 30 July 2026** — [#43](https://github.com/nhorto/App-Atlas/issues/43), M6. There are now three tiers, not two extractors: `src/analyze/generic/` is one extractor over tree-sitter grammars, and a language costs a query file plus a dialect of about fifty lines. Go is the first, and deliberately the only one so far. Everything below is left as it was written, because a gap report edited after the gap is closed is a report nobody can check. What actually shipped, and what it measured on three Go repos it had never seen, is in [SPEC.md](../SPEC.md) section 13 under M6.
+> **Closed, 30 July 2026** — [#43](https://github.com/nhorto/App-Atlas/issues/43), M6. There are now three tiers, not two extractors: `src/analyze/generic/` is one extractor over tree-sitter grammars, and a language costs a query file plus a dialect of about fifty lines. Go is the first, and deliberately the only one so far. Everything below is left as it was written, because a gap report edited after the gap is closed is a report nobody can check. What actually shipped, and what it measured on three Go repos it had never seen, is in [SPEC.md](../../SPEC.md) section 13 under M6.
 >
 > Two things the entry below got right and one it did not. Right: the mechanism to copy was the generic extractor, and the honest trade had to be stated in the product — it is, in the `ATLAS.md` header and above the CLI's numbers. Wrong: it assumed the framework detectors would need per-language work. They did not. `boundaries/build.ts` needed no changes at all, so Go route prefixes compose through the machinery written for FastAPI's `include_router`.
 
@@ -85,7 +85,7 @@ with data-layer signals for Prisma, Drizzle, Supabase, Mongoose, Knex and Kysely
 Missing, in rough order of how likely a weekend-built app is to use them: **Nuxt**,
 **Astro**, **Litestar**, **Elysia**, **AdonisJS**, Bottle, Falcon, Pyramid, Tornado.
 
-> *SvelteKit and Remix landed in [fileroutes.ts](../src/analyze/boundaries/fileroutes.ts)
+> *SvelteKit and Remix landed in [fileroutes.ts](../../src/analyze/boundaries/fileroutes.ts)
 > (issue #44). Two things they cannot see, so that nobody has to find out the hard way: a
 > SvelteKit page whose route folder holds only a `+page.svelte` is missing from the map,
 > because `.svelte` is not a file the TypeScript reader opens — and a check written in a
@@ -93,7 +93,7 @@ Missing, in rough order of how likely a weekend-built app is to use them: **Nuxt
 > express its reach would also cover the endpoints that layout never runs for.*
 
 > *An earlier draft of this document said Django was absent. It is not — routes come from
-> `urlpatterns` ([py/boundaries.ts:195](../src/analyze/py/boundaries.ts)), guards from
+> `urlpatterns` ([py/boundaries.ts:195](../../src/analyze/py/boundaries.ts)), guards from
 > `login_required`, `staff_member_required` and `permission_required`, and tables from
 > `Model.objects`. The claim came from grepping for a lowercase string that the code
 > spells capitalised. Left visible here because filing an issue to build something that
@@ -138,7 +138,7 @@ id; badge added/removed/changed on the boundary view. The highest-value narrow v
 
 ## Gap 4. No MCP server, no IDE presence
 
-> **Half closed, 31 July 2026** — [#42](https://github.com/nhorto/App-Atlas/issues/42). `app-atlas mcp` is a Model Context Protocol server over stdio, with the six tools named below, hand-rolled rather than taken from the SDK — the reasoning, and the 93 packages it saved, are in [SPEC.md](../SPEC.md) section 13. The IDE half of this gap is untouched: there is still no VS Code extension and nothing auto-wires an agent for you, so the install is one `claude mcp add` or one block of `.mcp.json`. Everything below is left as it was written, because a gap report edited after the gap is closed is a report nobody can check.
+> **Half closed, 31 July 2026** — [#42](https://github.com/nhorto/App-Atlas/issues/42). `app-atlas mcp` is a Model Context Protocol server over stdio, with the six tools named below, hand-rolled rather than taken from the SDK — the reasoning, and the 93 packages it saved, are in [SPEC.md](../../SPEC.md) section 13. The IDE half of this gap is untouched: there is still no VS Code extension and nothing auto-wires an agent for you, so the install is one `claude mcp add` or one block of `.mcp.json`. Everything below is left as it was written, because a gap report edited after the gap is closed is a report nobody can check.
 
 **Where we are.** `src/server/` serves the local web app. There is no MCP server. The
 agent-facing surface is `ATLAS.md`, a static file you paste.
@@ -161,7 +161,7 @@ protocol wrapper.
 
 ## Gap 5. Nothing reads infrastructure
 
-> **Half closed, 31 July 2026** — [#45](https://github.com/nhorto/App-Atlas/issues/45), M8. App Atlas reads Compose files now: a `ports:` entry is a door, an `expose:` entry is not, and the sentence a reader sees names the file that declared it rather than asserting a port is open on anybody's server. Terraform is untouched, which is the larger half of this gap — but the seam it needs now exists, and `PublishedPort` deliberately says nothing about Docker so the next reader produces the same rows. What shipped, and what it measured on six repos, is in [SPEC.md](../SPEC.md) section 13 under M8. Everything below is left as it was written, because a gap report edited after the gap is closed is a report nobody can check.
+> **Half closed, 31 July 2026** — [#45](https://github.com/nhorto/App-Atlas/issues/45), M8. App Atlas reads Compose files now: a `ports:` entry is a door, an `expose:` entry is not, and the sentence a reader sees names the file that declared it rather than asserting a port is open on anybody's server. Terraform is untouched, which is the larger half of this gap — but the seam it needs now exists, and `PublishedPort` deliberately says nothing about Docker so the next reader produces the same rows. What shipped, and what it measured on six repos, is in [SPEC.md](../../SPEC.md) section 13 under M8. Everything below is left as it was written, because a gap report edited after the gap is closed is a report nobody can check.
 
 **Where we are.** Exposure is read from application code only.
 
@@ -241,7 +241,7 @@ value-to-effort item in the document.
 
 **Found 30 July**, checking the NBA repo. `ETL.ipynb` opens with `pip install pandas` —
 no `!`, which IPython accepts and `ast.parse` does not. `strip_magic` in
-[extract.py:660](../src/analyze/py/extract.py) blanks lines starting with `!`, `%` or `?`,
+[extract.py:660](../../src/analyze/py/extract.py) blanks lines starting with `!`, `%` or `?`,
 so this one survives, the flattened source fails on line 1, and **all 21 cells go dark**.
 Three of that repo's ten notebooks hit it — 111 cells invisible.
 

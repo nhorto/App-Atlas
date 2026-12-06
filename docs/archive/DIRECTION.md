@@ -1,7 +1,7 @@
 # Direction — two ideas, and what we decided to do about them
 
 *Written 8 August 2026, immediately after v0.19.0 and the release-readiness work in
-[SPEC.md](../SPEC.md) M11. This is a record of a conversation, not a plan of record. It
+[SPEC.md](../../SPEC.md) M11. This is a record of a conversation, not a plan of record. It
 exists because both ideas below are the kind that get re-litigated every few months by
 people who no longer remember why they were deferred — including the people who deferred
 them.*

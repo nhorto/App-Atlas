@@ -1,0 +1,12 @@
+{
+  "name": "community-board",
+  "description": "A synthetic community board for the App Atlas launch report example.",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "hono": "^4.0.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.0.0"
+  }
+}

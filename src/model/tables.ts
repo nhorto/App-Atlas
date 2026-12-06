@@ -16,6 +16,16 @@ export interface TableRule {
   receipt: CodeSite[];
   /** Explicit permission to use this operation through the Data API. */
   grants?: { anon?: CodeSite; authenticated?: CodeSite };
+  /**
+   * With row security off (`no-rls`): whether each browser role still holds this table
+   * privilege after the migrations' grants and revokes — `yes` (Supabase's default, or
+   * granted again), `no` (revoked from it by name), `unknown`. Absent means nothing
+   * changed the default, which is `yes` for both. The report claims access only for a
+   * role that says `yes`.
+   */
+  privileges?: { anon: 'yes' | 'no' | 'unknown'; authenticated: 'yes' | 'no' | 'unknown' };
+  /** The grants and revokes that set `privileges`, oldest first. */
+  privilegeReceipt?: CodeSite[];
 }
 
 /** One conclusion per operation, even when a single policy applies to all four. */

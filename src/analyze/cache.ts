@@ -50,8 +50,9 @@ export interface CachePlan {
  * `supabase-functions-1` adds Supabase table rules and edge-function checks; `next-2`
  * adds Next.js identity and metadata findings; `handlers-1` gives inline route handlers
  * their own box and points doors at named handlers in other files (Week 2).
+ * `type-only-1` lets the file map hide files that only declare types.
  */
-const DETECTION_REVISION = 'supabase-functions-1+next-2+handlers-1';
+const DETECTION_REVISION = 'supabase-functions-1+next-2+handlers-1+type-only-1';
 
 /** A shared key for project settings that can change the findings in any cached file. */
 export function fingerprintProject(project: ProjectInfo, toolVersion: string, options: PluginOptions): string {

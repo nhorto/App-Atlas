@@ -5,13 +5,15 @@
  * have to happen before any import of ours — the Node floor and Node's own SQLite
  * warning. Nothing here may be imported statically from there.
  *
- * Six ways in, all doing the least surprising thing:
- *   app-atlas [dir]          analyze, then open the map
+ * Eight ways in, all doing the least surprising thing:
+ *   app-atlas check [dir]    the report: is anything wrong, how App Atlas knows, what to do
+ *   app-atlas intend <item>  record that something in the report is intended
+ *   app-atlas [dir]          analyze, then open the Report
  *   app-atlas analyze [dir]  analyze only
- *   app-atlas serve [dir]    open the map from a previous analysis
+ *   app-atlas serve [dir]    open the Report from a previous analysis
  *   app-atlas export [dir]   write ATLAS.md for a coding agent
  *   app-atlas mcp [dir]      answer a coding agent over the Model Context Protocol
- *   app-atlas init [dir]     teach the user's agent to write docstrings
+ *   app-atlas init [dir]     teach the user's agent to write docstrings or run a check
  *
  * A monorepo runs the same pipeline once per app; `--watch` runs it again on every
  * save. Both go through `produceAtlas`, so a rebuild can never disagree with a first
@@ -19,14 +21,14 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { Command } from 'commander';
+import { Command, CommanderError, Option } from 'commander';
 import pc from 'picocolors';
 import open from 'open';
 import { backbonePhrase, unreadBackbone } from './model/coverage.js';
 import { analyzeProject, computeStats, TOOL_VERSION } from './analyze/index.js';
 import { readComposePorts } from './analyze/boundaries/compose.js';
 import { buildIgnoreMatcher } from './analyze/ignores.js';
-import { countRepoLanguages } from './analyze/project.js';
+import { countRepoLanguages, experimentalLanguagesPresent } from './analyze/project.js';
 import type { PublishedPort } from './analyze/signals.js';
 import { findWorkspace, workspaceScopeIgnores } from './analyze/workspace.js';
 import type { Scope } from './analyze/workspace.js';
@@ -35,7 +37,7 @@ import type { EnrichReport } from './enrich/index.js';
 import { describeRun, writeTheWords } from './enrich/session.js';
 import { renderAtlasMarkdown } from './export/markdown.js';
 import { renderWorkspaceMarkdown, type WorkspaceAtlas } from './export/workspace.js';
-import { initConventions } from './init.js';
+import { initConventions, initSkill } from './init.js';
 import { describeChanges, diffAtlas } from './model/changes.js';
 import type { ChangeNote } from './model/changes.js';
 import { authHeadline } from './model/exposure.js';
@@ -50,6 +52,7 @@ import { atlasDbPath, atlasJsonPath, loadAtlas, persistAtlas, readScopes, scopes
 import { startServer } from './server/index.js';
 import type { ScopeAtlas, ServerHandle } from './server/index.js';
 import { watchProject } from './watch.js';
+import { EXIT, runCheck, runIntend, type Analyzed, type CheckDeps, type CheckOptions, type IntendOptions } from './check/command.js';
 
 interface SharedOptions {
   port: string;
@@ -59,6 +62,8 @@ interface SharedOptions {
   json?: string | true;
   quiet: boolean;
   ignore?: string[];
+  allLanguages?: boolean;
+  languageNotice?: boolean;
   fresh?: boolean;
   watch?: boolean;
   scope?: string;
@@ -83,18 +88,56 @@ function withAiOptions(command: Command): Command {
     .option('--refresh-ai', 'discard cached descriptions and write them again');
 }
 
-const program = new Command();
+const program = new Command().exitOverride();
 const CACHE_IGNORE_NOTE = '  cache    .app-atlas/ has its own .gitignore for generated files';
+const ALL_LANGUAGES_HELP = 'also read experimental Python, Go, C# and Rust source';
 
 // The default command and the subcommands deliberately share flag names (`--port`,
 // `--json`, `-q`). Without this, commander treats the shared ones as global and
 // `app-atlas serve . --port 5000` silently keeps the default.
 program.enablePositionalOptions();
 
+// `check` is registered first so it leads `--help`: it is the command to run first.
+program
+  .command('check')
+  .description('the report: is anything wrong, what exactly and how App Atlas knows, what to do (start here)')
+  .argument('[dir]', 'project directory', '.')
+  .option('--json', 'print the report as JSON')
+  .option('--prompt <n|id>', "print one item's fix prompt, ready to paste into your agent")
+  .option('--fail-on <what>', 'exit 1 on: problem, couldnt-tell or never', 'problem')
+  .option('--since <git-ref>', 'also analyze that commit and say what is new, what is fixed and what it can no longer tell')
+  .option('--all', "list every problem and every couldn't-tell, not just the ones to look at first")
+  .option('--open', 'open the report in the browser too')
+  .option('--scope <name>', 'in a monorepo, check only this app')
+  .option('--all-languages', ALL_LANGUAGES_HELP)
+  .option('-p, --port <number>', 'port for the browser, with --open', '4477')
+  .addHelpText('after', '\nExit codes: 0 nothing to act on · 1 the --fail-on condition was met · 2 App Atlas could not answer.\n' +
+    'With --since, --fail-on counts only what is new since that commit.')
+  .action(async (dir: string, options: CheckOptions & { port?: string }) => {
+    const allLanguages = options.allLanguages ?? program.opts<SharedOptions>().allLanguages;
+    process.exitCode = await runCheck(dir, { ...options, allLanguages }, checkDeps(options.port));
+  });
+
+program
+  .command('intend')
+  .description('record in atlas.json that something the report raised is intended, then check again')
+  .argument('[item]', 'an item number or id from `check`, a door ("POST /api/demo") or "<name> table"')
+  .option('--reason <why>', 'why it is intended — what a reader sees instead of the warning')
+  .option('--guard <name>', "record a function as one of this project's checks (requireTeam)")
+  .option('--public <pattern>', 'record an address as public on purpose (/api/public/*)')
+  .option('--table <name>', 'record a table as shared on purpose')
+  .option('-C, --dir <dir>', 'project directory', '.')
+  .option('--scope <name>', 'in a monorepo, the app it is about')
+  .option('--all-languages', ALL_LANGUAGES_HELP)
+  .action(async (item: string | undefined, options: IntendOptions & { dir: string }) => {
+    const allLanguages = options.allLanguages ?? program.opts<SharedOptions>().allLanguages;
+    process.exitCode = await runIntend(options.dir, item, { ...options, allLanguages }, checkDeps());
+  });
+
 withAiOptions(
   program
     .name('app-atlas')
-    .description('Understand any app — including the one your AI built.')
+    .description('Check and map TypeScript web apps built with agents.')
     .version(TOOL_VERSION)
     .argument('[dir]', 'project directory to analyze', '.')
     .option('-p, --port <number>', 'port for the local server', '4477')
@@ -102,6 +145,7 @@ withAiOptions(
     .option('--no-refs', 'skip the symbol-reference pass (faster on very large repos)')
     .option('--max-files <number>', 'maximum number of source files to analyze', '5000')
     .option('--ignore <glob...>', 'leave these paths out — example apps, vendored code')
+    .option('--all-languages', ALL_LANGUAGES_HELP)
     .option('--fresh', 're-read every file instead of reusing the last run')
     .option('--scope <name>', 'in a monorepo, analyze only this app')
     .option('--watch', 'keep watching, and update the map when the code changes')
@@ -110,7 +154,7 @@ withAiOptions(
 ).action(async (dir: string, options: SharedOptions) => {
   const { atlas, scopes } = await runAnalysis(dir, options);
   const handle = await runServer(dir, atlas, scopes, options);
-  if (options.watch) startWatching(dir, handle, options);
+  if (options.watch) startWatching(dir, handle);
 });
 
 withAiOptions(
@@ -121,6 +165,7 @@ withAiOptions(
     .option('--no-refs', 'skip the symbol-reference pass (faster on very large repos)')
     .option('--max-files <number>', 'maximum number of source files to analyze', '5000')
     .option('--ignore <glob...>', 'leave these paths out — example apps, vendored code')
+    .option('--all-languages', ALL_LANGUAGES_HELP)
     .option('--fresh', 're-read every file instead of reusing the last run')
     .option('--scope <name>', 'in a monorepo, analyze only this app')
     .option('--json [path]', 'write the JSON export to this path, or print it when no path is given')
@@ -224,6 +269,48 @@ program
     console.log('');
   });
 
+/**
+ * What `check` and `intend` need from this file: the same analysis pipeline as `analyze`
+ * (cache reused, AI never called, nothing printed but a progress line on a terminal's
+ * stderr), and `serve` for `--open`.
+ */
+function checkDeps(port = '4477'): CheckDeps {
+  const options: SharedOptions = { port, open: true, refs: true, maxFiles: '5000', quiet: true, ai: false, languageNotice: false };
+  return {
+    tty: Boolean(process.stdout.isTTY),
+    width: process.stdout.columns,
+    out: (text) => process.stdout.write(text),
+    err: (text) => process.stderr.write(`${text}\n`),
+    analyze: async (dir, scope, allLanguages) => {
+      const root = path.resolve(dir);
+      if (process.stderr.isTTY) process.stderr.write(pc.dim(`Reading ${root}…\n`));
+      const { atlas, scopes } = await runAnalysis(dir, { ...options, scope, allLanguages });
+      if (scopes.length === 0) return { kind: 'app', root: atlas.meta.root, atlas };
+      // Every app the workspace lists, so one that failed is said rather than left out.
+      const { scopes: found, repository } = await findWorkspace(root);
+      const listed = repository ? [...found, repository] : found;
+      const done = new Map(scopes.map(({ scope: s, atlas: a }) => [s.id, a]));
+      return {
+        kind: 'workspace',
+        root,
+        name: path.basename(root),
+        apps: listed.map((s) => ({
+          id: s.id, name: s.name, dir: s.dir, atlas: done.get(s.id) ?? null,
+          ...(done.has(s.id) ? {} : { reason: 'the analysis failed; run `app-atlas analyze` to see why' }),
+        })),
+      };
+    },
+    serve: async (dir: string, analyzed: Analyzed, { scope, allLanguages }) => {
+      const scopes: ScopeAtlas[] = analyzed.kind === 'workspace'
+        ? analyzed.apps.flatMap((app) => (app.atlas ? [{ scope: { id: app.id, name: app.name, dir: app.dir, kind: 'app' as const }, atlas: app.atlas }] : []))
+        : [];
+      const atlas = analyzed.kind === 'app' ? analyzed.atlas : scopes[0]?.atlas;
+      if (!atlas) return;
+      await runServer(dir, atlas, scopes, { ...options, scope, allLanguages, open: true });
+    },
+  };
+}
+
 function missingAnalysis(root: string): void {
   console.error(pc.red(`No atlas found in ${pc.bold(root)}.`));
   console.error(`Run ${pc.cyan('app-atlas analyze')} there first.`);
@@ -244,21 +331,32 @@ program
 
 program
   .command('init')
-  .description("write App Atlas's docstring conventions into your agent instructions")
+  .description('add App Atlas docstring conventions or install the Atlas check skill')
   .argument('[dir]', 'project directory', '.')
   .option('--file <name>', 'write to one specific file instead of the ones found')
-  .action((dir: string, options: { file?: string }) => {
+  .addOption(new Option('--skill', 'install the Atlas check skill for Claude Code and Codex').conflicts('file'))
+  .option('--force', 'replace changed Atlas skill files when installing')
+  .action((dir: string, options: { file?: string; skill?: boolean; force?: boolean }) => {
     const root = path.resolve(dir);
-    const results = initConventions(root, options.file);
+    const results = options.skill ? initSkill(root, options.force) : initConventions(root, options.file);
+    const verbs = {
+      created: pc.green('created'),
+      updated: pc.cyan('updated'),
+      unchanged: pc.dim('already up to date'),
+      kept: pc.yellow('kept your copy (use --force to replace it)'),
+    };
 
     console.log('');
     for (const result of results) {
       const relative = displayPath(result.path, root);
-      const verb =
-        result.action === 'created' ? pc.green('created') : result.action === 'updated' ? pc.cyan('updated') : pc.dim('already up to date');
-      console.log(`  ${verb}  ${relative}`);
+      console.log(`  ${verbs[result.action]}  ${relative}`);
     }
     console.log('');
+    if (options.skill) {
+      console.log('  Ask your agent to run an atlas check.');
+      console.log('');
+      return;
+    }
     console.log(pc.dim('  Your coding agent will now document as it builds, and App Atlas'));
     console.log(pc.dim('  reads those docstrings verbatim — free, and better than a guess.'));
     console.log('');
@@ -291,6 +389,7 @@ async function produceAtlas(
   const { atlas } = await analyzeProject(root, {
     maxFiles: Number(options.maxFiles ?? 5000) || 5000,
     ignore: options.ignore,
+    allLanguages: options.allLanguages === true,
     followReferences: options.refs !== false,
     cache: options.fresh ? 'refresh' : 'use',
     repoRoot: run.repoRoot,
@@ -300,7 +399,13 @@ async function produceAtlas(
 
   // Set before anything is written, so the name on disk is the name in the switcher.
   if (run.name) atlas.meta.name = run.name;
-  if (run.workspaceScope && atlas.meta.coverage) atlas.meta.coverage.wholeRepo = false;
+  if (atlas.meta.coverage) {
+    if (run.workspaceScope) atlas.meta.coverage.wholeRepo = false;
+    if (!options.allLanguages) {
+      const skipped = await experimentalLanguagesPresent(root, options.ignore);
+      if (skipped.length) atlas.meta.coverage.skippedLanguages = skipped;
+    }
+  }
 
   // The atlas the last successful run left behind, read before this one overwrites it.
   // It is the baseline for both of the questions that need two snapshots to answer:
@@ -362,9 +467,14 @@ interface AnalysisOutcome {
   scopes: ScopeAtlas[];
 }
 
-async function runAnalysis(dir: string, options: SharedOptions): Promise<AnalysisOutcome> {
+async function runAnalysis(dir: string, options: SharedOptions, neverAsk = false): Promise<AnalysisOutcome> {
   const root = path.resolve(dir);
   const quiet = Boolean(options.quiet);
+  if (!options.allLanguages && options.languageNotice !== false) {
+    // Stderr keeps `analyze --json` machine-readable. Say it once for the whole repo.
+    const skipped = await experimentalLanguagesPresent(root, options.ignore);
+    if (skipped.length) console.error(`Skipped ${skipped.join(', ')} files. Use --all-languages to include them.`);
+  }
 
   if (!quiet) {
     console.log('');
@@ -395,13 +505,13 @@ async function runAnalysis(dir: string, options: SharedOptions): Promise<Analysi
   const scopedOptions = picked
     ? { ...options, ignore: [...(options.ignore ?? []), ...workspaceScopeIgnores(all, picked.dir)] }
     : options;
-  const atlas = await runSingleAnalysis(target, scopedOptions, root, Boolean(picked));
+  const atlas = await runSingleAnalysis(target, scopedOptions, root, Boolean(picked), neverAsk);
   if (options.json === true) process.stdout.write(JSON.stringify(atlas) + '\n');
   return { atlas, scopes: [] };
 }
 
 async function runSingleAnalysis(
-  root: string, options: SharedOptions, repoRoot: string, workspaceScope: boolean,
+  root: string, options: SharedOptions, repoRoot: string, workspaceScope: boolean, neverAsk: boolean,
 ): Promise<Atlas> {
   const quiet = Boolean(options.quiet);
   const started = Date.now();
@@ -410,6 +520,7 @@ async function runSingleAnalysis(
   let hintShown = false;
   const { atlas, words, dbPath, jsonPath } = await produceAtlas(root, options, {
     quiet,
+    neverAsk,
     repoRoot,
     workspaceScope,
     onProgress: (stage, done, total) => {
@@ -473,7 +584,7 @@ async function runSingleAnalysis(
       //
       // Only in the `else`. A package that is itself mostly unread has already said so,
       // and two yellow lines a clause apart teach a reader to skip both.
-      const around = await countRepoLanguages(repoRoot, options.ignore);
+      const around = await countRepoLanguages(repoRoot, options.ignore, options.allLanguages === true);
       const outside = unreadBackbone(around.unreadLanguages, around.read);
       if (outside) {
         console.log(
@@ -624,7 +735,7 @@ async function runWorkspaceAnalysis(
     // package lines with no hint that the application is not among them. Said once, at
     // the level it is true of — `repoPublishedPorts` below is the same shape of fact and
     // the precedent for saying it here.
-    const repo = await countRepoLanguages(root, options.ignore);
+    const repo = await countRepoLanguages(root, options.ignore, options.allLanguages === true);
     const backbone = unreadBackbone(repo.unreadLanguages, repo.read);
     if (backbone) {
       console.log(
@@ -824,6 +935,8 @@ async function runServer(
   const handle = await startServer({
     atlas,
     scopes,
+    repoRoot: path.resolve(dir),
+    reanalyze: () => runAnalysis(dir, { ...options, quiet: true, json: undefined }, true),
     port: Number(options.port ?? 4477) || 4477,
     ai: {
       enabled: options.ai !== false,
@@ -862,7 +975,7 @@ async function runServer(
  * means it only re-reads what changed. The one difference is that it never stops to ask
  * about spending money: a question that appears mid-edit, over and over, is not consent.
  */
-function startWatching(dir: string, handle: ServerHandle, options: SharedOptions): void {
+function startWatching(dir: string, handle: ServerHandle): void {
   const root = path.resolve(dir);
   console.log(pc.dim('    Watching for changes — the map updates itself.'));
   console.log('');
@@ -871,8 +984,7 @@ function startWatching(dir: string, handle: ServerHandle, options: SharedOptions
     root,
     onChange: async (paths) => {
       const started = Date.now();
-      const { atlas } = await produceAtlas(root, options, { quiet: true, neverAsk: true });
-      handle.update(atlas);
+      const atlas = await handle.refresh();
 
       const seconds = ((Date.now() - started) / 1000).toFixed(1);
       console.log(`  ${pc.green('↻')} ${describeChange(paths)} ${pc.dim(`· ${seconds}s`)}`);
@@ -912,6 +1024,10 @@ function plural(count: number, one: string, many: string): string {
 }
 
 program.parseAsync(process.argv).catch((err: unknown) => {
+  if (err instanceof CommanderError) {
+    process.exitCode = err.exitCode === 0 ? EXIT.ok : EXIT.error;
+    return;
+  }
   console.error('');
   console.error(pc.red(`App Atlas failed: ${(err as Error).message}`));
   if (process.env.APP_ATLAS_DEBUG) console.error(err);

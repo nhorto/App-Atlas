@@ -84,6 +84,12 @@ export interface TopReading {
   check: StopCheck | null;
   /** Names of the functions the handler calls before its first write or return. */
   firstCalls: string[];
+  /**
+   * The first calls whose function is in this project, was opened and read, and has no
+   * refusal App Atlas could find — so an `atlas.json` that lists one of them as a check
+   * is not taken at its word (it would make a mere session read "checked").
+   */
+  notRefusing?: string[];
 }
 
 /** How many statements count as "near the top" of a handler. */
@@ -836,6 +842,7 @@ function exits(statement: Node): boolean {
 export function stopAtTop(handler: Node): TopReading {
   const body = bodyStatements(handler);
   const firstCalls: string[] = [];
+  const notRefusing: string[] = [];
   if (!body) return { check: null, firstCalls };
   // `try { … } catch { return 500 }` around the whole handler is how agents write it; the
   // top of the handler is the top of the `try`.
@@ -875,12 +882,14 @@ export function stopAtTop(handler: Node): TopReading {
             firstCalls,
           };
         }
+        // Read, and nothing in it turns a caller away.
+        if (name && readable(fn.getSourceFile())) notRefusing.push(name);
       }
     }
     if (Node.isThrowStatement(statement)) break;
     if (Node.isReturnStatement(statement) || writesData(statement)) break;
   }
-  return { check: null, firstCalls };
+  return { check: null, firstCalls, ...(notRefusing.length ? { notRefusing } : {}) };
 }
 
 /** `if (helper(req, res)) return;` where `helper` refuses a stranger — that helper, as a check. */
@@ -1236,6 +1245,7 @@ const ROUTE_HOOKS = ['onRequest', 'preParsing', 'preValidation', 'preHandler'];
 export function routeStops(call: CallExpression, pathIndex: number, ctx: DetectorContext): {
   guards: GuardInfo[];
   firstCalls: string[];
+  notRefusing?: string[];
 } {
   const args = call.getArguments().slice(pathIndex + 1);
   if (args.length === 0) return { guards: [], firstCalls: [] };
@@ -1262,7 +1272,7 @@ export function routeStops(call: CallExpression, pathIndex: number, ctx: Detecto
   const handler = handlerFunction(args[args.length - 1]);
   const top = handler ? stopAtTop(handler) : { check: null, firstCalls: [] };
   if (top.check) guards.push(stopGuard(top.check, ctx));
-  return { guards, firstCalls: top.firstCalls };
+  return { guards, firstCalls: top.firstCalls, ...(top.notRefusing ? { notRefusing: top.notRefusing } : {}) };
 }
 
 /**
@@ -1292,11 +1302,15 @@ export function handlerFunction(arg: Node | undefined): Node | null {
  * read with the same stop-the-caller rule as a registered route. Returns the checks
  * found and the names the handler calls first.
  */
-export function declarationStops(decl: Node, ctx: DetectorContext): { guards: GuardInfo[]; firstCalls: string[] } {
+export function declarationStops(decl: Node, ctx: DetectorContext): { guards: GuardInfo[]; firstCalls: string[]; notRefusing?: string[] } {
   let fn: Node | null = decl;
   if (Node.isVariableDeclaration(decl)) fn = handlerFunction(decl.getInitializer());
   else if (Node.isExportAssignment(decl)) fn = handlerFunction(decl.getExpression());
   if (!fn || !isFunctionLike(fn)) return { guards: [], firstCalls: [] };
   const top = stopAtTop(fn);
-  return { guards: top.check ? [stopGuard(top.check, ctx)] : [], firstCalls: top.firstCalls };
+  return {
+    guards: top.check ? [stopGuard(top.check, ctx)] : [],
+    firstCalls: top.firstCalls,
+    ...(top.notRefusing ? { notRefusing: top.notRefusing } : {}),
+  };
 }
