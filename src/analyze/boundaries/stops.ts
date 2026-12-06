@@ -24,7 +24,7 @@
  */
 import path from 'node:path';
 import { Node, SyntaxKind, VariableDeclarationKind } from 'ts-morph';
-import type { CallExpression, IfStatement, SourceFile } from 'ts-morph';
+import type { ArrowFunction, CallExpression, FunctionDeclaration, FunctionExpression, IfStatement, MethodDeclaration, SourceFile } from 'ts-morph';
 import type { GuardInfo } from '../../model/types.js';
 import { toPosix } from '../../util/paths.js';
 import { exactConstantString, functionBehind, objectBehind, objectProp } from './ast.js';
@@ -172,7 +172,7 @@ function readable(sf: SourceFile): boolean {
   return ok;
 }
 
-function isFunctionLike(node: Node): boolean {
+function isFunctionLike(node: Node): node is ArrowFunction | FunctionDeclaration | FunctionExpression | MethodDeclaration {
   return (
     Node.isFunctionDeclaration(node) ||
     Node.isFunctionExpression(node) ||
@@ -608,7 +608,7 @@ type Continuation = (call: CallExpression) => boolean;
 
 /** Hono passes the rest of the request as argument two, regardless of its name. */
 function honoContinuation(fn: Node): Continuation {
-  const second = Node.isFunctionLikeDeclaration(fn) ? fn.getParameters()[1] : undefined;
+  const second = isFunctionLike(fn) ? fn.getParameters()[1] : undefined;
   function boundToSecond(target: Node, hops: number): boolean {
     if (Node.isParenthesizedExpression(target) || Node.isAsExpression(target) ||
         Node.isNonNullExpression(target) || Node.isPropertyAccessExpression(target) ||

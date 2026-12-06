@@ -25,7 +25,7 @@ Not recorded here. This file is committed, and what changed since the last run i
 
 ## By the numbers
 
-- 296 files · 90,185 lines · 21 folders · 2,094 functions · 574 types
+- 296 files · 90,190 lines · 21 folders · 2,095 functions · 574 types
 - 1 ways in · 0 outside services · 2 data stores · 11 env vars
 - Built with React, Vite
 - 99% of files carry a docstring App Atlas reads verbatim

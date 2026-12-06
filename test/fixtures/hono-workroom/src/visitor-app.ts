@@ -14,9 +14,9 @@ export function makeVisitorApp() {
 }
 
 /** Makes an empty app for registrations that do not come from a factory body. */
-export function makeEmptyApp() {
+export const makeEmptyApp = function () {
   return new Hono();
-}
+};
 
 /** Chooses an app at runtime, with no single allocation standing for its result. */
 export function chooseApp(staff) {

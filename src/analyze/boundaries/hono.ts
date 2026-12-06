@@ -81,6 +81,11 @@ export function honoInitializer(node: Node): Node | undefined {
   }
 }
 
+function functionScope(node: Node): Node | undefined {
+  return node.getFirstAncestor((ancestor) =>
+    Node.isFunctionLikeDeclaration(ancestor) || Node.isFunctionExpression(ancestor));
+}
+
 function returnedBy(callee: Node): { value: Node; owner: Node } | undefined {
   const target = unwrapHonoExpression(callee);
   if (!Node.isIdentifier(target) && !Node.isPropertyAccessExpression(target)) return;
@@ -94,7 +99,7 @@ function returnedBy(callee: Node): { value: Node; owner: Node } | undefined {
   const last = statements.at(-1);
   if (!last || !Node.isReturnStatement(last)) return;
   const returns = body.getDescendantsOfKind(SyntaxKind.ReturnStatement)
-    .filter((ret) => ret.getFirstAncestor(Node.isFunctionLikeDeclaration) === fn);
+    .filter((ret) => functionScope(ret) === fn);
   const value = last.getExpression();
   if (value && returns.length === 1) return { value, owner: fn };
 }
@@ -105,7 +110,7 @@ function factoryRouter(call: CallExpression, seen: Set<Node>): HonoRouter | unde
   if (!returns) return;
   const router = honoRouter(returns.value, seen);
   if (!router) return;
-  const owner = router.origin.getFirstAncestor(Node.isFunctionLikeDeclaration);
+  const owner = functionScope(router.origin);
   return owner === returns.owner ? { ...router, origin: call, template: router.origin } : router;
 }
 
@@ -208,9 +213,9 @@ export function honoRegistration(call: CallExpression, router: HonoRouter, root:
   return {
     router: honoRouterKey(router, root),
     offset: call.getEnd(),
-    scope: call.getFirstAncestor(Node.isFunctionLikeDeclaration)?.getStart() ?? 0,
+    scope: functionScope(call)?.getStart() ?? 0,
     ...(conditional ? { conditional: true } : {}),
-    ...(router.origin.getFirstAncestor(Node.isFunctionLikeDeclaration) ? { local: true } : {}),
+    ...(functionScope(router.origin) ? { local: true } : {}),
   };
 }
 
@@ -226,7 +231,7 @@ export function honoFactoryCall(call: CallExpression, root: string): HonoFactory
     template: {
       router: allocationKey(origin, root),
       path: relPosix(root, origin.getSourceFile().getFilePath()),
-      scope: origin.getFirstAncestor(Node.isFunctionLikeDeclaration)!.getStart(),
+      scope: functionScope(origin)!.getStart(),
     },
   };
 }

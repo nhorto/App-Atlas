@@ -38,8 +38,8 @@ root.post('/late-inline', async (c, n) => {
   }
   return n();
 }, (c) => c.text('Message submitted'));
-root.post('/late-destructured', async (c, { call: proceed }) => {
-  await proceed();
+root.post('/late-destructured', async function (c, { call: proceed }) {
+  await proceed.call(arguments[1]);
   if (!c.get('session')) return c.text('Sign in', 401);
 }, (c) => c.text('Message submitted'));
 root.post('/late-named', requireTooLate, (c) => c.text('Message submitted'));
