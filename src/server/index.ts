@@ -199,7 +199,7 @@ export async function startServer(options: ServeOptions): Promise<ServerHandle> 
     const loaded = action.key === 'tables'
       ? typeof tableApproval === 'object' && tableApproval.read === action.read && tableApproval.reason === action.reason?.trim()
       : action.key === 'guards' || action.key === 'public' ? intent?.[action.key].includes(entry)
-        : Object.hasOwn(intent?.intended ?? {}, entry) && intent?.intended[entry] === action.reason?.trim();
+        : Object.hasOwn(intent?.[action.key] ?? {}, entry) && intent?.[action.key]?.[entry] === action.reason?.trim();
     const verification = action.key !== 'tables' ? intentWarning(report.intentWarnings, entry) : undefined;
     const stillReported = reportItems(report).some((item) => item.intent?.key === action.key && (
       item.intent.value === entry || action.key === 'tables' && `public.${item.intent.value}` === entry
