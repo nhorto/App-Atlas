@@ -69,7 +69,7 @@ test('two doors in one file do not share what each one does', () => {
   assert.match(reason(H, 'GET /'), /same fixed reply/);
   // And the writer's receipt is its own line, not another door's.
   assert.equal(verdict(H, 'POST /api/notes'), 'open');
-  assert.match(reason(H, 'POST /api/notes'), /from src\/index\.ts:15 to src\/index\.ts:17/);
+  assert.match(reason(H, 'POST /api/notes'), /from src\/index\.ts:16 to src\/index\.ts:18/);
 });
 
 // ---------------------------------------------------------------------------
@@ -99,6 +99,14 @@ test('a refusal in the handler, in a helper it calls, or on the router still che
     assert.equal(verdict(E, name), 'checked', name);
     assert.equal(E.get(name).meta.access.receipt[0].path, 'src/auth.js', name);
   }
+});
+
+test('a refusing helper called anywhere in the handler is not a check: only one at the top is', () => {
+  // `unauthorized(c)` after a wrong password is the sign-in door working.
+  assert.equal(verdict(H, 'POST /api/login'), 'intended-open');
+  // `unauthorized(c)` after the write has already happened stops nobody from writing.
+  assert.equal(verdict(H, 'POST /api/notes/late-check'), 'open');
+  assert.match(reason(H, 'POST /api/notes/late-check'), /will write to the database/);
 });
 
 test('reading data anyone may be meant to read is not red', () => {

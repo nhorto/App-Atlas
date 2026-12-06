@@ -1252,11 +1252,18 @@ function applyGuards(
       }
     }
 
+    // The reference walk says a handler *mentions* a check somewhere — not that the check
+    // runs first. For Express, Fastify, Hono and Koa doors, whose handlers are read with the
+    // stop-the-caller rule (the top of the handler, and the project functions called there,
+    // two hops deep), that rule is the evidence. A sign-in handler calling `unauthorized(c)`
+    // after a wrong password, or any handler calling it after it has already written, is not
+    // checked — and only stopped looking so once inline handlers got boxes of their own.
+    const readByStops = /^(Express|Fastify|Hono|Koa)$/.test(endpoint.meta.framework) && endpoint.kind === 'http-route';
     for (const handlerId of endpoint.handlerIds) {
       // A reference out of the *scope* a route was registered in is not a reference out
       // of its handler (#255). `mountAdmin` imports `requireAdmin` for the door on the
       // line above; the door below it references nothing and is guarded by nothing.
-      if (endpoint.scopeIds.has(handlerId)) continue;
+      if (endpoint.scopeIds.has(handlerId) || readByStops) continue;
       if (endpoint.meta.nextMetadata === 'function') {
         // The metadata file can re-export a handler. Match that handler's own
         // checks even when the public route and the implementation are in different files.

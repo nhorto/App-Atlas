@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { db } from './db';
 import { auth, currentUser, requireUser } from './auth';
 import { archiveNote, purgeNotes, removeFavorite, saveNote } from './notes';
+import { unauthorized } from './errors';
 
 const app = new Hono();
 
@@ -73,6 +74,21 @@ app.get('/api/whoami', async (c) => {
   const user = await currentUser(c);
   const everyone = await db.user.findMany();
   return c.json({ user, everyone });
+});
+
+// Signing in: a wrong password is answered with a 401, which is the door working.
+app.post('/api/login', async (c) => {
+  const { email, password } = await c.req.json();
+  const user = await db.user.findFirst({ where: { email } });
+  if (!user || user.password !== password) return unauthorized(c);
+  return c.json({ ok: true });
+});
+
+// Writes first, and only then asks for a key: the 401 comes too late to be a check.
+app.post('/api/notes/late-check', async (c) => {
+  const note = await db.note.create({ data: { text: 'x' } });
+  if (!c.req.header('x-key')) return unauthorized(c);
+  return c.json(note);
 });
 
 export default app;
