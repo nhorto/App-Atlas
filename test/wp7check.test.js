@@ -155,7 +155,9 @@ test('--since says what is new and what is fixed, by item id', () => {
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'start');
   const index = path.join(dir, 'src', 'index.ts');
-  let source = fs.readFileSync(index, 'utf8');
+  // A Windows checkout with core.autocrlf (the CI runners) has CRLF fixtures; the edits
+  // below look for LF line ends, so read the file the same way on every machine.
+  let source = fs.readFileSync(index, 'utf8').replace(/\r\n/g, '\n');
   // The "agent" closes the open write and opens a new one.
   source = source.replace("app.post('/api/notes', async (c) => {\n", "app.post('/api/notes', async (c) => {\n  await requireUser(c);\n");
   source = source.replace('export default app;', "app.delete('/api/notes/:id', async (c) => c.json(await db.note.delete({ where: { id: c.req.param('id') } })));\n\nexport default app;");
