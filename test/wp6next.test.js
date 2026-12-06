@@ -40,6 +40,102 @@ const session = `
   }
 `;
 
+test('awaited sign-in helpers follow a request-cached Better Auth reader to the refusal', async (t) => {
+  const root = fixture(t, {
+    'auth.ts': `
+      import { betterAuth as buildAuth } from 'better-auth';
+      export const auth = buildAuth({});
+    `,
+    'checks.ts': `
+      import { cache as requestCache } from 'react';
+      import { headers } from 'next/headers';
+      import { redirect } from 'next/navigation';
+      import { auth } from './auth';
+      const read = requestCache(async () => auth.api.getSession({ headers: await headers() }));
+      export async function requireAccount() {
+        const session = await read();
+        if (!session) redirect('/sign-in');
+        return session;
+      }
+      export async function returnsResponse() {
+        const session = await read();
+        if (!session) return Response.json({}, { status: 401 });
+      }
+      const fakeCache = (_callback) => async () => ({ user: {} });
+      const fakeRead = fakeCache(async () => auth.api.getSession({ headers: await headers() }));
+      export async function usesFakeCache() {
+        const session = await fakeRead();
+        if (!session) redirect('/sign-in');
+      }
+    `,
+    'app/actions.ts': `
+      'use server';
+      import { requireAccount, returnsResponse, usesFakeCache } from '../checks';
+      export async function checked() {
+        const account = await requireAccount();
+        return doWork(account);
+      }
+      export async function unawaited() {
+        requireAccount();
+        return doWork();
+      }
+      export async function responseIgnored() {
+        await returnsResponse();
+        return doWork();
+      }
+      export async function fake() {
+        await usesFakeCache();
+        return doWork();
+      }
+      export async function tooLate() {
+        await doWork();
+        await requireAccount();
+      }
+    `,
+  });
+  const result = await doors(root);
+  const checked = result.get('checked').access;
+  assert.equal(checked.verdict, 'checked');
+  assert.equal(checked.receipt[0].path, 'checks.ts');
+  assert.match(checked.receipt[0].snippet, /redirect/);
+  for (const name of ['unawaited', 'responseIgnored', 'fake', 'tooLate']) {
+    assert.equal(result.get(name).access.verdict, 'unknown', JSON.stringify(result.get(name).guards));
+  }
+});
+
+test('redirect-only actions are public, with the redirect as evidence', async (t) => {
+  const root = fixture(t, {
+    'app/actions.ts': `
+      'use server';
+      import { redirect as navigate } from 'next/navigation';
+      export async function sendToPage(destination: string) {
+        return navigate(destination);
+      }
+      export const sendHome = async () => navigate('/');
+      export async function redirectAfterWork() {
+        await doWork();
+        return navigate('/');
+      }
+      export async function destinationFromStore() {
+        return navigate(findDestination());
+      }
+      export async function defaultFromStore(destination = findDestination()) {
+        return navigate(destination);
+      }
+    `,
+  });
+  const result = await doors(root);
+  for (const name of ['sendToPage', 'sendHome']) {
+    const access = result.get(name).access;
+    assert.equal(access.verdict, 'intended-open');
+    assert.match(access.reason, /only redirects/);
+    assert.match(access.receipt[0].snippet, /navigate\(/);
+  }
+  for (const name of ['redirectAfterWork', 'destinationFromStore', 'defaultFromStore']) {
+    assert.equal(result.get(name).access.verdict, 'unknown', name);
+  }
+});
+
 test('a route refuses a missing session read through two project files, including after a cached edit', async (t) => {
   const root = fixture(t, {
     'factory.ts': factory,

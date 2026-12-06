@@ -1277,6 +1277,10 @@ function applyGuards(
       }
       for (const hop of reached.get(handlerId) ?? []) {
         const through = guardThroughHops(hop);
+        // Next.js actions use their own early-refusal reader. A reference to a
+        // helper can also come from an unawaited call or from after the work.
+        if (endpoint.kind === 'server-action' && endpoint.meta.framework === 'Next.js' &&
+            through.basis === 'refusal') continue;
         if (gated.has(head(through.name))) continue;
         pushGuard(endpoint, through);
       }
