@@ -284,8 +284,29 @@ function replaceIntent(file: string, content: string, mode?: number): void {
     } finally {
       fs.closeSync(handle);
     }
-    fs.renameSync(temporary, file);
+    renameOver(temporary, file);
   } finally {
     fs.rmSync(temporary, { force: true });
+  }
+}
+
+/**
+ * Moves the finished file into place. On Windows a file another program holds open
+ * can't be replaced (EPERM/EACCES/EBUSY), and a virus scanner or indexer often holds
+ * a just-written file for a moment, so a few short retries come first. If it is still
+ * held, the owner gets a plain sentence rather than a half-written file: writing in
+ * place would give up the atomic replace that keeps atlas.json readable.
+ */
+function renameOver(from: string, to: string): void {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.renameSync(from, to);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(code ?? '')) throw err;
+      if (attempt >= 4) throw new Error(`${path.basename(to)} is open in another program, so App Atlas couldn't update it. Close it there and try again.`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50 * (attempt + 1));
+    }
   }
 }

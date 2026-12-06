@@ -192,15 +192,25 @@ test('intent rejects an invalid target map and atomically replaces a valid file'
   assert.throws(() => writeIntent(dir, action), /tables.*map/);
   assert.equal(fs.readFileSync(file, 'utf8'), invalid);
   fs.writeFileSync(file, '{"tables":{"older":"Earlier reason"},"custom":1}');
-  const before = fs.openSync(file, 'r');
+  // Windows refuses to replace a file another program holds open, and says so in words
+  // (checked below); everywhere else the reader keeps the old contents it opened.
+  if (process.platform === 'win32') {
+    const held = fs.openSync(file, 'r');
+    try {
+      assert.throws(() => writeIntent(dir, action), /open in another program/);
+    } finally {
+      fs.closeSync(held);
+    }
+  }
+  const before = process.platform === 'win32' ? null : fs.openSync(file, 'r');
   try {
     assert.equal(writeIntent(dir, action).changed, true);
-    assert.equal(JSON.parse(fs.readFileSync(before, 'utf8')).tables.menu, undefined);
+    if (before !== null) assert.equal(JSON.parse(fs.readFileSync(before, 'utf8')).tables.menu, undefined);
     assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {
       tables: { older: 'Earlier reason', menu: action.reason }, custom: 1,
     });
   } finally {
-    fs.closeSync(before);
+    if (before !== null) fs.closeSync(before);
   }
 });
 
