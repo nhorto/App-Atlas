@@ -126,9 +126,12 @@ export async function startServer(options: ServeOptions): Promise<ServerHandle> 
   const explainer = new Explainer(options.ai ?? { enabled: true });
   const errorHelper = new ErrorHelper(options.ai ?? { enabled: true });
 
+  const publish = (atlas: Atlas, scopeId = DEFAULT_SCOPE) => {
+    listeners.broadcast({ scope: scopeId, name: atlas.meta.name, generatedAt: atlas.meta.generatedAt, stats: atlas.meta.stats });
+  };
   const update = (atlas: Atlas, scopeId = DEFAULT_SCOPE) => {
     snapshots.set(scopeId, new Snapshot(atlas));
-    listeners.broadcast({ scope: scopeId, name: atlas.meta.name, generatedAt: atlas.meta.generatedAt, stats: atlas.meta.stats });
+    publish(atlas, scopeId);
   };
 
   // Serialize browser saves and watch rebuilds. Otherwise a slower, older analysis
@@ -140,7 +143,7 @@ export async function startServer(options: ServeOptions): Promise<ServerHandle> 
     return next;
   };
 
-  const refresh = async (): Promise<Atlas> => {
+  const refresh = async (announce = true): Promise<Atlas> => {
     const analyze = async (root: string) => (await analyzeProject(root, { repoRoot: options.repoRoot })).atlas;
     const result = options.reanalyze ? await options.reanalyze() : {
       atlas: await analyze(snapshotFor(null).graph.meta.root),
@@ -152,7 +155,8 @@ export async function startServer(options: ServeOptions): Promise<ServerHandle> 
     // Replace the whole workspace before any browser can fetch again.
     snapshots.clear();
     for (const entry of result.scopes) snapshots.set(entry.scope.id, new Snapshot(entry.atlas));
-    update(result.atlas);
+    snapshots.set(DEFAULT_SCOPE, new Snapshot(result.atlas));
+    if (announce) publish(result.atlas);
     return result.atlas;
   };
 
@@ -164,8 +168,9 @@ export async function startServer(options: ServeOptions): Promise<ServerHandle> 
     } catch (err) {
       return { status: 400, error: (err as Error).message };
     }
+    let rechecked: Atlas;
     try {
-      await refresh();
+      rechecked = await refresh(false);
     } catch {
       return { status: 500, error: 'Recorded in atlas.json, but App Atlas couldn’t check the app again. Try saving again.' };
     }
@@ -177,9 +182,12 @@ export async function startServer(options: ServeOptions): Promise<ServerHandle> 
     const loaded = action.key === 'guards' || action.key === 'public'
       ? intent?.[action.key].includes(entry)
       : Object.hasOwn(intent?.[action.key] ?? {}, entry) && intent?.[action.key]?.[entry] === action.reason?.trim();
-    const verification = report.intentWarnings.find((warning) => warning.includes(entry));
+    const verification = intentWarning(report.intentWarnings, entry);
     const stillReported = reportItems(report).some((item) => item.intent?.key === action.key && item.intent.value === entry);
     const warning = verification ?? (!loaded || stillReported ? 'The entry was recorded, but it did not change what App Atlas found.' : undefined);
+    // A failed save can coincide with the door moving. Keep its form in the browser
+    // so the person still has their reason and can read the warning.
+    if (!warning) publish(rechecked);
     return { status: 200, result: { report, applied: !warning, warning } };
   });
 
@@ -280,6 +288,12 @@ function listen(server: http.Server, host: string, preferred: number): Promise<n
     };
     tryPort(preferred);
   });
+}
+
+function intentWarning(warnings: string[], entry: string): string | undefined {
+  const escaped = entry.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const named = new RegExp(`(?:^|[\\s"'\\x60“‘])${escaped}(?=$|[\\s,"'\\x60”’]|[.!?]$)`);
+  return warnings.find((warning) => named.test(warning));
 }
 
 type RecordIntent = (scopeId: string | null, action: IntentAction) => Promise<

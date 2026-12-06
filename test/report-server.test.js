@@ -160,14 +160,37 @@ test('every browser API read requires a loopback Host header', async (t) => {
   }
 });
 
-test('the browser explains an entry that could not take effect', async (t) => {
-  const { server, intentFile } = await setup(t);
-  const result = await post(server, { key: 'intended', value: 'POST /moved', reason: 'A public notice board.' });
-  assert.equal(result.status, 200);
-  const saved = await result.json();
-  assert.equal(saved.applied, false);
-  assert.match(saved.warning, /no door matches/);
+test('a moved door returns a warning without refreshing away its form', { timeout: 10_000 }, async (t) => {
+  const { atlas, server } = await setup(t);
+  const events = await fetch(`${server.url}/api/events`);
+  const reader = events.body.getReader();
+  try {
+    const decode = new TextDecoder();
+    assert.match(decode.decode((await reader.read()).value), /^retry:/);
+    const source = path.join(atlas.meta.root, 'app.ts');
+    const code = fs.readFileSync(source, 'utf8');
+    fs.writeFileSync(source, code.replace("'/shared-board'", "'/shared'"));
+    const reason = 'A public notice board.';
+    const result = await post(server, { key: 'intended', value: 'POST /shared-board', reason });
+    assert.equal(result.status, 200);
+    const failed = await result.json();
+    assert.equal(failed.applied, false);
+    assert.match(failed.warning, /no door matches/);
 
+    const success = await post(server, { key: 'intended', value: 'POST /shared', reason });
+    assert.equal(success.status, 200);
+    const saved = await success.json();
+    assert.equal(saved.applied, true);
+    const event = decode.decode((await reader.read()).value);
+    const data = event.split('\n').find((line) => line.startsWith('data: '));
+    assert.equal(JSON.parse(data.slice(6)).generatedAt, saved.report.generatedAt);
+  } finally {
+    await reader.cancel();
+  }
+});
+
+test('the browser returns a plain error when the intent map is invalid', async (t) => {
+  const { server, intentFile } = await setup(t);
   fs.writeFileSync(intentFile, '{"intended":{"previous":42}}');
   const invalid = await post(server, { key: 'intended', value: 'POST /shared-board', reason: 'A public notice board.' });
   assert.equal(invalid.status, 400);

@@ -25,7 +25,7 @@ Not recorded here. This file is committed, and what changed since the last run i
 
 ## By the numbers
 
-- 280 files · 85,272 lines · 21 folders · 1,945 functions · 540 types
+- 280 files · 85,309 lines · 21 folders · 1,946 functions · 540 types
 - 1 ways in · 0 outside services · 2 data stores · 11 env vars
 - Built with React, Vite
 - 99% of files carry a docstring App Atlas reads verbatim
@@ -60,7 +60,7 @@ Every one of the 141 source files here is imported by something else in the app,
 - **AtlasGraph** (class, `src/model/graph.ts`) — used in 98 places — meta, rootId, nodes, children, relations, incoming, outgoing, pathCache, fileVisibility, mapFacts, pathIndex
 - **BoundaryFinding** (type-alias, `src/analyze/boundaries/types.ts`) — used in 97 places — | EndpointFinding | ServiceFinding | StoreFinding | EnvFinding | GuardFinding | SignInCallFinding | WebhookFinding | ClientExportFinding | WrapperCallFinding | UrlSinkFinding | Ur…
 - **EndpointMeta** (interface, `src/model/types.ts`) — used in 89 places — supabaseFunction?, supabaseLegacyPublicJwt?, endpointKind, method, route, framework, guards, writes, sites, open?, signInCall?, verified?
-- **Atlas** (interface, `src/model/types.ts`) — used in 56 places — meta, nodes, edges
+- **Atlas** (interface, `src/model/types.ts`) — used in 58 places — meta, nodes, edges
 - **GCall** (interface, `src/analyze/generic/ir.ts`) — used in 51 places — callee, method, receiver, args, line, scope, startIndex, endIndex
 - **Zone** (type-alias, `src/model/types.ts`) — used in 53 places — 'ui' | 'api' | 'logic' | 'data' | 'config' | 'test' | 'unknown'
 - **GenericFile** (interface, `src/analyze/generic/ir.ts`) — used in 48 places — path, language, ok, error, doc, loc, namespace, imports, defs, calls, bindings, constants
