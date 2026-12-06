@@ -1,0 +1,6 @@
+# @fileoverview Runs the studio and schedules the daily reminder.
+name = "postcard-studio"
+main = "src/studio.ts"
+compatibility_date = "2025-01-01"
+[triggers]
+crons = ["0 9 * * *"]

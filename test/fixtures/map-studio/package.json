@@ -1,0 +1,9 @@
+{
+  "name": "postcard-studio",
+  "description": "A synthetic postcard studio for checking how the map reads.",
+  "private": true,
+  "dependencies": {
+    "hono": "^4.0.0",
+    "@supabase/supabase-js": "^2.0.0"
+  }
+}
