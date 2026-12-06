@@ -276,11 +276,27 @@ function ReportCard({ item, label, location, saving, recorded, onRecord, onShow 
   );
 }
 
+/** Receipts shown before "more lines": the door and the line it reaches tell the story. */
+const RECEIPTS_SHOWN = 2;
+
+/**
+ * The lines behind a finding. A table's rule can rest on four policies in one migration,
+ * and four identical-looking boxes push the buttons off the card, so after the first two
+ * the rest wait behind a toggle.
+ */
 function Receipts({ item }: { item: ReportItem }) {
+  const [all, setAll] = useState(false);
   if (item.receipt.length === 0) return <p className="report-unavailable">App Atlas didn’t record a line of code for this.</p>;
+  const hidden = item.receipt.length - RECEIPTS_SHOWN;
+  const shown = all || hidden <= 0 ? item.receipt : item.receipt.slice(0, RECEIPTS_SHOWN);
   return (
     <div className="report-receipts">
-      {item.receipt.map((receipt, index) => <Receipt key={`${receipt.path}:${receipt.line}`} item={item} receipt={receipt} index={index} />)}
+      {shown.map((receipt, index) => <Receipt key={`${receipt.path}:${receipt.line}`} item={item} receipt={receipt} index={index} />)}
+      {hidden > 0 ? (
+        <button type="button" className="report-more-lines" aria-expanded={all} onClick={() => setAll(!all)}>
+          {all ? 'Show fewer lines' : `Show ${hidden} more ${hidden === 1 ? 'line' : 'lines'}`}
+        </button>
+      ) : null}
     </div>
   );
 }

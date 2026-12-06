@@ -189,7 +189,7 @@ const QUESTION_WEIGHT: Record<QuestionId, number> = {
 };
 
 /** Store clients that keep data on the visitor's own device: not a place data *goes*. */
-const ON_DEVICE = new Set(['localStorage', 'sessionStorage', 'IndexedDB', 'AsyncStorage']);
+export const ON_DEVICE = new Set(['localStorage', 'sessionStorage', 'IndexedDB', 'AsyncStorage']);
 
 /**
  * Builds the report from an atlas. Pure: everything it says comes from `atlas`, so the

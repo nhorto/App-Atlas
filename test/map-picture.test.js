@@ -43,7 +43,8 @@ test('only a recorded problem goes red, and a changed problem keeps both marks',
   const next = { meta: { ...atlas.meta }, nodes: atlas.nodes.map((node) => node.id === table.id ? { ...node, hash: 'different' } : node), edges: atlas.edges };
   next.meta.changes = diffAtlas(atlas, next);
   const card = buildMapPicture(new AtlasGraph(next)).places.find((item) => item.id === table.id);
-  assert.equal(card.detail, 'Any signed-in user can change every row.');
+  // The table card says what the Report says about the same table, word for word.
+  assert.equal(card.detail, 'Any signed-in user can read and change every row in postcards.');
   assert.equal(card.state, 'problem');
   assert.equal(card.changed, true);
   assert.ok(card.evidence.some(({ path, line }) => path.endsWith('_postcards.sql') && line === 5));

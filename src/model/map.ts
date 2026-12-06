@@ -1,5 +1,14 @@
-/** @fileoverview Turns existing analysis into map colours, door groups, and visible files. */
+/**
+ * @fileoverview Turns existing analysis into map colours, door groups, and visible files.
+ *
+ * The map is the proof behind the Report, so where the two talk about the same table they
+ * must say the same thing: a table's colour and sentence come from the Report's own items
+ * (which already honour `atlas.json`'s shared-on-purpose tables and views that bypass row
+ * rules), and the table rules are only read directly for a table the Report says nothing
+ * about. On-device storage is left out of "where data goes" for the same reason.
+ */
 import type { AtlasGraph } from './graph.js';
+import { buildReport, ON_DEVICE, reportItems, tableName, type ReportItem } from './report.js';
 import type { AtlasMeta, AtlasNode, CodeSite, EndpointMeta, ServiceMeta, StoreMeta } from './types.js';
 import { broadTableWrite, TABLE_OPERATIONS, type TableRules } from './tables.js';
 
@@ -113,16 +122,31 @@ export function buildMapPicture(graph: AtlasGraph): MapPicture {
     });
   }
 
+  // What the Report says about each table, so the two can never disagree.
+  const reported = new Map<string, ReportItem>();
+  for (const item of reportItems(buildReport({ meta: graph.meta, nodes: graph.allNodes(), edges: graph.allEdges() }))) {
+    if (!item.nodeId || item.kind === 'info') continue;
+    const held = reported.get(item.nodeId);
+    if (!held || (held.kind !== 'problem' && item.kind === 'problem')) reported.set(item.nodeId, item);
+  }
   for (const node of graph.nodesOfKind('type')) {
     if (node.meta.typeKind !== 'table') continue;
+    const item = reported.get(node.id);
     const rule = tableRule(node.name, node.meta.tableRules as TableRules | undefined);
+    const state: MapState = item
+      ? (item.kind === 'problem' ? 'problem' : 'unknown')
+      : node.meta.sharedOnPurpose ? 'fine' : rule.state === 'problem' ? 'unknown' : rule.state;
+    const sites = item ? item.receipt.map(({ path, line }) => ({ path, line, nodeId: node.id })) : rule.sites;
     places.push({
-      ...mark(node), id: node.id, title: node.name, kind: 'table', detail: rule.text,
-      evidence: evidence(rule.sites.length || !node.path ? rule.sites : [{ path: node.path, line: node.startLine ?? 1, nodeId: node.id }]),
+      state, changed: mark(node).changed, id: node.id, title: tableName(node.name), kind: 'table',
+      detail: item ? item.sentence : node.meta.sharedOnPurpose ? 'Shared on purpose (atlas.json).' : rule.text,
+      evidence: evidence(sites.length || !node.path ? sites : [{ path: node.path, line: node.startLine ?? 1, nodeId: node.id }]),
     });
   }
   for (const node of graph.nodesOfKind('store')) {
     const store = node.meta as unknown as StoreMeta;
+    // The visitor's own browser storage stays on their device: not a place data goes.
+    if (ON_DEVICE.has(store.client)) continue;
     const archetype = graph.meta.archetype?.archetype;
     if ((archetype === 'pipeline' || archetype === 'analysis') && store.reads > 0) {
       sources.push({

@@ -523,3 +523,17 @@ details[open] > summary.report-row {
   }
 }
 
+
+/* "Show 2 more lines" under a finding's first two receipts. */
+.report-more-lines {
+  justify-self: start;
+  border: 0;
+  background: none;
+  padding: 2px 0;
+  font: inherit;
+  font-size: 0.8rem;
+  color: var(--ink-soft);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
