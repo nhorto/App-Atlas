@@ -12,10 +12,11 @@
  * says so. The owner reads the text before anything is
  * sent, because the issue opens in their browser as a draft they submit themselves.
  *
- * Pure, with type-only imports, so the CLI (`check --wrong`) and the browser's "Wrong
+ * Pure, with no imports beyond the credential masker, so the CLI (`check --wrong`) and the browser's "Wrong
  * answer?" link build exactly the same issue without pulling the report builder into the
  * browser bundle.
  */
+import { redactCredentialValues } from './credentials.js';
 import type { ItemKind, ReportItem } from './report.js';
 
 /** Where issues are filed. */
@@ -42,16 +43,33 @@ export interface WrongAnswerIssue {
   url: string;
 }
 
+/** GitHub answers 414 above about 8 KB of URL; stay well under it. */
+const MAX_URL = 6000;
+
+/**
+ * Masks anything in the report's own words that could be a key before it leaves the
+ * machine: detected credential values, and any long opaque token (letters and digits
+ * mixed, 20 characters or more), such as a shared secret baked into a webhook path.
+ * Door names, table names and file names stay readable.
+ */
+export function scrubForIssue(text: string): string {
+  return redactCredentialValues(text).replace(/[A-Za-z0-9_-]{20,}/g, (token) =>
+    /[A-Za-z]/.test(token) && /\d/.test(token) ? '•••' : token);
+}
+
 /**
  * Drafts the issue for one item, from what the report said about it and nothing else.
+ * Anything key-shaped is masked first, and a long sentence is shortened so the link
+ * still opens.
  */
 export function wrongAnswerIssue(item: Pick<ReportItem, 'kind' | 'title' | 'sentence'>, context: WrongAnswerContext): WrongAnswerIssue {
   const said = KIND_TEXT[item.kind] ?? item.kind;
-  const title = `Wrong answer for ${item.title} (App Atlas said: ${said})`;
-  const body = [
+  const title = scrubForIssue(`Wrong answer for ${item.title} (App Atlas said: ${said})`);
+  const sentence = scrubForIssue(item.sentence.replace(/\n+/g, ' '));
+  const draft = (quoted: string) => [
     `**What App Atlas said** (question: ${context.question})`,
     '',
-    `> ${item.sentence.replace(/\n+/g, ' ')}`,
+    `> ${quoted}`,
     '',
     `- Answer: ${said}`,
     `- App Atlas: v${context.toolVersion}`,
@@ -68,6 +86,12 @@ export function wrongAnswerIssue(item: Pick<ReportItem, 'kind' | 'title' | 'sent
     '---',
     '_No code from the project was included. The text above can name doors, tables, settings or file names from the app; edit it before submitting if you’d rather not share them._',
   ].join('\n');
-  const url = `${ISSUES_URL}?${new URLSearchParams({ title, body, labels: 'wrong-answer' }).toString()}`;
+  const link = (body: string) => `${ISSUES_URL}?${new URLSearchParams({ title, body, labels: 'wrong-answer' }).toString()}`;
+  let body = draft(sentence);
+  let url = link(body);
+  for (let keep = sentence.length; url.length > MAX_URL && keep > 40; keep = Math.floor(keep * 0.8)) {
+    body = draft(`${sentence.slice(0, keep).trimEnd()}… (shortened)`);
+    url = link(body);
+  }
   return { title, body, url };
 }

@@ -190,6 +190,13 @@ test('terminal and browser writes round-trip the current audience and preserve o
   const stale = await post({ ...item.intent, reason: 'A stale approval.' });
   assert.equal(stale.status, 409);
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).tables.flyers, undefined);
+  // Without the audience the page showed, nothing the owner saw is being approved.
+  const { read: _shown, ...withoutAudience } = item.intent;
+  assert.equal((await post({ ...withoutAudience, reason: 'No audience.' })).status, 409);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).tables.flyers, undefined);
+  // A key "sent on purpose" must be one the page is showing, or it would silence a future one unseen.
+  assert.equal((await post({ key: 'secrets', value: 'GET /nothing-here', reason: 'Pre-approved.' })).status, 409);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).secrets, undefined);
   const current = await (await fetch(`${server.url}/api/report`)).json();
   const response = await post({ ...findItem(current, 'flyers table').intent, reason: 'For every visitor.' });
   assert.equal(response.status, 200);
@@ -220,4 +227,15 @@ test('app-local table approval keeps the inherited file and refuses linked files
   fs.linkSync(shared, local);
   assert.throws(() => writeIntent(app, action, root), /is linked/);
   assert.deepEqual(fs.readdirSync(app), ['atlas.json']);
+});
+
+test('a table that already let everyone add rows and now also lets them delete is a new problem', async (t) => {
+  const root = fixture(t, writeMigration('notes', 'CREATE POLICY add_any ON notes FOR INSERT TO authenticated WITH CHECK (true);'));
+  const before = await reportFor(root);
+  assert.equal(cellsFor(before, 'notes').insert.status, 'problem');
+  fs.appendFileSync(path.join(root, migration), 'CREATE POLICY delete_any ON notes FOR DELETE TO authenticated USING (true);\n');
+  const after = await reportFor(root);
+  assert.equal(cellsFor(after, 'notes').delete.status, 'problem');
+  const diff = diffReports(before, after, 'before', null);
+  assert.ok(diff.newProblems.some((item) => item.tableOperations?.includes('delete')), 'the new delete is reported as new');
 });

@@ -214,6 +214,8 @@ export function ReportCard({ item, toolVersion, question, label, location, savin
   allowIntent?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
+  const [drafting, setDrafting] = useState(false);
+  const issue = toolVersion && question ? wrongAnswerIssue(item, { toolVersion, question }) : null;
   const [reason, setReason] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -280,13 +282,20 @@ export function ReportCard({ item, toolVersion, question, label, location, savin
           </button>
         ) : null}
         {item.nodeId ? <button type="button" onClick={() => void showOnMap()}>Show me</button> : null}
-        {toolVersion && question ? (
-          <a className="report-wrong" href={wrongAnswerIssue(item, { toolVersion, question }).url} target="_blank" rel="noreferrer"
-            title="Opens a draft GitHub issue with what App Atlas said, and none of your code. You see it before anything is sent.">
+        {issue ? (
+          <button type="button" className="report-wrong" aria-expanded={drafting} onClick={() => setDrafting(!drafting)}>
             Wrong answer?
-          </a>
+          </button>
         ) : null}
       </div>
+      {issue && drafting ? (
+        <div className="report-draft">
+          <p>This is what a GitHub issue about it would say. Nothing has been sent, and none of your code is in it.</p>
+          <pre>{`${issue.title}\n\n${issue.body}`}</pre>
+          <a className="report-draft-open" href={issue.url} target="_blank" rel="noreferrer">Open this draft on GitHub</a>
+          <span> You can edit it there before you submit.</span>
+        </div>
+      ) : null}
       {editing ? (
         <form className="report-intent" onSubmit={(event) => void save(event)}>
           <label>{item.intent?.read ? `Why should ${TABLE_READ_LABEL[item.intent.read].toLowerCase()} be able to read these rows?` : 'Why is this intended?'}

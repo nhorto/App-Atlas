@@ -175,10 +175,17 @@ export async function startServer(options: ServeOptions): Promise<ServerHandle> 
       if (action.key === 'tables') {
         const table = resolveTableRead(snapshot.graph.allNodes(), action.value);
         if (!table) return { status: 400, error: `App Atlas found no table or view named ${action.value}.` };
-        if (action.read && action.read !== table.read) {
+        // The browser sends the audience it showed; a save without one approves nothing
+        // the owner saw, so it is refused rather than filled in from a fresh analysis.
+        if (action.read !== table.read) {
           return { status: 409, error: 'Who can read this has changed. Reload the page and check the rule before approving it.' };
         }
         action = { ...action, value: table.name, read: table.read };
+      }
+      // A key sent on purpose is approved from a finding on the page. An entry naming no
+      // current finding would sit in atlas.json and silence a future one unseen.
+      if (action.key === 'secrets' && !reportItems(snapshot.report).some((item) => item.intent?.key === 'secrets' && item.intent.value === action.value.trim())) {
+        return { status: 409, error: 'App Atlas no longer finds that key being sent. Reload the page and check again.' };
       }
       writeIntent(snapshot.graph.meta.root, action, options.repoRoot);
     } catch (err) {

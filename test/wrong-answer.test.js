@@ -56,3 +56,18 @@ test('check --wrong with an unknown item exits 2', () => {
   assert.equal(run.status, 2);
   assert.match(run.stderr, /No item "99"/);
 });
+
+test('anything key-shaped is masked before it leaves the machine', () => {
+  const secretPath = 'POST /api/hooks/Xk29fQ7vLmN3pR8sT4wZ';
+  const issue = wrongAnswerIssue({ kind: 'problem', title: secretPath, sentence: `Anyone can send ${secretPath} and it will write to the database.` },
+    { toolVersion: '1', question: 'q' });
+  assert.doesNotMatch(issue.title + issue.body + issue.url, /Xk29fQ7vLmN3pR8sT4wZ/);
+  assert.match(issue.title, /\/api\/hooks\//, 'the readable part of the door stays');
+});
+
+test('a very long sentence is shortened so the link still opens on GitHub', () => {
+  const sentence = 'Anyone can read this table. '.repeat(600);
+  const issue = wrongAnswerIssue({ kind: 'couldnt-tell', title: 'notes table', sentence }, { toolVersion: '1', question: 'q' });
+  assert.ok(issue.url.length <= 6000, `url is ${issue.url.length} characters`);
+  assert.match(issue.body, /\(shortened\)/);
+});

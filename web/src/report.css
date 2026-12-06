@@ -233,8 +233,41 @@
   text-underline-offset: 2px;
 }
 
+.report-actions .report-wrong {
+  min-height: 0;
+  padding: 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
 .report-actions .report-wrong:hover {
   color: var(--ink);
+  background: none;
+}
+
+.report-draft {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-size: 0.8rem;
+}
+
+.report-draft p {
+  margin: 0 0 8px;
+}
+
+.report-draft pre {
+  max-height: 16rem;
+  overflow: auto;
+  margin: 0 0 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.report-draft-open {
+  font-weight: 650;
 }
 
 .report-actions .report-primary,

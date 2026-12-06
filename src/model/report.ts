@@ -1406,6 +1406,9 @@ function itemIdentity(item: ReportItem): string {
 function claimsMore(then: ReportItem, now: ReportItem): boolean {
   const before = new Set([then.question, ...(then.also ?? [])]);
   if ([now.question, ...(now.also ?? [])].some((q) => !before.has(q))) return true;
+  // A table that already let everyone insert and now also lets them delete is a new
+  // problem, even though the item (one per table) was there before.
+  if (now.tableOperations?.some((op) => !then.tableOperations?.includes(op))) return true;
   if (!now.effect) return false;
   if (!then.effect) return true;
   return now.effect.kind !== then.effect.kind || (Boolean(now.effect.anyUserId) && !then.effect.anyUserId);
