@@ -1057,4 +1057,8 @@ export interface ReportDiff {
   fixed: ReportItem[];
   newCouldntTell: ReportItem[];
   clearedCouldntTell: ReportItem[];
+  /** Quiet now only because atlas.json says it is meant to be like that; not a code fix. */
+  markedIntended?: ReportItem[];
+  /** A problem before, couldn't tell now: no longer proven, and not a fix. */
+  lostEvidence?: ReportItem[];
 }

@@ -171,6 +171,12 @@ export interface Report {
    * file — an entry that went stale is said out loud rather than trusted.
    */
   intentWarnings: string[];
+  /**
+   * The doors and tables that are quiet because atlas.json says they are meant to be
+   * like that (by atlas node id). Lets a comparison say "marked intended" instead of
+   * "fixed" when an item went away without any code changing.
+   */
+  markedIntended?: string[];
   /** Present only on `app-atlas check --since <ref>`: what changed against that commit. */
   since?: ReportDiff;
 }
@@ -260,6 +266,11 @@ export function buildReport(atlas: Atlas): Report {
     problemCount: problems.length,
     couldntTellCount: gaps.length,
     intentWarnings: meta.intentFile?.problems ?? [],
+    markedIntended: nodes.filter((node) => {
+      const access = (node.meta as unknown as EndpointMeta).access;
+      if (node.kind === 'endpoint') return access?.verdict === 'intended-open' && access.source === 'intent-file';
+      return node.kind === 'type' && Boolean((node.meta as { sharedOnPurpose?: unknown }).sharedOnPurpose);
+    }).map((node) => node.id),
   };
 }
 
@@ -403,8 +414,44 @@ export function doorQuestions(meta: EndpointMeta, access: DoorAccess): { questio
  * unknown one, nothing otherwise. `collides` says another door reads the same aloud, so
  * this one's id carries its node too and the two are never merged into one line.
  */
+/**
+ * A door the owner marked open on purpose in atlas.json that calls a paid service with
+ * nothing in the code limiting it. "Open on purpose" answers who may come in, not how
+ * often, so the bill question still raises it: as couldn't tell, not a problem, because
+ * a limit can live outside the code (the host's rate limiting) where App Atlas can't see
+ * it. Without this, recording intent turned a live cost risk into "No paid service can be
+ * reached without a check".
+ */
+function intendedPaidItems(node: AtlasNode, meta: EndpointMeta, access: DoorAccess): ReportItem[] {
+  if (access.source !== 'intent-file' || access.effect?.kind !== 'paid' || meta.limits?.length) return [];
+  const title = doorTitle(meta, node);
+  const target = access.effect.target;
+  const receipt = receiptOf(access.receipt);
+  const sentence = `You marked ${title} open on purpose: ${access.reason.replace(/[.\s]+$/, '')}. Anyone can still make it call ${target} as often as they like: App Atlas found no limit in the code, and couldn't tell whether one is set elsewhere.`;
+  return [
+    {
+      id: `bill:${title}`,
+      question: 'bill',
+      kind: 'couldnt-tell',
+      title,
+      sentence,
+      receipt,
+      fixPrompt: prompt([
+        `App Atlas says: ${sentence}`,
+        `Evidence: ${receiptText(receipt)}`,
+        `Keep the door open, but put a per-visitor limit in front of the ${target} call (for example a few calls per visitor per day), and check that a caller over the limit is turned away before the paid call. If a limit is already set outside the code (your host's rate limiting), tell me where instead of changing anything.`,
+        'Then run `npx @app-atlas/cli check` again.',
+      ]),
+      nodeId: node.id,
+      effect: { ...access.effect },
+      weight: 0,
+    },
+  ];
+}
+
 function doorItems(node: AtlasNode, meta: EndpointMeta, collides = false): ReportItem[] {
   const access = meta.access!;
+  if (access.verdict === 'intended-open') return intendedPaidItems(node, meta, access);
   if (access.verdict !== 'open' && access.verdict !== 'unknown') return [];
   const { question, also } = doorQuestions(meta, access);
   const title = doorTitle(meta, node);
@@ -979,7 +1026,7 @@ function doorFixPrompt(title: string, sentence: string, receipt: ReceiptLine[], 
   const goal: Record<QuestionId, string> = {
     strangers: 'Make this door turn away callers who are not signed in (or not allowed), before it does any work, using the check the rest of the app already uses.',
     'other-users': 'Make this door use the signed-in caller’s own id (from the session), not an id sent in the request, or refuse when they differ. If it has no sign-in check at all, add one first, using the check the rest of the app already uses.',
-    bill: 'Make this door require a signed-in caller before it calls the paid service, or put a strict per-user limit in front of it.',
+    bill: 'Make this door require a signed-in caller before it calls the paid service, and put a per-user limit in front of it (signed-in callers can run up the bill too). Check that a caller over the limit is turned away before the paid call.',
     webhooks: 'Verify the sender’s signature with the provider’s SDK and the signing secret before doing anything with the request.',
     secrets: '',
     'data-goes': '',
@@ -988,10 +1035,11 @@ function doorFixPrompt(title: string, sentence: string, receipt: ReceiptLine[], 
     `App Atlas found a problem at ${title}: ${sentence}`,
     `Evidence: ${receiptText(receipt)}`,
     goal[question],
+    'If you can’t tell from the code whether this door is meant to be open to everyone, ask me before changing anything. Don’t decide that for me.',
     pattern
-      ? `If this door is meant to be open to everyone, don’t change the code: tell me, and run \`npx @app-atlas/cli intend "${pattern}" --reason "<why>"\`.`
-      : 'If this door is meant to be open to everyone, don’t change the code: tell me why.',
-    'Then run `npx @app-atlas/cli check` and confirm this item is gone.',
+      ? `If I say it is meant to be open, don’t change the code; with my OK, run \`npx @app-atlas/cli intend "${pattern}" --reason "<my reason>"\`.`
+      : 'If I say it is meant to be open, don’t change the code.',
+    'After a code fix, check it does what it should: a caller who isn’t allowed is turned away before the work, and an allowed caller still gets through. Then run `npx @app-atlas/cli check` and confirm this item is gone.',
   ]);
 }
 
@@ -1012,7 +1060,7 @@ function tableFixPrompt(table: string, sentence: string, receipt: ReceiptLine[])
     `App Atlas found a problem with the ${table} table’s row rules: ${sentence}`,
     `Evidence: ${receiptText(receipt)}`,
     'Write a new migration that limits these policies to the rows the signed-in user owns (for example `auth.uid() = user_id`), keeping anything that must stay public read-only. Don’t edit old migrations.',
-    `If everyone is meant to share these rows, don’t change anything: tell me, and run \`npx @app-atlas/cli intend "${table} table" --reason "<why>"\`.`,
+    `If you can’t tell whether everyone is meant to share these rows, ask me. If I say they are, don’t change anything; with my OK, run \`npx @app-atlas/cli intend "${table} table" --reason "<my reason>"\`.`,
     'Then run `npx @app-atlas/cli check` and confirm this item is gone.',
   ]);
 }
@@ -1111,8 +1159,13 @@ export interface ReportDiff {
    * spending money), and a couldn't-tell that became a problem.
    */
   newProblems: ReportItem[];
-  /** Problems then that are gone now: fixed, declared intended, or the door was removed. */
+  /** Problems then that are gone now: fixed in the code, or the door was removed. */
   fixed: ReportItem[];
+  /**
+   * Problems and couldn't-tells then that are quiet now only because atlas.json says
+   * they are meant to be like that. Not a fix: nothing in the code changed for them.
+   */
+  markedIntended: ReportItem[];
   /**
    * Problems then that are couldn't-tells now: App Atlas can no longer prove them, and
    * can't show they were fixed either. Never counted as fixed. (The items as they are now.)
@@ -1161,17 +1214,22 @@ export function diffReports(before: Report | null, after: Report, ref: string, c
   };
   const then = index(before);
   const now = index(after);
-  const diff: ReportDiff = { ref, commit, newProblems: [], fixed: [], lostEvidence: [], newCouldntTell: [], clearedCouldntTell: [] };
+  const diff: ReportDiff = { ref, commit, newProblems: [], fixed: [], markedIntended: [], lostEvidence: [], newCouldntTell: [], clearedCouldntTell: [] };
+  const intended = new Set(after.markedIntended ?? []);
   for (const [key, item] of now) {
     const old = then.get(key);
     if (item.kind === 'problem') {
       if (!old || old.kind !== 'problem' || claimsMore(old, item)) diff.newProblems.push(item);
     } else if (!old) diff.newCouldntTell.push(item);
+    // A paid door marked open on purpose stays as a couldn't-tell about the bill; that
+    // is the owner's decision recorded, not evidence lost.
+    else if (old.kind === 'problem' && item.nodeId && intended.has(item.nodeId)) diff.markedIntended.push(old);
     else if (old.kind === 'problem') diff.lostEvidence.push(item);
   }
   for (const [key, item] of then) {
     if (now.has(key)) continue;
-    if (item.kind === 'problem') diff.fixed.push(item);
+    if (item.nodeId && intended.has(item.nodeId)) diff.markedIntended.push(item);
+    else if (item.kind === 'problem') diff.fixed.push(item);
     else diff.clearedCouldntTell.push(item);
   }
   return diff;

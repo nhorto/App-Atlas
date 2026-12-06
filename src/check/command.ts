@@ -333,7 +333,7 @@ export function describeIntentEffect(
   const lines: string[] = [];
   for (const [then, now] of pairs) {
     const diff = diffReports(then, now, 'before', null);
-    const changed = diff.newProblems.length + diff.fixed.length + diff.lostEvidence.length + diff.newCouldntTell.length + diff.clearedCouldntTell.length;
+    const changed = diff.newProblems.length + diff.fixed.length + diff.markedIntended.length + diff.lostEvidence.length + diff.newCouldntTell.length + diff.clearedCouldntTell.length;
     if (!changed) continue;
     const ids = new Map(numberedItems(now).map((item, i) => [item.id, i + 1]));
     lines.push(...renderDiff(diff, render, ids).slice(1));

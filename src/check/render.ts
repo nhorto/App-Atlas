@@ -87,7 +87,9 @@ type Numbers = Map<string, number>;
 export function renderReport(report: Report, options: RenderOptions, numbers?: Numbers): string {
   const p = palette(options.color);
   const width = clampWidth(options.width);
-  const cmd = options.command ?? 'app-atlas';
+  // `npx @app-atlas/cli` works whether or not App Atlas is installed; a bare
+  // `app-atlas` only works after a global install, which the README's first run skips.
+  const cmd = options.command ?? 'npx @app-atlas/cli';
   const ids = numbers ?? new Map(numberedItems(report).map((item, i) => [item.id, i + 1]));
   const out: string[] = [];
 
@@ -230,7 +232,8 @@ export function renderDiff(diff: ReportDiff, options: RenderOptions, ids: Number
   const at = diff.commit ? ` (${diff.commit.slice(0, 7)})` : '';
   const out = [p.bold(`Since ${diff.ref}${at}`)];
   const lost = diff.lostEvidence ?? [];
-  const none = !diff.newProblems.length && !diff.fixed.length && !lost.length && !diff.newCouldntTell.length && !diff.clearedCouldntTell.length;
+  const intended = diff.markedIntended ?? [];
+  const none = !diff.newProblems.length && !diff.fixed.length && !intended.length && !lost.length && !diff.newCouldntTell.length && !diff.clearedCouldntTell.length;
   if (none) {
     out.push(p.dim('  Nothing in the report changed.'));
     return out;
@@ -245,6 +248,7 @@ export function renderDiff(diff: ReportDiff, options: RenderOptions, ids: Number
   };
   section('New problems', diff.newProblems, '+', p.red, true);
   section('Fixed', diff.fixed, '−', p.green, false);
+  section('Marked intended in atlas.json (no code changed)', intended, '·', p.dim, false);
   section('No longer proven — a problem before, couldn’t tell now (not a fix)', lost, '?', p.yellow, true);
   section('New things App Atlas couldn’t tell', diff.newCouldntTell, '?', p.yellow, true);
   if (diff.clearedCouldntTell.length) {

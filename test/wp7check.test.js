@@ -67,7 +67,7 @@ test('the headline comes first, then look at this, then the six questions', () =
   assert.ok(headline > 0 && headline < look && look < six, text);
   // Every numbered problem carries its receipt and how to get its prompt.
   assert.match(text, /src\/index\.ts:18 {2}db\.note\.create/);
-  assert.match(text, /Fix prompt: app-atlas check --prompt 1/);
+  assert.match(text, /Fix prompt: npx @app-atlas\/cli check --prompt 1/);
 });
 
 test('plain text when the output is not a terminal, and about one screen', () => {

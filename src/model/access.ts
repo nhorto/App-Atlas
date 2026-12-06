@@ -324,8 +324,12 @@ function decide(
 
   if (meta.framework === 'Supabase Edge Function') {
     const declared = intent ? intendedFor(meta, intent) : null;
+    const paid = meta.supabaseFunction?.effects.find((effect) => effect.kind === 'paid');
     return declared
-      ? { verdict: 'intended-open', reason: declared, receipt: doorSite ? [doorSite] : [], source: 'intent-file' }
+      ? {
+          verdict: 'intended-open', reason: declared, receipt: doorSite ? [doorSite] : [], source: 'intent-file',
+          ...(paid ? { effect: { kind: 'paid' as const, target: paid.target }, receipt: doorSite ? [doorSite, paid.site] : [paid.site] } : {}),
+        }
       : supabaseFunctionAccess(meta);
   }
 
@@ -383,7 +387,13 @@ function decide(
 
   const declared = intent ? intendedFor(meta, intent) : null;
   if (declared) {
-    return { verdict: 'intended-open', reason: declared, receipt: doorSite ? [doorSite] : [], source: 'intent-file' };
+    // Open on purpose is the owner's call about who may come in. It says nothing about
+    // the bill, so a paid call behind the door is still recorded for the Report to raise.
+    const effect = effects(node);
+    return {
+      verdict: 'intended-open', reason: declared, receipt: doorSite ? [doorSite] : [], source: 'intent-file',
+      ...(effect?.paid ? { effect: { kind: 'paid' as const, target: effect.target }, receipt: doorSite ? [doorSite, effect.site] : [effect.site] } : {}),
+    };
   }
 
   if (meta.endpointKind === 'webhook' && meta.verified) {
