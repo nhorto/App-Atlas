@@ -66,7 +66,8 @@ test('a door that sends a stored key back is a problem; hashes, masks, ids, cook
   assert.ok(problem.receipt.length >= 2);
   assert.match(problem.fixPrompt, /Keep the key on the server/);
   assert.match(problem.fixPrompt, /short-lived token/);
-  assert.deepEqual(problem.intent, { key: 'secrets', value: 'POST /api/keys/:id/reveal', reason: 'sent to the browser on purpose: <say why>' });
+  assert.deepEqual(problem.intent, { key: 'secrets', value: 'POST /api/keys/:id/reveal#decrypted key', reason: 'sent to the browser on purpose: <say why>' });
+  assert.match(problem.fixPrompt, /That approves only decrypted key sent by POST \/api\/keys\/:id\/reveal; any other key that door sends is still raised\./);
   assert.ok(report.lookAtThis.includes(problem.id));
 
   // A response App Atlas can't tie to a door is an honest gap, never red.
@@ -124,9 +125,9 @@ test('"This is intended" keeps the item as the owner’s reason and a comparison
 
   const result = spawnSync(process.execPath, [cli, 'intend', id, '-C', dir, '--reason', 'The browser calls the provider directly.'], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /POST \/api\/keys\/:id\/reveal sends a key to the browser on purpose: The browser calls the provider directly\./);
+  assert.match(result.stdout, /POST \/api\/keys\/:id\/reveal sends a decrypted key to the browser on purpose: The browser calls the provider directly\./);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'atlas.json'), 'utf8')).secrets,
-    { 'POST /api/keys/:id/reveal': 'The browser calls the provider directly.' });
+    { 'POST /api/keys/:id/reveal#decrypted key': 'The browser calls the provider directly.' });
 
   const atlas = await analyze(dir);
   const after = buildReport(atlas);
@@ -174,23 +175,34 @@ test('the browser’s "This is intended" saves a secrets entry and "Show me" ope
 test('every key sent on purpose: the question says so instead of "no secret keys found"', async (t) => {
   const dir = copy(t, 'wp11api');
   fs.rmSync(path.join(dir, 'src', 'relay.ts'));
-  for (const door of ['POST /api/keys/:id/reveal', 'GET /api/provider/credentials', 'GET /api/debug/config']) {
-    writeIntent(dir, { key: 'secrets', value: door, reason: 'On purpose.' });
+  for (const entry of ['POST /api/keys/:id/reveal#decrypted key', 'GET /api/provider/credentials#decrypted key', 'GET /api/debug/config#OPENAI_API_KEY']) {
+    writeIntent(dir, { key: 'secrets', value: entry, reason: 'On purpose.' });
   }
   const question = secretsOf(buildReport(await analyze(dir)));
   assert.equal(question.status, 'fine');
   assert.equal(question.answer, 'Nothing to fix: 3 keys reach the browser on purpose (atlas.json says why), and nothing else was found.');
 });
 
-test('a "secrets" entry that matches nothing is said out loud, and a bad one is ignored with a warning', async (t) => {
+test('a "secrets" entry that matches nothing, or names no key, is said out loud and approves nothing', async (t) => {
   const dir = copy(t, 'wp11api');
-  fs.writeFileSync(path.join(dir, 'atlas.json'), JSON.stringify({ secrets: { 'GET /api/nowhere': 'Old.' } }));
+  fs.writeFileSync(path.join(dir, 'atlas.json'), JSON.stringify({ secrets: {
+    'GET /api/nowhere#apiKey': 'Old.',
+    'POST /api/keys/:id/reveal': 'A door alone.',
+  } }));
   const report = buildReport(await analyze(dir));
-  assert.deepEqual(report.intentWarnings,
-    ['atlas.json says GET /api/nowhere sends a key to the browser on purpose, but App Atlas found no key sent there']);
+  assert.deepEqual(report.intentWarnings, [
+    'atlas.json says GET /api/nowhere#apiKey sends a key to the browser on purpose, but App Atlas found no such key sent there',
+    'atlas.json says POST /api/keys/:id/reveal sends a key to the browser on purpose, but doesn’t say which key, so App Atlas didn’t apply it. ' +
+      'Name the door and the key, as in "POST /api/keys/:id/reveal#decrypted key".',
+  ]);
+  // The door-only entry approves nothing: the key it sends is still a problem.
+  assert.equal(reportItems(report).find((it) => it.id === 'secrets:sent@POST /api/keys/:id/reveal#decrypted key').kind, 'problem');
   assert.deepEqual(parseIntent({ secrets: ['POST /x'] }, 'atlas.json').warnings,
-    ['atlas.json: "secrets" should map a door to the reason it sends a key to the browser, so it was ignored']);
-  assert.throws(() => writeIntent(dir, { key: 'secrets', value: 'POST /api/keys/:id/reveal', reason: ' ' }), /Say why POST \/api\/keys\/:id\/reveal sends a key/);
+    ['atlas.json: "secrets" should map a door and the key it sends ("GET /rotate#PARTNER_SECRET") to the reason it sends it to the browser, so it was ignored']);
+  assert.throws(() => writeIntent(dir, { key: 'secrets', value: 'POST /api/keys/:id/reveal#decrypted key', reason: ' ' }),
+    /Say why POST \/api\/keys\/:id\/reveal sends a decrypted key to the browser on purpose/);
+  assert.throws(() => writeIntent(dir, { key: 'secrets', value: 'POST /api/keys/:id/reveal', reason: 'A door alone.' }),
+    /Name the door and the key it sends, as in "POST \/api\/keys\/:id\/reveal#PARTNER_SECRET"/);
 });
 
 test('the scorer finds a sheet line anywhere on a key-sent-to-the-browser trace', () => {

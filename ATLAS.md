@@ -25,7 +25,7 @@ Not recorded here. This file is committed, and what changed since the last run i
 
 ## By the numbers
 
-- 296 files · 90,190 lines · 21 folders · 2,095 functions · 574 types
+- 298 files · 90,472 lines · 21 folders · 2,112 functions · 570 types
 - 1 ways in · 0 outside services · 2 data stores · 11 env vars
 - Built with React, Vite
 - 99% of files carry a docstring App Atlas reads verbatim
@@ -42,13 +42,13 @@ Not recorded here. This file is committed, and what changed since the last run i
 ## The parts
 
 - `scripts` (5 files, logic)
-- `src` (136 files, logic)
-- `test` (130 files, test)
+- `src` (137 files, logic)
+- `test` (131 files, test)
 - `web/src` (23 files, ui)
 
 ## Files nothing else imports
 
-Every one of the 147 source files here is imported by something else in the app, declared as a way in, or run by a framework convention.
+Every one of the 148 source files here is imported by something else in the app, declared as a way in, or run by a framework convention.
 
 ## Key types
 
@@ -71,12 +71,12 @@ Every one of the 147 source files here is imported by something else in the app,
 - **AtlasApp** (interface, `src/mcp/atlas.ts`) — used in 35 places — id, name, dir
 - **EndpointFinding** (interface, `src/analyze/boundaries/types.ts`) — used in 34 places — type, endpointKind, key, name, method, route, framework, writes, guards, schedule?, generatedEntry?, handlerUnlinked?
 - **BoundaryDetector** (interface, `src/analyze/boundaries/types.ts`) — used in 31 places — id
-- **GuardFinding** (interface, `src/analyze/boundaries/types.ts`) — used in 29 places — type, guard, scope, nodeId, matchers, hono?, honoDoors?, nextMiddleware?, routerVar?, coversFrom?, definitionSite?, parsesOnly?
 - **GDef** (interface, `src/analyze/generic/ir.ts`) — used in 28 places — kind, name, owner, line, endLine, startIndex, endIndex, doc, params, returns, exported, decorators
 - **BoundaryInput** (interface, `src/analyze/generic/languages.ts`) — used in 27 places — file, fileId, signals
 - **EnrichBackend** (interface, `src/enrich/types.ts`) — used in 27 places — id, label, billing, pricing?, model?, concurrency
 - **Scope** (interface, `src/analyze/workspace.ts`) — used in 27 places — id, name, dir, kind
-- …and 550 more types.
+- **SecretFinding** (interface, `src/model/types.ts`) — used in 27 places — name, kind, path, line, credential?, via?, door?, component?, trace?, intended?
+- …and 546 more types.
 
 ## Environment variables
 

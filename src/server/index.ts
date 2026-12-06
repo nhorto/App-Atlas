@@ -511,7 +511,8 @@ function handleRequest(
         // A receipt can point at a different file from the map target. Only allow
         // locations from the report, and never open the value behind a secret finding. A key
         // sent to the browser at runtime is the exception: its lines read and send the key,
-        // they don't hold it, and they still pass the same live secret check.
+        // they don't hold it, and they still pass the same live secret check. Text written
+        // beside the key on those lines is hidden when the file is read (`readSourceFile`).
         const receiptId = url.searchParams.get('item');
         if (receiptId !== null) {
           const item = snapshot.report.questions.flatMap((question) => question.items).find((one) => one.id === receiptId);

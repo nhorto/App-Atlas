@@ -13,6 +13,7 @@
  */
 import path from 'node:path';
 import { resolveTableRead, writeIntent } from '../analyze/intent.js';
+import { secretEntryWords } from '../model/access.js';
 import { fillReceiptCode } from '../check/source.js';
 import { buildReport, findItem, numberedItems, type IntentAction, type Report, type ReportItem } from '../model/report.js';
 import { protectAtlasSource } from '../model/source-disclosure.js';
@@ -172,7 +173,7 @@ export function intendTool(
     return fail((err as Error).message);
   }
   const text = [
-    `${written.changed ? 'Recorded' : 'Already recorded'} in ${written.file}: ${action.key} ${action.value}${action.reason ? ` — ${action.reason}` : ''}.`,
+    `${written.changed ? 'Recorded' : 'Already recorded'} in ${written.file}: ${action.key === 'secrets' ? `${secretEntryWords(action.value)} on purpose` : `${action.key} ${action.value}`}${action.reason ? ` — ${action.reason}` : ''}.`,
     'Run `app-atlas check` in a terminal to see what changed; App Atlas checks the entry against the code on that run.',
     '',
     ...footer,

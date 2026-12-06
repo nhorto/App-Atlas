@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ts } from 'ts-morph';
-import type { IntentFile } from '../model/access.js';
+import { secretEntry, splitSecretEntry, type IntentFile } from '../model/access.js';
 import { credentialSpans, credentialValues } from '../model/credentials.js';
 import { doorTitle } from '../model/report.js';
 import { credentialLines, protectAtlasSource } from '../model/source-disclosure.js';
@@ -312,23 +312,39 @@ export function flowDoors(nodes: AtlasNode[]): FlowDoor[] {
   return out;
 }
 
+/** The `atlas.json` entry that would approve this credential: its door (or `file:line`), `#`, its name. */
+function approvalFor(finding: SecretFinding): string {
+  return secretEntry(finding.door ?? `${finding.path}:${finding.line}`, finding.name);
+}
+
 /**
  * Applies the owner's `"secrets"` entries in `atlas.json` to credentials sent to the
- * browser: an entry names the door (`"POST /api/keys/:id/reveal"`, `"/settings page"`)
- * and says why. A matched finding keeps everything it had and gains the reason, so the
- * report can say "sent on purpose" instead of raising it — and never "fixed". Returns a
- * plain warning for each entry that matches nothing, so a stale one is noticed.
+ * browser. An entry names one door and one credential (`"GET /rotate#PARTNER_SECRET"`,
+ * `"/settings page#token"`; see `secretEntry`) and says why. A matched finding keeps
+ * everything it had and gains the reason, so the report can say "sent on purpose" instead
+ * of raising it — and never "fixed". If the door later sends a different credential, that
+ * one matches no entry and is a new problem.
+ *
+ * Returns a plain warning for each entry that matches nothing, so a stale one is noticed,
+ * and for an entry that names a door without saying which credential (it approves nothing).
  */
 export function markIntendedSecrets(findings: SecretFinding[], intent: IntentFile | null): string[] {
   const entries = Object.entries(intent?.secrets ?? {});
   const warnings: string[] = [];
+  const sent = findings.filter((finding) => finding.kind === 'sent-to-browser');
   for (const [entry, reason] of entries) {
     const wanted = entry.trim();
-    const matched = findings.filter((finding) => finding.kind === 'sent-to-browser' &&
-      (finding.door === wanted || (!finding.door && `${finding.path}:${finding.line}` === wanted)));
+    const { door, credential } = splitSecretEntry(wanted);
+    if (!credential) {
+      const names = sent.filter((finding) => (finding.door ?? `${finding.path}:${finding.line}`) === door).map(approvalFor);
+      warnings.push(`${intent!.path} says ${wanted} sends a key to the browser on purpose, but doesn’t say which key, so App Atlas didn’t apply it. ` +
+        (names.length ? `Name the door and the key, as in "${names[0]}".` : `Name the door and the key, as in "${secretEntry(door, 'PARTNER_SECRET')}".`));
+      continue;
+    }
+    const matched = sent.filter((finding) => approvalFor(finding) === secretEntry(door, credential));
     for (const finding of matched) finding.intended = { reason, file: intent!.path };
     if (!matched.length) {
-      warnings.push(`${intent!.path} says ${wanted} sends a key to the browser on purpose, but App Atlas found no key sent there`);
+      warnings.push(`${intent!.path} says ${wanted} sends a key to the browser on purpose, but App Atlas found no such key sent there`);
     }
   }
   return warnings;

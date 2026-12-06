@@ -8,7 +8,7 @@
  *   "public": ["/api/auth/*", "/api/e/:token"],
  *   "intended": { "GET /api/me": "Returns null when signed out; that is fine." },
  *   "tables": { "menu": { "read": "anyone", "reason": "The menu is public." } },
- *   "secrets": { "POST /api/keys/:id/reveal": "The browser calls the provider directly." }
+ *   "secrets": { "GET /rotate#PARTNER_SECRET": "The partner's widget signs its own requests." }
  * }
  * ```
  *
@@ -17,8 +17,9 @@
  * first — and never when it is a session read or a function App Atlas read and saw let
  * callers through. A table listed under "tables" is shared on purpose for *reading*;
  * the audience can be narrower than the approval, and writing is never approved this way.
- * A door listed under "secrets" sends a key to the browser on purpose; the report shows the
- * reason, and the door's own checks are untouched. A name or a path that matches nothing is
+ * An entry under "secrets" names a door and one credential it sends to the browser on
+ * purpose; the report shows the reason, the same door sending a different credential is
+ * still raised, and the door's own checks are untouched. A name or a path that matches nothing is
  * reported in plain words, so a stale entry is noticed instead of silently trusted.
  * Typically an agent proposes the entries and the owner approves them.
  */
@@ -26,7 +27,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { IntentFile } from '../model/access.js';
-import { patternMatches, rejectedGuard, tableEntryMatches } from '../model/access.js';
+import { patternMatches, rejectedGuard, secretEntryWords, splitSecretEntry, tableEntryMatches } from '../model/access.js';
 import { TABLE_READ_LABEL, tableReadAudience, type TableApproval, type TableReadAudience } from '../model/tables.js';
 import type { AtlasNode, EndpointMeta, TypeMeta } from '../model/types.js';
 import { toPosix } from '../util/paths.js';
@@ -45,7 +46,7 @@ const KNOWN_KEYS = ['guards', 'public', 'intended', 'tables', 'secrets'] as cons
 const TABLE_MAP = 'a table to the reason its rows are shared, with "read" set to "anyone" or "signed-in" for new entries';
 const REASON_MAPS = {
   intended: 'a door to the reason it is open',
-  secrets: 'a door to the reason it sends a key to the browser',
+  secrets: 'a door and the key it sends ("GET /rotate#PARTNER_SECRET") to the reason it sends it to the browser',
 };
 const ALLOWED_KEYS = new Set<string>([...KNOWN_KEYS, '$schema']);
 
@@ -299,7 +300,8 @@ export interface IntentWrite {
  * Records one "This is intended" in the selected app's own atlas.json. When the app
  * has been inheriting workspace settings, the first local file starts with the
  * usable shared entries. Later saves leave both shared settings and other apps alone.
- * Table saves require the read audience established by the analysis. A same-folder
+ * Table saves require the read audience established by the analysis, and a "secrets" save
+ * must name the door and the key (`"GET /rotate#PARTNER_SECRET"`). A same-folder
  * replacement keeps readers from seeing a partially written file.
  */
 export function writeIntent(
@@ -326,6 +328,9 @@ export function writeIntent(
     const obj = stat ? readIntentObject(directory) : inheritedEntries(root, directory);
     const value = action.value.trim();
     if (!value) throw new Error('Nothing to record: the entry is empty');
+    if (action.key === 'secrets' && !splitSecretEntry(value).credential) {
+      throw new Error(`Name the door and the key it sends, as in "${value}#PARTNER_SECRET": one approval covers one key, never everything a door sends`);
+    }
 
     const key = action.key;
     const current = obj[key];
@@ -334,7 +339,7 @@ export function writeIntent(
       if (!reason) {
         throw new Error(key === 'tables'
           ? `Say why the ${value} table is shared on purpose; the reason is what a reader sees`
-          : key === 'secrets' ? `Say why ${value} sends a key to the browser on purpose; the reason is what a reader sees`
+          : key === 'secrets' ? `Say why ${secretEntryWords(value)} on purpose; the reason is what a reader sees`
           : `Say why ${value} is open on purpose; the reason is what a reader sees`);
       }
       if (key === 'tables') {
