@@ -14,6 +14,7 @@
  * report; reading files and running git live in the command itself.
  */
 import { skippedLanguagesNote } from '../model/coverage.js';
+import { TABLE_OPERATIONS, TABLE_OPERATION_LABELS } from '../model/tables.js';
 import pc from 'picocolors';
 import {
   QUESTIONS,
@@ -35,6 +36,37 @@ export interface RenderOptions {
   width?: number;
   /** How the reader runs App Atlas, for the hints: `app-atlas`, `npx @app-atlas/cli`. */
   command?: string;
+}
+
+/** Prints one aligned grid per app, using the same audiences and states as the browser. */
+export function renderTables(report: Report | WorkspaceReport, options: RenderOptions): string {
+  const p = palette(options.color);
+  const clean = (text: string) => text.replace(/[\x00-\x1F\x7F]/g, ' ').trim();
+  const apps = 'kind' in report ? report.apps : [{ name: report.app, report, reason: undefined }];
+  return apps.map((app) => {
+    const out = [`Tables · ${clean(app.name)}`, ''];
+    if (!app.report) return out.concat(app.reason ?? 'App Atlas couldn’t check this app.').join('\n');
+    const tables = app.report.tables ?? [];
+    if (!tables.length) out.push('App Atlas found no tables with row rules.');
+    else {
+      const headings = ['Table', ...TABLE_OPERATIONS.map((op) => TABLE_OPERATION_LABELS[op])];
+      const rows = tables.map((table) => [clean(table.name), ...TABLE_OPERATIONS.map((op) => table.cells[op].label)]);
+      const widths = headings.map((heading, col) => rows.reduce((width, row) => Math.max(width, row[col].length), heading.length));
+      const line = (row: string[], paint?: Paint[]) => row.map((value, col) =>
+        (paint?.[col]?.(value) ?? value) + ' '.repeat(widths[col] - value.length)).join('  ').trimEnd();
+      out.push(line(headings));
+      for (const [index, table] of tables.entries()) {
+        out.push(line(rows[index], [p.bold, ...TABLE_OPERATIONS.map((op) => p[MARK[table.cells[op].status].paint!])]));
+      }
+      for (const table of tables) {
+        const intended = table.cells.select.intended;
+        if (intended) out.push('', `${clean(table.name)} · Read is intended (${clean(intended.file)}) — ${clean(intended.reason)}`);
+      }
+    }
+    if (app.report.since) out.push('', ...renderDiff(app.report.since, options));
+    for (const warning of app.report.intentWarnings.slice(0, 3)) out.push('', p.yellow(`! ${clean(warning)}`));
+    return out.join('\n');
+  }).join('\n\n') + '\n';
 }
 
 type Paint = (text: string) => string;

@@ -9,7 +9,7 @@
  */
 
 import type { SupabaseFunctionEvidence } from './supabase-functions.js';
-import type { TableRules, WritableEntitlement } from './tables.js';
+import type { TableApproval, TableRules, WritableEntitlement } from './tables.js';
 
 /** Every kind of thing an atlas can contain. */
 export type NodeKind =
@@ -208,22 +208,21 @@ export interface TypeMeta {
   /** Owner-editable columns used to decide access to other data. */
   writableEntitlements?: WritableEntitlement[];
   /**
-   * The project's `atlas.json` says this table is shared on purpose (`"tables": { "menu":
-   * "the menu is public" }`), with the owner's reason and where the file is. Set by the
-   * analyzer on every run from the file; the report then stops raising that everyone can
-   * read the table. It approves reading only — a broad write is still raised. The rules
-   * themselves are still read and kept.
+   * The read audience is covered by atlas.json, with the owner's reason and file.
+   * The report still raises broad writes and the rules keep their original evidence.
    */
   sharedOnPurpose?: { reason: string; file: string };
+  /** The migrations now let anyone read rows the owner approved for signed-in users. */
+  readWidened?: boolean;
   /**
    * Views that show this table's rows past its row rules: they run as their owner (no
    * `security_invoker`), sit in the schema the app's public key can read, and this table's
    * own read rule holds something back. `audience` is who can read through the view. A
-   * view the owner declared shared in `atlas.json` ("tables") is left out by the analyzer.
+   * view the owner declared shared in `atlas.json` ("tables") keeps its evidence for rechecking.
    * `unsure` says why App Atlas couldn't be sure the view shows this table's rows (it names
    * the table only in a condition, say): the report then says "couldn't tell", not a problem.
    */
-  exposedByViews?: { view: string; audience: 'anon' | 'authenticated'; receipt: CodeSite[]; unsure?: string }[];
+  exposedByViews?: { view: string; audience: 'anon' | 'authenticated'; receipt: CodeSite[]; unsure?: string; approved?: boolean; readWidened?: boolean }[];
 }
 
 /** What the migrations say protects a table's rows. */
@@ -1106,7 +1105,7 @@ export interface AtlasMeta {
    * The project's `atlas.json`, when it has one: where it is and what in it matched
    * nothing this run (those lines are also first among `warnings`).
    */
-  intentFile?: { path: string; guards: string[]; public: string[]; intended: Record<string, string>; tables?: Record<string, string>; problems: string[] };
+  intentFile?: { path: string; guards: string[]; public: string[]; intended: Record<string, string>; tables?: Record<string, TableApproval>; problems: string[] };
   /** Non-fatal problems worth surfacing in the UI. */
   warnings: string[];
 }

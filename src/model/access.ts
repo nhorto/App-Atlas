@@ -28,7 +28,7 @@
  * way: when in doubt, "couldn't tell".
  */
 import { supabaseFunctionAccess } from './supabase-functions.js';
-import { postgrestAccess, type TableRules } from './tables.js';
+import { postgrestAccess, type TableApproval, type TableRules } from './tables.js';
 import { isAuthRelevant } from './exposure.js';
 import type {
   AccessCounts,
@@ -67,14 +67,11 @@ export interface IntentFile {
   /** One door each, with the reason it is open on purpose: `"GET /api/me": "…"`. */
   intended: Record<string, string>;
   /**
-   * Tables whose rows are shared on purpose, with the reason: `"menu": "the menu is
-   * public"`. A table's name, with or without its schema (`tasks` or `app.tasks`), or a
-   * view's. Read by the report, which stops raising that the table can be *read* by
-   * everyone — the answer to a couldn't-tell like "anyone can read every row in menu"
-   * that only the owner can give. It approves reading only: a broad insert, change or
-   * delete on the same table is still a problem.
+   * Tables or views shared on purpose, with the read audience and reason. A name may
+   * include its schema (`app.tasks`). Older string reasons cover either read audience.
+   * A broad add, change or delete on the same table is still raised.
    */
-  tables: Record<string, string>;
+  tables: Record<string, TableApproval>;
 }
 
 /**

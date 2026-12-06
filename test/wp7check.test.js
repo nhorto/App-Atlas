@@ -218,16 +218,17 @@ test('intend records the reason, checks again and says what changed', () => {
   assert.ok(ask.some((it) => it.question === 'bill' && it.kind === 'couldnt-tell' && /budget cap at the provider/.test(it.sentence)));
 });
 
-test('intend --guard and --table write their keys, and an entry that matches nothing is said', () => {
+test('intend --guard reports a missing check and --table refuses to approve a missing table', () => {
   const dir = copy('intend-guard');
   const result = run(['intend', '--guard', 'requireNothing', '-C', dir]);
   assert.equal(result.code, 0);
   assert.match(result.stdout, /requireNothing is one of this project's checks/);
   assert.match(result.stdout, /says requireNothing is a check, but no handler calls it first/);
   const table = run(['intend', '--table', 'menus', '--reason', 'the menu is public', '-C', dir]);
-  assert.match(table.stdout, /says the menus table is shared on purpose, but App Atlas found no table by that name/);
+  assert.equal(table.code, 2);
+  assert.match(table.stderr, /App Atlas found no table or view named menus/);
   const saved = JSON.parse(fs.readFileSync(path.join(dir, 'atlas.json'), 'utf8'));
-  assert.deepEqual(saved, { guards: ['requireNothing'], tables: { menus: 'the menu is public' } });
+  assert.deepEqual(saved, { guards: ['requireNothing'] });
 });
 
 // ---------------------------------------------------------------------------
