@@ -234,7 +234,6 @@ async function intend(dir: string, target: string | undefined, options: IntendOp
   const beforeReport = reportFor(before);
 
   let action: IntentAction | null = null;
-  let where = root;
   let app: string | null = null;
   if (options.guard) action = { key: 'guards', value: options.guard };
   else if (options.public) action = { key: 'public', value: options.public };
@@ -270,12 +269,8 @@ async function intend(dir: string, target: string | undefined, options: IntendOp
   }
 
   // In a monorepo the entry goes in the app's own folder (the analysis reads that first).
-  if (app) where = path.join(root, app);
-  else if (before.kind === 'workspace' && options.scope) {
-    const scoped = before.apps.find((a) => a.id === options.scope || a.name === options.scope);
-    if (scoped) where = path.join(root, scoped.dir);
-  }
-  const written = writeIntent(where, action, before.kind === 'workspace' ? root : null);
+  const where = before.kind === 'app' ? before.root : app ? path.join(before.root, app) : before.root;
+  const written = writeIntent(where, action, root);
   const shown = path.relative(root, written.file) || written.file;
   const what =
     action.key === 'guards' ? `${action.value} is one of this project's checks`

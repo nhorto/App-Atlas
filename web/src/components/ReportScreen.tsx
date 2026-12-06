@@ -76,7 +76,9 @@ export function ReportScreen({ report: liveReport, noDoors, onReport, onShow }: 
     const height = heading.current?.getBoundingClientRect().height ?? 0;
     setPending(report);
     try {
-      const next = await saveIntent({ ...item.intent, reason });
+      const saved = await saveIntent({ ...item.intent, reason });
+      if (!saved.applied) throw new Error(saved.warning ?? 'App Atlas couldn’t apply this entry.');
+      const next = saved.report;
       setHeadingMinimum(height);
       if (more > 0) setHadMore(true);
       setRecorded((current) => [...current.filter((entry) => entry.item.id !== item.id), note]);

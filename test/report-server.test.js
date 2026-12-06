@@ -1,6 +1,7 @@
 /** @fileoverview Checks that the browser can read a report and record intent without losing the owner's file. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -71,7 +72,8 @@ test('saving a reason preserves other settings and returns the rechecked report'
   assert.equal((await source.json()).path, 'app.ts');
   const result = await post(server, { ...item.intent, reason: 'The notice board is shared.' });
   assert.equal(result.status, 200);
-  const checked = await result.json();
+  const { applied, report: checked } = await result.json();
+  assert.equal(applied, true);
   assert.ok(!checked.questions.some((question) => question.items.some((one) => one.id === item.id)));
   assert.deepEqual(checked, await (await fetch(`${server.url}/api/report`)).json());
   assert.deepEqual(JSON.parse(fs.readFileSync(intentFile, 'utf8')), {
@@ -107,3 +109,60 @@ test('saving intent rejects other origins, even on the same machine', async (t) 
   assert.ok(!fs.existsSync(intentFile));
 });
 
+
+test('a declaration containing a flagged location and a changed receipt both hide their code', async (t) => {
+  const { atlas, server } = await setup(t);
+  const dir = atlas.meta.root;
+  const file = path.join(dir, 'app.ts');
+  const lines = fs.readFileSync(file, 'utf8').split('\n');
+  const token = 'abcdefghijklmnopqrstuvwxyzabcdefghi';
+  const flagged = 'shortfakevalue';
+  const node = { ...atlas.nodes.find((entry) => entry.path === 'app.ts'), startLine: 2, endLine: 80 };
+  const evidence = buildReport(atlas).questions.flatMap((question) => question.items).find((item) => item.title === 'POST /shared-board');
+  const index = evidence.receipt.findIndex((line) => line.path === 'app.ts');
+  const receipt = evidence.receipt[index];
+  lines[receipt.line - 1] += ` // api_key = "${token}"`;
+  while (lines.length < 70) lines.push('');
+  lines[69] = `const data = "${flagged}";`;
+  fs.writeFileSync(file, lines.join('\n'));
+  server.update({
+    ...atlas, nodes: [...atlas.nodes.filter((entry) => entry.id !== node.id), node],
+    meta: { ...atlas.meta, secretFindings: [{ name: 'data', kind: 'source-literal', path: 'app.ts', line: 70 }] },
+  });
+  for (const query of [`id=${encodeURIComponent(node.id)}`, `item=${encodeURIComponent(evidence.id)}&receipt=${index}`]) {
+    const result = await fetch(`${server.url}/api/source?${query}`);
+    assert.equal(result.status, 200);
+    const { code } = await result.json();
+    assert.ok(!code.includes(token) && !code.includes(flagged), 'source must hide the value');
+    assert.equal(code, '(line hidden: it contains a secret)');
+  }
+});
+
+test('every browser API read requires a loopback Host header', async (t) => {
+  const { server } = await setup(t);
+  for (const endpoint of ['/api/health', '/api/report', '/api/source']) {
+    const status = await new Promise((resolve, reject) => {
+      http.get(`${server.url}${endpoint}`, { headers: { host: 'foreign.example.test' } }, (response) => {
+        response.resume();
+        resolve(response.statusCode);
+      }).on('error', reject);
+    });
+    assert.equal(status, 403, endpoint);
+  }
+});
+
+test('the browser explains an entry that could not take effect', async (t) => {
+  const { server, intentFile } = await setup(t);
+  const result = await post(server, { key: 'intended', value: 'POST /moved', reason: 'A public notice board.' });
+  assert.equal(result.status, 200);
+  const saved = await result.json();
+  assert.equal(saved.applied, false);
+  assert.match(saved.warning, /no door matches/);
+
+  fs.writeFileSync(intentFile, '{"intended":{"previous":42}}');
+  const invalid = await post(server, { key: 'intended', value: 'POST /shared-board', reason: 'A public notice board.' });
+  assert.equal(invalid.status, 400);
+  const error = await invalid.json();
+  assert.equal(error.applied, false);
+  assert.match(error.error, /Fix the existing entries/);
+});

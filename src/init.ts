@@ -17,6 +17,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { projectPath } from './util/project-path.js';
 
 const START = '<!-- app-atlas:conventions -->';
 const END = '<!-- /app-atlas:conventions -->';
@@ -71,16 +72,21 @@ export interface SkillInstallResult {
   action: InitResult['action'] | 'kept';
 }
 
-/** Installs the same bundled skill in both project skill directories and keeps edits unless forced. */
+/** Installs the bundled skill inside both project skill directories, keeping local edits unless forced. */
 export function initSkill(root: string, force = false): SkillInstallResult[] {
   const bundled = fileURLToPath(new URL('../../skills/atlas/SKILL.md', import.meta.url));
   const skill = fs.readFileSync(bundled);
-  return ['.claude', '.agents'].map((agent) => {
-    const filePath = path.join(root, agent, 'skills', 'atlas', 'SKILL.md');
-    const directory = path.dirname(filePath);
+  const targets = ['.claude', '.agents'].map((agent) => {
+    const file = path.resolve(root, agent, 'skills', 'atlas', 'SKILL.md');
+    projectPath(root, file, true);
+    return file;
+  });
+  return targets.map((filePath) => {
+    const directory = projectPath(root, path.dirname(filePath), true);
+    const target = path.join(directory, path.basename(filePath));
     fs.mkdirSync(directory, { recursive: true });
     try {
-      fs.copyFileSync(bundled, filePath, fs.constants.COPYFILE_EXCL);
+      fs.copyFileSync(bundled, target, fs.constants.COPYFILE_EXCL);
       return { path: filePath, action: 'created' };
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
@@ -88,7 +94,7 @@ export function initSkill(root: string, force = false): SkillInstallResult[] {
 
     // A linked copy may belong to a different project. Replace the link on force
     // instead of writing to its destination.
-    if (fs.lstatSync(filePath).isFile() && fs.readFileSync(filePath).equals(skill)) {
+    if (fs.lstatSync(target).isFile() && fs.readFileSync(target).equals(skill)) {
       return { path: filePath, action: 'unchanged' };
     }
     if (!force) return { path: filePath, action: 'kept' };
@@ -97,7 +103,7 @@ export function initSkill(root: string, force = false): SkillInstallResult[] {
     try {
       const file = path.join(staging, 'SKILL.md');
       fs.copyFileSync(bundled, file);
-      fs.renameSync(file, filePath);
+      fs.renameSync(file, target);
     } finally {
       fs.rmSync(staging, { recursive: true, force: true });
     }

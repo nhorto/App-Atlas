@@ -13,7 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyzeProject } from '../analyze/index.js';
 import { writeIntent } from '../analyze/intent.js';
-import { buildReport, type IntentAction, type Report } from '../model/report.js';
+import { buildReport, reportItems, type IntentAction, type Report } from '../model/report.js';
 import { protectAtlasSource } from '../model/source-disclosure.js';
 import type { Atlas } from '../model/types.js';
 import type { ScopeRecord } from '../model/store.js';
@@ -156,22 +156,31 @@ export async function startServer(options: ServeOptions): Promise<ServerHandle> 
     return result.atlas;
   };
 
-  const recordIntent = (scopeId: string | null, action: IntentAction) => enqueue(async () => {
+  const recordIntent: RecordIntent = (scopeId, action) => enqueue(async () => {
     const snapshot = snapshots.get(scopeId ?? DEFAULT_SCOPE);
     if (!snapshot) return { status: 404, error: 'That app has moved. Reload the page and pick it again.' };
     try {
       writeIntent(snapshot.graph.meta.root, action, options.repoRoot);
     } catch (err) {
-      return { status: 400, error: err instanceof SyntaxError
-        ? "App Atlas couldn't read atlas.json as JSON, so it left the file alone."
-        : (err as Error).message };
+      return { status: 400, error: (err as Error).message };
     }
     try {
       await refresh();
     } catch {
       return { status: 500, error: 'Recorded in atlas.json, but App Atlas couldn’t check the app again. Try saving again.' };
     }
-    return { status: 200, report: snapshotFor(scopeId).report };
+    const updated = snapshots.get(scopeId ?? DEFAULT_SCOPE);
+    if (!updated) return { status: 409, error: 'Recorded in atlas.json, but App Atlas couldn’t read this app again.' };
+    const { report, graph } = updated;
+    const entry = action.value.trim();
+    const intent = graph.meta.intentFile;
+    const loaded = action.key === 'guards' || action.key === 'public'
+      ? intent?.[action.key].includes(entry)
+      : Object.hasOwn(intent?.[action.key] ?? {}, entry) && intent?.[action.key]?.[entry] === action.reason?.trim();
+    const verification = report.intentWarnings.find((warning) => warning.includes(entry));
+    const stillReported = reportItems(report).some((item) => item.intent?.key === action.key && item.intent.value === entry);
+    const warning = verification ?? (!loaded || stillReported ? 'The entry was recorded, but it did not change what App Atlas found.' : undefined);
+    return { status: 200, result: { report, applied: !warning, warning } };
   });
 
   const server = http.createServer((req, res) => {
@@ -273,6 +282,11 @@ function listen(server: http.Server, host: string, preferred: number): Promise<n
   });
 }
 
+type RecordIntent = (scopeId: string | null, action: IntentAction) => Promise<
+  { status: 200; result: { report: Report; applied: boolean; warning?: string } } |
+  { status: 400 | 404 | 409 | 500; error: string }
+>;
+
 function handleRequest(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -282,7 +296,7 @@ function handleRequest(
   explainer: Explainer,
   errorHelper: ErrorHelper,
   listeners: Listeners,
-  recordIntent: (scopeId: string | null, action: IntentAction) => Promise<{ status: number; error?: string; report?: Report }>,
+  recordIntent: RecordIntent,
 ): void {
   const url = new URL(req.url ?? '/', 'http://localhost');
   const pathname = decodeURIComponent(url.pathname);
@@ -337,7 +351,7 @@ function handleRequest(
           const { action } = (body ?? {}) as { action?: unknown };
           if (!isIntentAction(action)) return sendJson(res, 400, { error: 'Choose something to record first.' });
           const result = await recordIntent(scopeId, action);
-          return sendJson(res, result.status, result.report ?? { error: result.error });
+          return sendJson(res, result.status, result.status === 200 ? result.result : { applied: false, error: result.error });
         }, () => sendJson(res, 400, { error: 'App Atlas couldn’t read that request as JSON.' }))
           .catch(() => sendJson(res, 500, { error: 'App Atlas couldn’t finish recording this.' }));
         return;

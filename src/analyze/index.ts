@@ -603,7 +603,7 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
   // The project's own atlas.json: names of its checks and doors it means to leave open.
   // Verified against this run's doors, and anything in it that matches nothing is said
   // first among the warnings, where a reader will see it.
-  const { intent, warnings: intentWarnings } = loadIntent(project.root, options.repoRoot ?? null);
+  const { intent, file: intentPath, warnings: intentWarnings } = loadIntent(project.root, options.repoRoot ?? null);
   for (const [id, access] of computeAccess(nodes, liveEdges, { gate: accessGate, intent })) {
     const node = byId.get(id);
     if (node) node.meta.access = access;
@@ -683,7 +683,9 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
       // this atlas sees whatever the tree has moved to since, which is the comparison
       // this is here to make possible rather than a substitute for it.
       ...(commit ? { vcs: { commit } } : {}),
-      ...(intent ? { intentFile: { ...intent, problems: intentProblems } } : {}),
+      ...(intent || intentProblems.length ? {
+        intentFile: { ...(intent ?? { path: intentPath ?? 'atlas.json', guards: [], public: [], intended: {} }), problems: intentProblems },
+      } : {}),
       ...(secrets.findings.length ? { secretFindings: secrets.findings } : {}),
       warnings,
     },
