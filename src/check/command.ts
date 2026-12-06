@@ -102,6 +102,17 @@ export function reportFor(analyzed: Analyzed): Report | WorkspaceReport {
  * and so `--open` can keep the process alive for the browser.
  */
 export async function runCheck(dir: string, options: CheckOptions, deps: CheckDeps): Promise<number> {
+  try {
+    return await check(dir, options, deps);
+  } catch (err) {
+    // Anything that stops the answer — a ref git doesn't know, an analysis that failed — is
+    // exit 2, so CI never reads "couldn't run" as "found a problem".
+    deps.err(`App Atlas could not check this: ${(err as Error).message}`);
+    return EXIT.error;
+  }
+}
+
+async function check(dir: string, options: CheckOptions, deps: CheckDeps): Promise<number> {
   const failOn = (options.failOn ?? 'problem') as (typeof FAIL_ON)[number];
   if (!FAIL_ON.includes(failOn)) {
     deps.err(`--fail-on takes ${FAIL_ON.join(', ')} (got "${options.failOn}")`);
@@ -207,6 +218,15 @@ function realReason(reason: string | undefined): string | null {
  * `writeIntent`, analyzes again and says what changed. Returns the exit code.
  */
 export async function runIntend(dir: string, target: string | undefined, options: IntendOptions, deps: CheckDeps): Promise<number> {
+  try {
+    return await intend(dir, target, options, deps);
+  } catch (err) {
+    deps.err(`App Atlas could not record this: ${(err as Error).message}`);
+    return EXIT.error;
+  }
+}
+
+async function intend(dir: string, target: string | undefined, options: IntendOptions, deps: CheckDeps): Promise<number> {
   const root = path.resolve(dir);
   const reason = realReason(options.reason);
   const before = await deps.analyze(dir, options.scope);

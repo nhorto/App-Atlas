@@ -75,9 +75,10 @@ function git(cwd: string, args: string[]): string {
  * that corresponds to `dir` inside it. Throws, in plain words, when `dir` is not in a git
  * repository or the ref names nothing.
  *
- * The analysis cache (`.app-atlas/`) is copied across when there is one, so files that
- * did not change since `ref` are not read again — the cache is keyed by file contents, so
- * a stale entry can only miss, never mislead.
+ * The snapshot is analyzed from scratch. Copying the project's cache (`.app-atlas/`) across
+ * was tried and changed a verdict: cached entries carry the folder they were read from, and
+ * a door whose effect sits in an unchanged file came out "couldn't tell" in the copy. A
+ * slower honest comparison beats a fast wrong one.
  */
 export function checkoutSnapshot(dir: string, ref: string): Snapshot {
   const target = path.resolve(dir);
@@ -113,13 +114,9 @@ export function checkoutSnapshot(dir: string, ref: string): Snapshot {
     }
   };
   const inside = path.join(tree, path.relative(fs.realpathSync(top), fs.realpathSync(target)));
-  const cache = path.join(target, '.app-atlas');
-  if (fs.existsSync(cache) && fs.existsSync(inside)) {
-    try {
-      fs.cpSync(cache, path.join(inside, '.app-atlas'), { recursive: true });
-    } catch {
-      /* the cache only saves time */
-    }
+  if (!fs.existsSync(inside)) {
+    dispose();
+    throw new Error(`--since ${ref}: ${path.relative(fs.realpathSync(top), fs.realpathSync(target)) || 'this folder'} did not exist at that commit`);
   }
   return { dir: inside, commit, dispose };
 }
