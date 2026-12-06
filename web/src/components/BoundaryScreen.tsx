@@ -201,13 +201,19 @@ function CardGroup({ label, cards, selectedId, onPick }: {
   );
 }
 
+/**
+ * The analyzer's sentence in a reader's words. The analyzer writes its reasons to be
+ * spliced after a door's name ("GET /x: a 401 in the handler…"), so on their own they
+ * start lowercase; a sentence standing alone on the map starts with a capital.
+ */
 function plainWords(text: string): string {
-  return text.replace(/\bendpoint(s?)\b/gi, 'door$1')
+  const said = text.replace(/\bendpoint(s?)\b/gi, 'door$1')
     .replace(/\bguard(s?)\b/gi, 'check$1')
     .replace(/\bRLS\b/gi, 'row rules')
     .replace(/\bverdict(s?)\b/gi, 'result$1')
     .replace(/\bzone(s?)\b/gi, 'part$1')
     .replace(/\bnode(s?)\b/gi, 'item$1');
+  return said.charAt(0).toUpperCase() + said.slice(1);
 }
 
 function Evidence({ rows, root }: { rows: MapCard['evidence']; root?: string }) {
