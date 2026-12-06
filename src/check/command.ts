@@ -32,6 +32,7 @@ import {
   type WorkspaceReport,
 } from '../model/report.js';
 import type { Atlas } from '../model/types.js';
+import { protectAtlasSource } from '../model/source-disclosure.js';
 import { renderDiff, renderPrompt, renderReport, renderWorkspaceReport, workspaceNumbered } from './render.js';
 import { checkoutSnapshot, fillReceiptCode } from './source.js';
 
@@ -83,7 +84,7 @@ export const EXIT = { ok: 0, failed: 1, error: 2 } as const;
 
 /** The report for an analysis: one app's, or a monorepo's with one per app. */
 export function reportFor(analyzed: Analyzed): Report | WorkspaceReport {
-  if (analyzed.kind === 'app') return fillReceiptCode(buildReport(analyzed.atlas), analyzed.root);
+  if (analyzed.kind === 'app') return fillReceiptCode(buildReport(protectAtlasSource(analyzed.atlas)), analyzed.root, analyzed.atlas.meta.secretFindings);
   return buildWorkspaceReport(
     analyzed.name,
     analyzed.root,
@@ -91,7 +92,7 @@ export function reportFor(analyzed: Analyzed): Report | WorkspaceReport {
       id: app.id,
       name: app.name,
       dir: app.dir,
-      report: app.atlas ? fillReceiptCode(buildReport(app.atlas), path.join(analyzed.root, app.dir)) : null,
+      report: app.atlas ? fillReceiptCode(buildReport(protectAtlasSource(app.atlas)), path.join(analyzed.root, app.dir), app.atlas.meta.secretFindings) : null,
       ...(app.reason ? { reason: app.reason } : {}),
     })),
   );

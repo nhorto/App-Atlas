@@ -25,6 +25,7 @@ import { describeChanges } from '../model/changes.js';
 import type { AtlasChanges, DoorChange } from '../model/types.js';
 import { authHeadline } from '../model/exposure.js';
 import { buildReport } from '../model/report.js';
+import { protectAtlasSource } from '../model/source-disclosure.js';
 import { appendReport } from './report-md.js';
 import { buildInsights } from '../model/insights.js';
 import type { RouteInsight } from '../model/insights.js';
@@ -101,7 +102,7 @@ export function renderAtlasMarkdown(graph: AtlasGraph, options: MarkdownOptions 
   // --- the report ---
   // Above everything, because it is the answer to the question anyone opening this file
   // has first: is anything wrong, and what should be done about it.
-  appendReport(out, buildReport({ meta, nodes: graph.allNodes(), edges: [] }), Boolean(options.shared));
+  appendReport(out, buildReport(protectAtlasSource({ meta, nodes: graph.allNodes(), edges: [] })), Boolean(options.shared));
 
   // --- what changed ---
   // First after the report, because an agent handed this map at the start of a session is most often

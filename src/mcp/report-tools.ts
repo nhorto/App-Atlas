@@ -15,6 +15,7 @@ import path from 'node:path';
 import { writeIntent } from '../analyze/intent.js';
 import { fillReceiptCode } from '../check/source.js';
 import { buildReport, findItem, numberedItems, tableName, type IntentAction, type Report, type ReportItem } from '../model/report.js';
+import { protectAtlasSource } from '../model/source-disclosure.js';
 import type { AtlasGraph } from '../model/graph.js';
 import type { AtlasApp } from './atlas.js';
 import type { ToolDefinition, ToolResult } from './tools.js';
@@ -69,7 +70,8 @@ export const REPORT_TOOLS: ToolDefinition[] = [
 
 /** The report for the app this call resolved to, with receipts' code lines filled in from disk. */
 export function reportFor(graph: AtlasGraph, app: AtlasApp): Report {
-  return fillReceiptCode(buildReport({ meta: graph.meta, nodes: graph.allNodes(), edges: [] }), app.dir);
+  const atlas = protectAtlasSource({ meta: graph.meta, nodes: graph.allNodes(), edges: [] });
+  return fillReceiptCode(buildReport(atlas), app.dir, atlas.meta.secretFindings);
 }
 
 /**

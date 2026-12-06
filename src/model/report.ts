@@ -26,6 +26,7 @@
  * report. If a sentence here would need a fact the analyzer doesn't have, it belongs in
  * the analyzer, not here — which is why no sentence is ever parsed for meaning.
  */
+import { redactCredentialValues } from './credentials.js';
 import { TABLE_OPERATIONS } from './tables.js';
 import type { TableOperation, TableRuleKind, TableRules, WritableEntitlement } from './tables.js';
 import type {
@@ -1002,7 +1003,7 @@ const SECRET_LOOKING = /\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{8,}|\bsk-[A-Za-
  * not what.
  */
 export function redactSecrets(code: string): string {
-  return code.replace(SECRET_LOOKING, (match) => (keyLike(match) ? '•••' : match));
+  return redactCredentialValues(code).replace(SECRET_LOOKING, (match) => (keyLike(match) ? '•••' : match));
 }
 
 /**

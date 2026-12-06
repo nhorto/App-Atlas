@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { analyzeProject } from '../analyze/index.js';
 import { writeIntent } from '../analyze/intent.js';
 import { buildReport, type IntentAction, type Report } from '../model/report.js';
+import { protectAtlasSource } from '../model/source-disclosure.js';
 import type { Atlas } from '../model/types.js';
 import type { ScopeRecord } from '../model/store.js';
 import { buildBoundaryView } from '../model/boundary.js';
@@ -96,10 +97,12 @@ export function webRootPath(): string {
 /** A graph and its report are replaced together whenever a fresh atlas arrives. */
 class Snapshot {
   readonly graph: AtlasGraph;
+  private readonly atlas: Atlas;
   private cachedReport?: Report;
 
-  constructor(private readonly atlas: Atlas) {
-    this.graph = new AtlasGraph(atlas);
+  constructor(atlas: Atlas) {
+    this.atlas = protectAtlasSource(atlas);
+    this.graph = new AtlasGraph(this.atlas);
   }
 
   get report(): Report {
@@ -285,6 +288,7 @@ function handleRequest(
   const pathname = decodeURIComponent(url.pathname);
 
   if (pathname.startsWith('/api/')) {
+    if (!localHost(req)) return sendJson(res, 403, { error: 'Open App Atlas at its local address.' });
     // Every view answers for one app. In an ordinary repo there is only one, and the
     // parameter is never sent.
     const scopeId = url.searchParams.get('scope');
@@ -455,16 +459,7 @@ function handleRequest(
           const item = snapshot.report.questions.flatMap((question) => question.items).find((one) => one.id === receiptId);
           const receipt = item?.receipt[Number(url.searchParams.get('receipt'))];
           if (!item || !receipt) return sendJson(res, 404, { error: 'This evidence is no longer in the report.' });
-          const hidden = item.question === 'secrets' || graph.meta.secretFindings?.some(
-            (secret) => secret.path === receipt.path && secret.line === receipt.line,
-          );
-          if (hidden) {
-            return sendJson(res, 200, {
-              path: receipt.path, startLine: receipt.line, endLine: receipt.line,
-              code: 'App Atlas hides the value here. Open this line in your editor.', truncated: false,
-            });
-          }
-          const slice = readReceiptSource(graph.meta.root, receipt.path, receipt.line);
+          const slice = readReceiptSource(graph.meta.root, receipt.path, receipt.line, graph.meta.secretFindings, item.question === 'secrets');
           if (!slice) return sendJson(res, 404, { error: 'App Atlas couldn’t open this line.' });
           return sendJson(res, 200, slice);
         }
@@ -472,7 +467,7 @@ function handleRequest(
         const id = url.searchParams.get('id') ?? '';
         const node = graph.getNodeById(id);
         if (!node) return sendJson(res, 404, { error: `Unknown node: ${id}` });
-        const slice = readSource(graph.meta.root, node, 60);
+        const slice = readSource(graph.meta.root, node, 60, graph.meta.secretFindings);
         if (!slice) return sendJson(res, 404, { error: 'No source for this one.' });
         return sendJson(res, 200, slice);
       }
@@ -545,13 +540,16 @@ function serveStatic(pathname: string, res: http.ServerResponse, webRoot: string
 /** How much JSON to accept for a pasted error or a reason. */
 const MAX_BODY_BYTES = 512 * 1024;
 
-/** Accepts writes only at the loopback address and from this page’s origin. */
+/** Allows API requests addressed directly to a local App Atlas server. */
+function localHost(req: http.IncomingMessage): boolean {
+  return /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(req.headers.host ?? '');
+}
+
+/** Accepts writes from the local socket and this page's origin. */
 function localWrite(req: http.IncomingMessage): boolean {
   const remote = req.socket.remoteAddress;
   if (remote !== '127.0.0.1' && remote !== '::1' && remote !== '::ffff:127.0.0.1') return false;
-  const host = req.headers.host;
-  if (!host || !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host)) return false;
-  return req.headers.origin === undefined || req.headers.origin === `http://${host}`;
+  return localHost(req) && (req.headers.origin === undefined || req.headers.origin === `http://${req.headers.host}`);
 }
 
 function isIntentAction(value: unknown): value is IntentAction {

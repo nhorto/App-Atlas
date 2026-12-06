@@ -15,41 +15,33 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { redactSecrets, type Report } from '../model/report.js';
+import type { Report } from '../model/report.js';
+import { sourceDisclosure } from '../model/source-disclosure.js';
+import type { SecretFinding } from '../model/types.js';
+import { readSourceFile } from '../server/source.js';
 
 /** Longest code line a receipt carries; past this it is cut with an ellipsis. */
 const MAX_CODE = 160;
 
 /**
- * Fills in the code line of every receipt that has only a location, reading the file
- * under the report's root. Items about secrets are left alone: the line that holds a key
- * would print the key. Everything read is passed through `redactSecrets` anyway.
- * Returns the same report, changed in place, so the JSON, the terminal and MCP all carry
- * the same receipts.
+ * Fills missing receipt code from the current file, leaving existing safe evidence
+ * in place. Both forms are checked for credentials before any text is shortened.
+ * Returns the same report for the terminal, JSON and MCP.
  */
-export function fillReceiptCode(report: Report, root: string = report.root): Report {
-  const files = new Map<string, string[] | null>();
-  const lineOf = (file: string, line: number): string | null => {
-    if (!files.has(file)) {
-      try {
-        const full = path.resolve(root, file);
-        // Only files inside the analyzed folder: a receipt is never a way to read elsewhere.
-        const rel = path.relative(path.resolve(root), full);
-        files.set(file, rel.startsWith('..') || path.isAbsolute(rel) ? null : fs.readFileSync(full, 'utf8').split(/\r?\n/));
-      } catch {
-        files.set(file, null);
-      }
-    }
-    const text = files.get(file)?.[line - 1]?.trim();
-    return text ? text : null;
-  };
+export function fillReceiptCode(report: Report, root: string = report.root, findings?: readonly SecretFinding[]): Report {
+  const files = new Map<string, ReturnType<typeof readSourceFile>>();
+  const disclosure = sourceDisclosure(findings);
   for (const question of report.questions) {
     for (const item of question.items) {
-      if (item.question === 'secrets') continue;
       for (const receipt of item.receipt) {
-        if (receipt.code) continue;
-        const code = lineOf(receipt.path, receipt.line);
-        if (code) receipt.code = redactSecrets(code.length > MAX_CODE ? `${code.slice(0, MAX_CODE - 1)}…` : code);
+        const { path: file, line } = receipt;
+        if (!receipt.code && item.question !== 'secrets' && !files.has(file)) {
+          files.set(file, readSourceFile(root, file));
+        }
+        const source = files.get(file);
+        const code = receipt.code ?? source?.lines[line - 1]?.trim() ?? '';
+        const safe = disclosure.code(file, line, code, line, item.question === 'secrets' || source?.hidden.has(line));
+        if (safe) receipt.code = safe.length > MAX_CODE ? `${safe.slice(0, MAX_CODE - 1)}…` : safe;
       }
     }
   }
