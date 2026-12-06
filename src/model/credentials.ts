@@ -9,6 +9,16 @@ function placeholder(value: string): boolean {
   return /^(?:(?:(?:sk-|(?:sk|rk)_(?:live|test)_))?(?:your[-_ ]|example|placeholder|replace|dummy|x{8})|(?:password|changeme|undefined|null|true|false)$)/i.test(value);
 }
 
+/**
+ * Values that sit next to a credential-sounding name but are not credentials: a route or
+ * file path (`RESET_PASSWORD_PATH = '/api/password/reset'`), a URL with no user info, a
+ * phrase, or a plain dashed word (`TOKEN_HEADER = 'x-session-token'`). Treating those as
+ * secrets made the atlas redact route names, which also merged distinct doors into one.
+ */
+function notAValue(value: string): boolean {
+  return /^[/.~]/.test(value) || /\s/.test(value) || /^[a-z][a-z0-9+.-]*:\/\/[^@\s]*$/i.test(value) || /^[a-z]+(?:[-_.:][a-z]+)*$/i.test(value);
+}
+
 /** Finds complete recognizable tokens in a string literal, including lowercase values with known prefixes. */
 export function credentialValues(text: string): string[] {
   return [...text.matchAll(TOKEN)].map(([value]) => value).filter((value) => !placeholder(value));
@@ -21,7 +31,7 @@ export function credentialSpans(text: string): { start: number; end: number; val
     .map(({ 0: value, index: start }) => ({ start, end: start + value.length, value })));
   for (const match of text.matchAll(NAMED)) {
     const value = match[2] ?? match[3];
-    if (placeholder(value) || value.includes('${') || !value) continue;
+    if (!value || placeholder(value) || value.includes('${') || notAValue(value)) continue;
     const start = match.index + match[0].lastIndexOf(value);
     // Only treat a bare value as a credential in an environment-file assignment.
     if (!match[2]) {

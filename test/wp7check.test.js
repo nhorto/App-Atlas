@@ -201,13 +201,19 @@ test('intend records the reason, checks again and says what changed', () => {
   const done = run(['intend', 'POST /api/ask', '--reason', 'a free demo with a budget cap at the provider', '-C', dir]);
   assert.equal(done.code, 0, done.stderr);
   assert.match(done.stdout, /Recorded in atlas\.json: POST \/api\/ask is open on purpose/);
-  assert.match(done.stdout, /Fixed \(1\)/);
+  // Recording intent is not a fix, and a paid door open on purpose still asks about the bill.
+  assert.match(done.stdout, /Marked intended in atlas\.json \(no code changed\) \(1\)/);
+  assert.doesNotMatch(done.stdout, /Fixed \(/);
   assert.match(done.stdout, /Now: 2 problems to look at/);
   const saved = JSON.parse(fs.readFileSync(path.join(dir, 'atlas.json'), 'utf8'));
   assert.deepEqual(saved.intended, { 'POST /api/ask': 'a free demo with a budget cap at the provider' });
 
   const after = JSON.parse(run(['check', dir, '--json']).stdout);
-  assert.ok(!after.questions.flatMap((q) => q.items).some((it) => it.title === 'POST /api/ask'));
+  const ask = after.questions.flatMap((q) => q.items).filter((it) => it.title === 'POST /api/ask');
+  // No longer a problem; but it calls a paid service with no limit in the code, so the
+  // bill question still says it couldn't tell, with the owner's reason in the sentence.
+  assert.ok(ask.every((it) => it.kind !== 'problem'));
+  assert.ok(ask.some((it) => it.question === 'bill' && it.kind === 'couldnt-tell' && /budget cap at the provider/.test(it.sentence)));
 });
 
 test('intend --guard and --table write their keys, and an entry that matches nothing is said', () => {

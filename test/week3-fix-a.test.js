@@ -376,3 +376,14 @@ test('init --skill refuses an outside parent before writing either copy', (t) =>
   assert.deepEqual(fs.readdirSync(outside), []);
   assert.ok(!fs.existsSync(path.join(root, '.claude')));
 });
+
+test('a route or a plain word beside a credential-sounding name is not a credential', async () => {
+  const { credentialSpans } = await import('../dist/node/model/credentials.js');
+  for (const line of [
+    "const RESET_PASSWORD_PATH = '/api/password/reset/confirm';",
+    "const TOKEN_HEADER = 'x-session-token';",
+    "const SECRET_DOCS = 'https://example.com/docs/secrets';",
+    "const passwordHint = 'use at least twelve characters';",
+  ]) assert.deepEqual(credentialSpans(line), [], line);
+  assert.equal(credentialSpans("const apiKey = 'q8Zr2LmX0vT4nB7pK1sW';").length, 1);
+});
