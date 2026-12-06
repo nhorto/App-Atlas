@@ -21,6 +21,7 @@ import type {
 } from '../../model/types.js';
 import type { ProjectInfo, SourceFileRef } from '../project.js';
 import type { ProjectSignals } from '../signals.js';
+import type { HonoMount, HonoRegistration } from './hono.js';
 
 /** A door into the app. */
 export interface EndpointFinding {
@@ -108,6 +109,10 @@ export interface EndpointFinding {
    * Whatever dependencies that router carries reach this route and no other.
    */
   routerVar?: string | null;
+  /** The Hono route table and position at which the handler was added. */
+  hono?: HonoRegistration;
+  /** Exact request paths a Hono wildcard dispatcher accepts for this method. */
+  honoDispatch?: string[];
   /**
    * The class the handler is a method of, when it is one. A class-based view injects
    * the class's dependencies into every route on it, so the check can be three classes
@@ -228,6 +233,10 @@ export interface GuardFinding {
   nodeId: string | null;
   /** Set when scope is `matcher`: Next.js-style path patterns. */
   matchers: string[];
+  /** The Hono route table and position at which this middleware was added. */
+  hono?: HonoRegistration;
+  /** Exact door IDs the Hono mount walk proved this middleware reaches. */
+  honoDoors?: Set<string>;
   /** Use Next.js URL matching, including exclusions and uncertain coverage of dynamic routes. */
   nextMiddleware?: boolean;
   /**
@@ -835,6 +844,7 @@ export type BoundaryFinding =
   | AuthAliasFinding
   | RouterBuildFinding
   | RouterMountFinding
+  | HonoMount
   | RouterHandoffFinding
   | RouterGuardFinding
   | HandlerDecoratorFinding

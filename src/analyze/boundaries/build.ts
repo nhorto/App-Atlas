@@ -47,6 +47,7 @@ import { isCatchAllMatcher, matcherMatches } from './auth.js';
 import { nextMatcherCoverage } from './next-middleware.js';
 import { allowCovers } from './stops.js';
 import { answersTo, composeRoutePrefixes, moduleOf, mountGraph, routerKey as moduleRouterKey } from './mounts.js';
+import { composeHonoRoutes } from './hono-compose.js';
 import {
   guardThroughHops,
   reachableGuards,
@@ -226,6 +227,7 @@ function describesTheApp(): (finding: BoundaryFinding) => boolean {
         return !isTest(finding.site.path);
       case 'router-build':
       case 'router-mount':
+      case 'hono-mount':
       case 'router-handoff':
       case 'router-guard':
       case 'path-constant':
@@ -303,7 +305,7 @@ export function buildBoundaryGraph(raw: BuildInput): BoundaryGraph {
   // exactly the same terms as a route somebody wrote out longhand — the prefix, the
   // ellipsis when it cannot be read, and the ordering of the checks around it.
   const declared = raw.findings.filter(describesTheApp());
-  const shipped = composeRoutePrefixes([...declared, ...helperRoutes(declared)]);
+  const shipped = composeRoutePrefixes(composeHonoRoutes([...declared, ...helperRoutes(declared)]));
 
   // A call made through a wrapper module is a real call to a real company; it just
   // took two files to say so. Resolved before anything is merged, so those sites land
@@ -1201,6 +1203,8 @@ function applyGuards(
     // a server action or an IPC channel is not what a route middleware serves.
     const nextCoverage = (guard: GuardFinding) => guard.matchers.map((matcher) => nextMatcherCoverage(matcher, route));
     const covers = (guard: GuardFinding): boolean => {
+      if (guard.honoDoors) return guard.honoDoors.has(endpoint.id);
+      if (guard.routerVar && endpoint.meta.framework === 'Hono' && endpoint.routers.size === 0) return false;
       if (guard.nextMiddleware) {
         return (endpoint.kind === 'http-route' || endpoint.kind === 'webhook') &&
           endpoint.meta.framework === 'Next.js' && nextCoverage(guard).some((coverage) => coverage !== 'none');

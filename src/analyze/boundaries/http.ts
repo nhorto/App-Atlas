@@ -41,6 +41,8 @@ import { nextIdentityRefusal, redirectOnlyAction } from './next-auth.js';
 import { nextMetadataAddress, nextMetadataDoor } from './next-metadata.js';
 import { inlineFunction, pinnedHandler } from './handlers.js';
 import { readHandler, routeLimits } from './handlerfacts.js';
+import { honoOpenApiRoute, honoRegistration, honoRouter, honoRouterKey, joinHonoPath } from './hono.js';
+import { honoDispatchAddresses } from './hono-dispatch.js';
 import { declarationStops, handlerFunction, middlewareStop, routeStops, stopAtTop, stopGuard } from './stops.js';
 import type {
   ArgPosition,
@@ -319,6 +321,7 @@ const SERVER_PACKAGES: { pkg: string; name: string }[] = [
   { pkg: 'express', name: 'Express' },
   { pkg: 'fastify', name: 'Fastify' },
   { pkg: 'hono', name: 'Hono' },
+  { pkg: '@hono/zod-openapi', name: 'Hono' },
   { pkg: 'koa', name: 'Koa' },
   { pkg: '@koa/router', name: 'Koa' },
   // The unscoped package, which is the one in the wild: outline is on `koa-router@7.4.0`
@@ -353,6 +356,7 @@ export const nodeRoutesDetector: BoundaryDetector = {
   },
   visit(node, ctx) {
     if (Node.isCallExpression(node)) {
+      if (honoRouteCall(node, ctx)) return;
       routeCall(node, ctx);
       honoOnCall(node, ctx);
       fastifyRouteObject(node, ctx);
@@ -366,49 +370,9 @@ export const nodeRoutesDetector: BoundaryDetector = {
       mountMethod(node, ctx);
     } else if (Node.isVariableDeclaration(node)) {
       pathConstant(node, ctx);
-      honoBasePath(node, ctx);
     }
   },
 };
-
-/**
- * `const app = new Hono().basePath('/api')` — every route on `app` answers under `/api`.
- *
- * Agent-built Workers are often written exactly this way, and without this every one of their routes
- * was reported without the `/api` in front: an address nobody can call, and one that no
- * answer sheet or `atlas.json` entry could ever match. Emitted as a router built with a
- * prefix, so the same composition that handles `express.Router()` mounts puts it in
- * front of the routes — and of any `app.use('*', …)` check written on the same router.
- */
-function honoBasePath(decl: VariableDeclaration, ctx: DetectorContext): void {
-  const name = decl.getNameNode();
-  if (!Node.isIdentifier(name)) return;
-  let init: Node | undefined = decl.getInitializer();
-  while (init && (Node.isAsExpression(init) || Node.isParenthesizedExpression(init) || Node.isSatisfiesExpression(init))) {
-    init = init.getExpression();
-  }
-  if (!init || !Node.isCallExpression(init)) return;
-  const callee = init.getExpression();
-  if (!Node.isPropertyAccessExpression(callee) || callee.getName() !== 'basePath') return;
-  const base = callee.getExpression();
-  const builtHere =
-    (Node.isNewExpression(base) || Node.isCallExpression(base)) && /Hono/.test(base.getExpression().getText());
-  const fromRouter = Node.isIdentifier(base) && isRouter(base.getText(), ctx.locals);
-  if (!builtHere && !fromRouter) return;
-  const prefix = exactConstantString(argAt(init, 0));
-  ctx.emit({
-    type: 'router-build',
-    routerName: 'Hono',
-    varName: name.getText(),
-    path: ctx.ref.relPath,
-    line: decl.getStartLineNumber(),
-    // A prefix that could not be read is still a prefix: the routes get an ellipsis in
-    // front rather than an address that is missing its head.
-    hasPrefix: true,
-    prefix,
-    prefixName: null,
-  });
-}
 
 /**
  * Route helpers, and the calls that might be to one (#229).
@@ -1328,6 +1292,96 @@ function routeCall(call: CallExpression, ctx: DetectorContext): void {
   // while `new Router({prefix: '/api'})` concatenates to `/apidocuments.list` — both
   // measured against koa-router, and a printed `…/` would be picking one.
   ctx.emit(relative ? unreadHead(finding, [ctx.ref.relPath, holder], null) : finding);
+}
+
+/**
+ * Reads door and mount calls on a proven Hono instance, including fluent chains.
+ * OpenAPI descriptions name a door only where an app registers them with a handler.
+ */
+function honoRouteCall(call: CallExpression, ctx: DetectorContext): boolean {
+  const callee = call.getExpression();
+  if (!Node.isPropertyAccessExpression(callee)) return false;
+  const kind = callee.getName();
+  if (!ROUTER_METHODS.has(kind) && !['on', 'openapi', 'doc', 'doc31', 'route', 'use'].includes(kind)) return false;
+  const router = honoRouter(callee.getExpression());
+  if (!router) return false;
+  if (kind === 'use') return true; // Hono uses .route() to mount sub-apps.
+  const at = honoRegistration(call, router, ctx.project.root);
+  const [first, second] = call.getArguments();
+  const unread = () => ctx.emit({ type: 'route-unread', framework: 'Hono', path: ctx.ref.relPath, line: call.getStartLineNumber() });
+  if (kind === 'route') {
+    const child = honoRouter(second);
+    if (!child) {
+      unread();
+      return true;
+    }
+    const prefix = exactConstantString(first);
+    ctx.emit({
+      type: 'hono-mount',
+      path: ctx.ref.relPath,
+      at,
+      child: honoRouterKey(child, ctx.project.root),
+      prefix: router.prefix === null || prefix === null ? null : joinHonoPath(router.prefix, prefix),
+    });
+    return true;
+  }
+
+  const openapi = kind === 'openapi';
+  const docs = kind === 'doc' || kind === 'doc31';
+  if ((openapi || docs) && !router.openapi) return true;
+  const config = openapi ? honoOpenApiRoute(first) : undefined;
+  const pathIndex = kind === 'on' ? 1 : 0;
+  const routes = openapi ? (config ? [config.path] : [])
+    : kind === 'on' ? stringArray(second)
+      : [exactConstantString(first)].filter((value): value is string => value !== null);
+  const methods = openapi ? (config ? [config.method] : [])
+    : kind === 'on' ? stringArray(first).map((method) => method.toUpperCase()).filter((method) => HTTP_METHODS.includes(method))
+      : [docs ? 'GET' : kind === 'all' ? 'ANY' : kind.toUpperCase()];
+  const args = call.getArguments();
+  const handler = openapi ? second : args.at(-1);
+  if (docs ? !second : openapi ? !second || !couldRun(second) : !handsOverAHandler(call, pathIndex)) return true;
+  if (!routes.length || !methods.length) {
+    unread();
+    return true;
+  }
+  const stops = docs ? { guards: [], firstCalls: [] } : openapi
+    ? declarationStops(handlerFunction(handler) ?? call, ctx, true)
+    : routeStops(call, pathIndex, ctx, true);
+  for (const arg of config?.middleware ?? []) {
+    const check = middlewareStop(arg);
+    if (check) stops.guards.push(stopGuard(check, ctx));
+  }
+  const pin = pinnedHandler(docs ? undefined : handler, call, ctx);
+  const facts = pin.handlerIsScope ? null : factsFor(handler, ctx);
+  const limits = routeLimits(config?.middleware ?? args.slice(pathIndex + 1, -1), ctx);
+  const dispatch = kind === 'on' && args.length === 3 ? honoDispatchAddresses(handler) : undefined;
+  for (const path of routes) {
+    const route = router.prefix === null ? `…${joinHonoPath('', path)}` : joinHonoPath(router.prefix, path);
+    for (const method of methods) {
+      ctx.emit({
+        type: 'endpoint',
+        endpointKind: 'http-route',
+        key: `${method} ${route}`,
+        name: `${method} ${route}`,
+        method,
+        route,
+        framework: 'Hono',
+        writes: WRITE_METHODS.has(method),
+        guards: mergeStops(docs || openapi ? [] : middlewareGuards(call, ctx), stops.guards),
+        firstCalls: stops.firstCalls,
+        ...('notRefusing' in stops && stops.notRefusing ? { firstCallsNotRefusing: stops.notRefusing } : {}),
+        site: ctx.site(call, `.${kind}(…, '${path}', …)`),
+        ...pin,
+        ...(facts ? { handlerFacts: facts } : {}),
+        ...(limits.length > 0 ? { limits } : {}),
+        ...(dispatch && path.endsWith('/*')
+          ? { honoDispatch: dispatch.filter((entry) => entry.method === method).map((entry) => entry.path) }
+          : {}),
+        hono: at,
+      });
+    }
+  }
+  return true;
 }
 
 /**

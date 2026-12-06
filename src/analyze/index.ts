@@ -350,7 +350,9 @@ export async function analyzeProject(rootDir: string, options: AnalyzeOptions = 
       : AnalysisCache.open(rootDir, fingerprintProject(project, TOOL_VERSION, pluginOptions));
   if (cache && caching === 'refresh') cache.clear();
   const next = Boolean(project.signals.nextAppDir || project.signals.nextPagesDir);
-  const plan = cache?.plan(project.files, next ? 3 : 1) ?? null;
+  // Any importer may follow re-exports and factories back to the Hono app it mounts.
+  const importHops = project.frameworks.includes('Hono') ? Infinity : next ? 3 : 1;
+  const plan = cache?.plan(project.files, importHops) ?? null;
 
   const warnings = [...project.warnings];
   const nodes: AtlasNode[] = [];

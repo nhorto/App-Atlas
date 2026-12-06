@@ -1,0 +1,20 @@
+# Deploys the workshop app and names the stores its requests use.
+name = "hono-workroom"
+main = "src/main.ts"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "catalog"
+database_id = "test-d1"
+
+[[kv_namespaces]]
+binding = "CACHE"
+id = "test-kv"
+
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "workshop-files"
+
+[[queues.producers]]
+binding = "NOTICES"
+queue = "workshop-notices"

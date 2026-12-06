@@ -216,6 +216,7 @@ const FRAMEWORK_SIGNALS: Record<string, string> = {
   express: 'Express',
   fastify: 'Fastify',
   hono: 'Hono',
+  '@hono/zod-openapi': 'Hono',
   // Absent until #269, which is why outline — a Koa server with `koa` and `koa-router`
   // both declared — had its frameworks read `React · Vite`. The server was the half of
   // that repository the line was there to describe.
