@@ -1085,48 +1085,90 @@ export function buildWorkspaceReport(name: string, root: string, apps: Workspace
 // ---------------------------------------------------------------------------
 
 /**
- * What changed between two reports of the same app, by item id — "what did my agent just
- * change". Ids are stable while the thing they are about exists, so a door that is
- * still open is neither new nor fixed, however its sentence was reworded.
+ * What changed between two reports of the same app — "what did my agent just change".
+ *
+ * Compared by what each item is *about*, not by its wording: a door by its node (stable
+ * while the door exists, whatever its sentence or main question says), anything else by
+ * its id. On top of that identity it compares what was proven: the questions a problem
+ * answers and the door's effect. So a door that was already open and now also calls a
+ * paid service is a new problem, and a door that went from open to couldn't-tell is "no
+ * longer proven" — App Atlas lost the evidence; nobody showed it was fixed.
  */
 export interface ReportDiff {
   /** The ref the comparison was made against, as typed (`HEAD~1`, `main`). */
   ref: string;
   /** The commit that ref named, when it could be read. */
   commit: string | null;
-  /** Problems now that were not problems then. */
+  /**
+   * Problems now that were not problems then — including one that was a problem before
+   * and now answers a new question or does something new (an open door that started
+   * spending money), and a couldn't-tell that became a problem.
+   */
   newProblems: ReportItem[];
-  /** Problems then that are gone now (fixed, declared intended, or the door was removed). */
+  /** Problems then that are gone now: fixed, declared intended, or the door was removed. */
   fixed: ReportItem[];
-  /** Couldn't-tells now that were not there then. */
+  /**
+   * Problems then that are couldn't-tells now: App Atlas can no longer prove them, and
+   * can't show they were fixed either. Never counted as fixed. (The items as they are now.)
+   */
+  lostEvidence: ReportItem[];
+  /** Couldn't-tells now about things that were not in the report then. */
   newCouldntTell: ReportItem[];
   /** Couldn't-tells then that are gone now. */
   clearedCouldntTell: ReportItem[];
 }
 
 /**
+ * What an item is about, stable across runs: a door's node, or the item's id without its
+ * question (a table or view that moved question is the same table or view).
+ */
+function itemIdentity(item: ReportItem): string {
+  if (item.nodeId?.startsWith('endpoint:')) return `door|${item.nodeId}`;
+  return `item|${item.id.slice(item.id.indexOf(':') + 1)}`;
+}
+
+/** Whether `now` claims more than `then` did: a question it didn't answer, or a different proven effect. */
+function claimsMore(then: ReportItem, now: ReportItem): boolean {
+  const before = new Set([then.question, ...(then.also ?? [])]);
+  if ([now.question, ...(now.also ?? [])].some((q) => !before.has(q))) return true;
+  if (!now.effect) return false;
+  if (!then.effect) return true;
+  return now.effect.kind !== then.effect.kind || (Boolean(now.effect.anyUserId) && !then.effect.anyUserId);
+}
+
+/**
  * Compares a report from an earlier commit with the current one. Pure; the caller
- * analyzes both. A thing that was a couldn't-tell and is now a problem is new as a
- * problem (it got worse), and the reverse is fixed as a problem (it got better).
+ * analyzes both. See `ReportDiff` for what lands where: a couldn't-tell that became a
+ * problem is a new problem (it got worse), a problem that became a couldn't-tell is lost
+ * evidence (not a fix), and a problem gone entirely is fixed.
  */
 export function diffReports(before: Report | null, after: Report, ref: string, commit: string | null): ReportDiff {
-  const then = new Map((before ? reportItems(before) : []).map((item) => [item.id, item]));
-  const now = new Map(reportItems(after).map((item) => [item.id, item]));
-  // Ids lead with the question, and a door that moved question (it started calling a
-  // paid API) is the same door: compare by what follows the question as well.
-  const key = (item: ReportItem) => `${item.kind}|${item.id.slice(item.id.indexOf(':') + 1)}`;
-  const thenKeys = new Set([...then.values()].map(key));
-  const nowKeys = new Set([...now.values()].map(key));
-  const added = [...now.values()].filter((item) => !thenKeys.has(key(item)));
-  const gone = [...then.values()].filter((item) => !nowKeys.has(key(item)));
-  return {
-    ref,
-    commit,
-    newProblems: added.filter((item) => item.kind === 'problem'),
-    fixed: gone.filter((item) => item.kind === 'problem'),
-    newCouldntTell: added.filter((item) => item.kind === 'couldnt-tell'),
-    clearedCouldntTell: gone.filter((item) => item.kind === 'couldnt-tell'),
+  const index = (report: Report | null) => {
+    const out = new Map<string, ReportItem>();
+    for (const item of report ? reportItems(report) : []) {
+      if (item.kind === 'info') continue;
+      const key = itemIdentity(item);
+      const held = out.get(key);
+      if (!held || (held.kind !== 'problem' && item.kind === 'problem')) out.set(key, item);
+    }
+    return out;
   };
+  const then = index(before);
+  const now = index(after);
+  const diff: ReportDiff = { ref, commit, newProblems: [], fixed: [], lostEvidence: [], newCouldntTell: [], clearedCouldntTell: [] };
+  for (const [key, item] of now) {
+    const old = then.get(key);
+    if (item.kind === 'problem') {
+      if (!old || old.kind !== 'problem' || claimsMore(old, item)) diff.newProblems.push(item);
+    } else if (!old) diff.newCouldntTell.push(item);
+    else if (old.kind === 'problem') diff.lostEvidence.push(item);
+  }
+  for (const [key, item] of then) {
+    if (now.has(key)) continue;
+    if (item.kind === 'problem') diff.fixed.push(item);
+    else diff.clearedCouldntTell.push(item);
+  }
+  return diff;
 }
 
 // ---------------------------------------------------------------------------

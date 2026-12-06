@@ -216,15 +216,18 @@ function renderQuestionItems(
 }
 
 /**
- * What changed since a commit, for `check --since`: new problems, fixed ones, and new
- * couldn't-tells, each by name. This is the block an agent reads at the end of a task.
+ * What changed since a commit, for `check --since`: new problems, fixed ones, problems
+ * App Atlas can no longer prove (open before, couldn't tell now — said apart from
+ * "fixed", because nobody showed they were), and new couldn't-tells, each by name. This
+ * is the block an agent reads at the end of a task.
  */
 export function renderDiff(diff: ReportDiff, options: RenderOptions, ids: Numbers = new Map()): string[] {
   const p = palette(options.color);
   const width = clampWidth(options.width);
   const at = diff.commit ? ` (${diff.commit.slice(0, 7)})` : '';
   const out = [p.bold(`Since ${diff.ref}${at}`)];
-  const none = !diff.newProblems.length && !diff.fixed.length && !diff.newCouldntTell.length && !diff.clearedCouldntTell.length;
+  const lost = diff.lostEvidence ?? [];
+  const none = !diff.newProblems.length && !diff.fixed.length && !lost.length && !diff.newCouldntTell.length && !diff.clearedCouldntTell.length;
   if (none) {
     out.push(p.dim('  Nothing in the report changed.'));
     return out;
@@ -239,6 +242,7 @@ export function renderDiff(diff: ReportDiff, options: RenderOptions, ids: Number
   };
   section('New problems', diff.newProblems, '+', p.red, true);
   section('Fixed', diff.fixed, '−', p.green, false);
+  section('No longer proven — a problem before, couldn’t tell now (not a fix)', lost, '?', p.yellow, true);
   section('New things App Atlas couldn’t tell', diff.newCouldntTell, '?', p.yellow, true);
   if (diff.clearedCouldntTell.length) {
     out.push(p.dim(`  ${diff.clearedCouldntTell.length} couldn’t-tell${diff.clearedCouldntTell.length === 1 ? '' : 's'} cleared`));
