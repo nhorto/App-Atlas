@@ -23,6 +23,7 @@ import type {
 import { describedScope, zoneLabel } from './AtlasNodeCard';
 import { Summary, TrustLabel } from './Trust';
 import { accessSentence } from '../openDoors';
+import { StateMarks } from './MapKey';
 
 /** Which screen the panel is sitting beside — the instructions differ per screen. */
 export type PanelView = 'boundaries' | 'overview' | 'map' | 'trace' | 'types' | 'insights';
@@ -32,6 +33,7 @@ interface Props {
   overview: OverviewView | null;
   view: PanelView;
   aiEnabled: boolean;
+  showAllFiles?: boolean;
   /** The walkthrough that starts at this node, when there is one. */
   tour: Tour | null;
   onReveal: (id: string) => void;
@@ -42,11 +44,13 @@ interface Props {
   onClose: () => void;
 }
 
+/** Opens evidence about the selected item, keeping the Files filter in its list of children. */
 export function DetailPanel({
   detail,
   overview,
   view,
   aiEnabled,
+  showAllFiles,
   tour,
   onReveal,
   onDrill,
@@ -68,12 +72,13 @@ export function DetailPanel({
     node.kind === 'module' || node.kind === 'file' || node.kind === 'app' || node.kind === 'zone';
   const isBoundary = node.kind === 'endpoint' || node.kind === 'service' || node.kind === 'store';
   const scope = describedScope(node);
+  const children = view === 'map' && !showAllFiles ? detail.children.filter((child) => !child.plumbing) : detail.children;
 
   return (
     <aside className="panel">
       <header className="panel-head">
         <div className="panel-eyebrow">
-          <span className={`chip zone-chip zone-${node.zone}`}>{zoneLabel(node.zone)}</span>
+          {view === 'map' ? null : <span className={`chip zone-chip zone-${node.zone}`}>{zoneLabel(node.zone)}</span>}
           <span className="chip kind-chip">{kindWord(node)}</span>
           <button className="panel-close" onClick={onClose} aria-label="Close">
             ×
@@ -82,6 +87,7 @@ export function DetailPanel({
         {/* The real name is the heading and the generated one sits under it, marked —
             the same rule the cards on the Map follow, and for the same reason (#94). */}
         <h2>{node.name}</h2>
+        {view === 'map' && detail.mapMark ? <StateMarks mark={detail.mapMark} /> : null}
         {node.label && node.label !== node.name ? (
           <p className="panel-alias">
             <span className="alias-mark">AI</span> {node.label}
@@ -91,7 +97,7 @@ export function DetailPanel({
           </p>
         ) : null}
         {node.path && node.path !== node.name ? <p className="panel-path">{node.path}</p> : null}
-        {isContainer && detail.children.length > 0 ? (
+        {isContainer && children.length > 0 ? (
           <button className="btn-primary" onClick={() => onDrill(node.id)}>
             Look inside →
           </button>
@@ -136,10 +142,10 @@ export function DetailPanel({
       {isBoundary ? <Sites node={node} onReveal={onReveal} /> : null}
       {node.kind === 'endpoint' ? <EnvVars node={node} /> : null}
 
-      {detail.children.length > 0 ? (
-        <Section title={`Inside (${detail.children.length})`}>
+      {children.length > 0 ? (
+        <Section title={`Inside (${children.length})`}>
           <ul className="link-list">
-            {detail.children.slice(0, 40).map((child) => (
+            {children.slice(0, 40).map((child) => (
               <li key={child.id}>
                 <button onClick={() => onReveal(child.id)}>
                   <span className={`dot zone-${child.zone}`} />
@@ -149,7 +155,7 @@ export function DetailPanel({
               </li>
             ))}
           </ul>
-          {detail.children.length > 40 ? <p className="muted">+{detail.children.length - 40} more</p> : null}
+          {children.length > 40 ? <p className="muted">+{children.length - 40} more</p> : null}
         </Section>
       ) : null}
 
@@ -646,7 +652,7 @@ function endpointWord(kind: string): string {
     case 'screen':
       return 'Screen';
     default:
-      return 'Endpoint';
+      return 'Door';
   }
 }
 
@@ -714,14 +720,9 @@ function factRows(node: AtlasNode): [string, string][] {
         rows.push(['Who can use it', accessSentence(meta.access)]);
         rows.push(['Writes data', meta.writes ? 'yes' : 'no']);
       } else if (meta.endpointKind !== 'env') {
-        rows.push([
-          'Protected by',
-          meta.guards.length === 0
-            ? 'nothing found'
-            : meta.guards
-                .map((g) => `${g.name}${g.confidence === 'likely' ? ' (likely)' : ''}`)
-                .join(', '),
-        ]);
+        if (['http-route', 'server-action', 'realtime', 'webhook'].includes(meta.endpointKind)) {
+          rows.push(['Who can use it', 'Couldn’t tell']);
+        }
         rows.push(['Writes data', meta.writes ? 'yes' : 'no']);
       }
       break;

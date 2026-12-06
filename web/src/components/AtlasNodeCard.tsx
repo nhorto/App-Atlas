@@ -3,7 +3,7 @@
  *
  * Cards are ordinary React components (that is why React Flow was chosen), so a
  * folder, a file and a type can each look like what they are instead of all being
- * circles. Colour always means zone; nothing else is colour-coded.
+ * circles. Colour marks a finding or a change since the previous run.
  */
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import type {
@@ -15,7 +15,7 @@ import type {
   ServiceMeta,
   StoreMeta,
 } from '../types';
-import { ACCESS_LABELS, ACCESS_TONES, OPEN_LABELS, OPEN_TONES, accessSentence } from '../openDoors';
+import { StateMarks } from './MapKey';
 
 export interface AtlasCardData extends Record<string, unknown> {
   node: LevelNode;
@@ -26,12 +26,13 @@ export interface AtlasCardData extends Record<string, unknown> {
   onDrill: (id: string) => void;
 }
 
+/** Draws one file or connected item at a size that leaves room for its name and state. */
 export function AtlasNodeCard({ data, selected }: NodeProps) {
   const { node, dim, focus, ghost, onDrill } = data as unknown as AtlasCardData;
   const classes = [
     'card',
     `card-${node.kind}`,
-    `zone-${node.zone}`,
+    `state-${node.mapMark?.state ?? 'plain'}`,
     dim ? 'is-dim' : '',
     focus ? 'is-focus' : '',
     selected ? 'is-selected' : '',
@@ -76,7 +77,7 @@ export function AtlasNodeCard({ data, selected }: NodeProps) {
 
         <GeneratedName node={node} />
 
-        {node.kind === 'endpoint' ? <EndpointBadge node={node} /> : null}
+        {node.mapMark ? <StateMarks mark={node.mapMark} compact /> : null}
 
         {node.kind === 'module' && node.preview.length > 0 ? (
           <ul className="card-preview">
@@ -197,51 +198,6 @@ function FieldRows({ node }: { node: LevelNode }) {
   );
 }
 
-/**
- * A door only says "no auth check" when it is a door a stranger can reach. Crons and
- * queue workers are not, and badging them would train people to ignore the badge.
- *
- * The same goes for the doors that are unchecked for a reason: the analyzer writes
- * that reason onto the endpoint (`meta.open`), so this badge, the group card it sits
- * in and the security screen all say the same thing about the same route.
- */
-function EndpointBadge({ node }: { node: LevelNode }) {
-  const meta = node.meta as unknown as EndpointMeta;
-  if (!['http-route', 'server-action', 'realtime'].includes(meta.endpointKind)) return null;
-
-  // The verdict, when the atlas has one: the same word every other screen uses.
-  if (meta.access) {
-    const label =
-      meta.access.verdict === 'checked' && meta.access.check ? meta.access.check : ACCESS_LABELS[meta.access.verdict];
-    return (
-      <span className={`card-badge badge-${ACCESS_TONES[meta.access.verdict]}`} title={accessSentence(meta.access)}>
-        {label}
-      </span>
-    );
-  }
-  const guard = meta.guards[0];
-  if (!guard) {
-    // The exhaustive map, not a switch with a default: a door set aside with a reason
-    // used to fall through to the red "no auth check" — the false alarm — while the
-    // insights badge fell the other way, to "checked" (#161).
-    if (meta.open) {
-      return (
-        <span className={`card-badge badge-${OPEN_TONES[meta.open.kind]}`} title={meta.open.because ?? ''}>
-          {OPEN_LABELS[meta.open.kind]}
-        </span>
-      );
-    }
-    return <span className="card-badge badge-open">no auth check</span>;
-  }
-  const certain = meta.guards.some((g) => g.confidence === 'certain');
-  const name = guard.provider !== 'custom' ? guard.provider : guard.name;
-  return (
-    <span className={`card-badge badge-${certain ? 'protected' : 'likely'}`}>
-      {certain ? name : `likely · ${name}`}
-    </span>
-  );
-}
-
 function kindGlyph(node: LevelNode): string {
   switch (node.kind) {
     case 'module':
@@ -272,7 +228,7 @@ function subtitle(node: LevelNode): string {
   switch (node.kind) {
     case 'module': {
       const files = Number(node.meta.descendantFileCount ?? node.meta.fileCount ?? 0);
-      return `${files} ${files === 1 ? 'file' : 'files'} · ${zoneLabel(node.zone)}`;
+      return `${files} ${files === 1 ? 'file' : 'files'}`;
     }
     case 'file': {
       const fns = Number(node.meta.functionCount ?? 0);
@@ -321,6 +277,7 @@ function subtitle(node: LevelNode): string {
   }
 }
 
+/** Names a part of the app in older views that still describe files by their roles. */
 export function zoneLabel(zone: string): string {
   switch (zone) {
     case 'ui':

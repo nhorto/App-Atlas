@@ -211,6 +211,9 @@ export interface AtlasEdge {
 }
 
 export interface LevelNode extends AtlasNode {
+  mapMark?: import('../../src/model/map.js').MapMark;
+  plumbing?: boolean;
+  appPreview?: string[];
   childCount: number;
   drillable: boolean;
   outsideIn: number;
@@ -244,6 +247,7 @@ export interface OutsideFlow {
 /** A store, service or endpoint this level talks to, drawn beyond the boundary line. */
 export interface OutsideNeighbor {
   node: AtlasNode;
+  mapMark?: import('../../src/model/map.js').MapMark;
   flows: OutsideFlow[];
   total: number;
 }
@@ -267,8 +271,9 @@ export interface NeighborLink {
 
 export interface NodeView {
   node: AtlasNode;
+  mapMark?: import('../../src/model/map.js').MapMark;
   breadcrumb: AtlasNode[];
-  children: AtlasNode[];
+  children: (AtlasNode & { plumbing?: boolean })[];
   incoming: NeighborLink[];
   outgoing: NeighborLink[];
   incomingTotal: number;
@@ -791,6 +796,7 @@ export interface BoundaryCaptions {
 
 export interface BoundaryView {
   appName: string;
+  picture: import('../../src/model/map.js').MapPicture;
   archetype?: Archetype;
   captions: BoundaryCaptions;
   inputs: BoundaryCard[];

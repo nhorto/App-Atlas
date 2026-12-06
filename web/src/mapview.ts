@@ -1,18 +1,5 @@
-/**
- * @fileoverview What an arrow on the Map means, and what the Map is currently showing.
- *
- * Both halves live here for the same reason: the legend and the canvas must never be
- * able to disagree. Issue #90 was one arrow standing for four different relationships
- * with nothing on screen saying which — the kinds were computed, carried to the browser
- * and thrown away at the last step. So the drawing reads its colour, its arrowhead and
- * its label from this file, and the key beside the drawing reads the same words out of
- * the same list.
- *
- * The filtering half is issue #91: the legend looked like a filter in every mapping tool
- * anyone has used, and was not one. It is one now, which means something on screen has
- * to say what is being held back — hiding is fine, hiding silently is not.
- */
-import type { EdgeKind, LevelEdge, LevelNode, LevelView, OutsideNeighbor, Zone } from './types';
+/** @fileoverview Keeps file cards and their connections readable as a person drills into the map. */
+import type { EdgeKind, LevelEdge, LevelNode, LevelView, OutsideNeighbor } from './types';
 
 /**
  * The four relationships an arrow can stand for, collapsed to the three a reader has to
@@ -34,14 +21,8 @@ export interface ArrowStyle {
   head: 'start' | 'end' | 'both';
 }
 
-/**
- * Data edges are drawn in the data zone's own green, so an arrow that means "your
- * information moves along here" is the same colour as the boxes that hold it.
- */
-const INK = '#a89f8b';
-const INK_LIT = '#4a4436';
-const FLOW = '#7fa98f';
-const FLOW_LIT = '#2f7a53';
+const INK = 'var(--map-arrow)';
+const INK_LIT = 'var(--ink-soft)';
 
 /**
  * A read points at the code, not at the database.
@@ -66,24 +47,24 @@ export const ARROWS: ArrowStyle[] = [
     kind: 'reads',
     word: 'reads',
     means: 'data comes out of the thing at the blunt end',
-    stroke: FLOW,
-    strokeLit: FLOW_LIT,
+    stroke: INK,
+    strokeLit: INK_LIT,
     head: 'start',
   },
   {
     kind: 'writes',
     word: 'writes',
     means: 'data goes into the thing it points at',
-    stroke: FLOW,
-    strokeLit: FLOW_LIT,
+    stroke: INK,
+    strokeLit: INK_LIT,
     head: 'end',
   },
   {
     kind: 'both',
     word: 'reads and writes',
     means: 'data moves both ways',
-    stroke: FLOW,
-    strokeLit: FLOW_LIT,
+    stroke: INK,
+    strokeLit: INK_LIT,
     head: 'both',
   },
 ];
@@ -127,59 +108,71 @@ export function edgeLabel(kinds: EdgeKind[] | undefined, weight: number): string
   }
 }
 
-/** A zone the Map is holding back, and how many boxes at this level it costs. */
-export interface HiddenZone {
-  zone: Zone;
-  count: number;
+/** One labeled group of cards that will fit at a readable size. */
+export interface FilePage {
+  label: string;
+  nodes: LevelNode[];
 }
 
-/** One level, after the zone filter — exactly what the canvas is drawing. */
+/** The cards and connections visible on the current Files page. */
 export interface ShownLevel {
   levelId: string;
   nodes: LevelNode[];
   edges: LevelEdge[];
   outside: OutsideNeighbor[];
-  /** What the filter is holding back here, so the screen can say it out loud. */
-  hidden: HiddenZone[];
   hiddenTotal: number;
+  visibleCount: number;
+  pages: FilePage[];
+  pageIndex: number;
 }
 
-/**
- * Applies the zone filter to one level.
- *
- * Hiding a box hides every arrow that ended in it, which is the part that has to be said
- * rather than assumed: the counts the screen prints alongside are then describing
- * something other than the picture. `hidden` is what makes saying it possible.
- */
-export function filterLevel(level: LevelView, hiddenZones: Set<Zone>): ShownLevel {
-  const counts = new Map<Zone, number>();
-  const nodes = level.nodes.filter((node) => {
-    if (!hiddenZones.has(node.zone)) return true;
-    counts.set(node.zone, (counts.get(node.zone) ?? 0) + 1);
-    return false;
-  });
+const MAX_PAGE = 9;
+const PAGE_LABELS: Partial<Record<LevelNode['kind'], string>> = {
+  module: 'Folders', file: 'Files', function: 'Functions', type: 'Types',
+  endpoint: 'Doors', store: 'Data stores', service: 'Services',
+};
 
+function filePages(nodes: LevelNode[]): FilePage[] {
+  if (nodes.length <= MAX_PAGE) return [{ label: 'All', nodes }];
+  const byKind = new Map<LevelNode['kind'], LevelNode[]>();
+  for (const node of nodes) {
+    const group = byKind.get(node.kind) ?? [];
+    group.push(node);
+    byKind.set(node.kind, group);
+  }
+  const pages: FilePage[] = [];
+  for (const [kind, group] of byKind) {
+    const label = PAGE_LABELS[kind] ?? 'Other';
+    for (let start = 0; start < group.length; start += MAX_PAGE) {
+      const end = Math.min(start + MAX_PAGE, group.length);
+      pages.push({ label: group.length > MAX_PAGE ? `${label} ${start + 1}–${end}` : label, nodes: group.slice(start, end) });
+    }
+  }
+  return pages;
+}
+
+/** Hides plumbing, pages large folders by kind, and keeps connections only to visible cards. */
+export function filterLevel(level: LevelView, showAllFiles: boolean, page: number | null = null, focusId?: string | null): ShownLevel {
+  const files = level.nodes.filter((node) => node.kind !== 'zone');
+  const candidates = files.filter((node) => showAllFiles || !node.plumbing || node.id === focusId)
+    .map((node) => showAllFiles ? node : { ...node, preview: node.appPreview ?? node.preview });
+  const pages = filePages(candidates);
+  const focusPage = pages.findIndex((group) => group.nodes.some((node) => node.id === focusId));
+  const pageIndex = Math.max(0, Math.min(page ?? focusPage, pages.length - 1));
+  const nodes = pages[pageIndex].nodes;
   const visible = new Set(nodes.map((node) => node.id));
   const edges = level.edges.filter((edge) => visible.has(edge.fromId) && visible.has(edge.toId));
 
-  // A store the app still talks to stays on the far side of the membrane; it just loses
-  // the flows that came from a box no longer on screen. One with none left goes with them.
   const outside: OutsideNeighbor[] = [];
   for (const neighbor of level.outside) {
+    if (neighbor.node.kind === 'endpoint' && neighbor.node.meta.endpointKind === 'env') continue;
     const flows = neighbor.flows.filter((flow) => visible.has(flow.insideId));
     if (flows.length === 0) continue;
     outside.push({ ...neighbor, flows, total: flows.reduce((sum, flow) => sum + flow.weight, 0) });
   }
 
-  const hidden = [...counts.entries()].map(([zone, count]) => ({ zone, count }));
-  return {
-    levelId: level.levelId,
-    nodes,
-    edges,
-    outside,
-    hidden,
-    hiddenTotal: hidden.reduce((sum, entry) => sum + entry.count, 0),
-  };
+  return { levelId: level.levelId, nodes, edges, outside, hiddenTotal: files.length - candidates.length,
+    visibleCount: candidates.length, pages, pageIndex };
 }
 
 /**
