@@ -1,7 +1,7 @@
 /** @fileoverview Assembles Hono addresses and finds which middleware runs before each mounted handler. */
 import { makeEndpointId } from '../../model/types.js';
 import { joinHonoPath } from './hono.js';
-import type { HonoMount, HonoRegistration } from './hono.js';
+import type { HonoFactoryCall, HonoMount, HonoRegistration } from './hono.js';
 import type { GuardInfo } from '../../model/types.js';
 import type { BoundaryFinding, EndpointFinding, GuardFinding } from './types.js';
 
@@ -9,9 +9,11 @@ interface RouteStep {
   at: HonoRegistration;
   file: string;
   route: string;
+  unplaced?: boolean;
 }
 
 type Coverage = 'none' | 'some' | 'all';
+type Placement = HonoMount | HonoFactoryCall;
 
 function pathCoverage(pattern: string, route: string): Coverage {
   if (pattern === '/*' || pattern === route) return 'all';
@@ -44,41 +46,52 @@ const MAX_PLACEMENTS = 6;
 
 function mountPaths(
   step: RouteStep,
-  parents: Map<string, HonoMount[]>,
+  parents: Map<string, Placement[]>,
   steps: RouteStep[] = [],
 ): RouteStep[][] {
   if (steps.some((prior) => prior.at.router === step.at.router)) return [];
   const path = [...steps, step];
   const mounts = parents.get(step.at.router);
-  if (!mounts) return [path];
+  if (!mounts) return [step.at.local ? [...steps, { ...step, unplaced: true }] : path];
   const placements: RouteStep[][] = [];
   for (const mount of mounts) {
     // Hono copies the routes already registered on the child when .route() runs.
     if (step.file === mount.path && step.at.scope === mount.at.scope && step.at.offset >= mount.at.offset) continue;
-    const route = mount.prefix === null || step.route.startsWith('…')
+    const factory = mount.type === 'hono-factory-call' ? mount.template : undefined;
+    const prefix = mount.type === 'hono-mount' ? mount.prefix : '';
+    const route = prefix === null || step.route.startsWith('…')
       ? `…${step.route.replace(/^…/, '')}`
-      : joinHonoPath(mount.prefix, step.route);
-    placements.push(...mountPaths({ at: mount.at, file: mount.path, route }, parents, path));
+      : joinHonoPath(prefix, step.route);
+    // A registration in a branch or another function may never run before the
+    // factory hands its app back. Keep its address and checks undecided.
+    const unplaced = step.unplaced || (factory &&
+      (step.at.conditional || step.file !== factory.path || step.at.scope !== factory.scope));
+    placements.push(...mountPaths({ at: mount.at, file: mount.path, route, unplaced }, parents, path));
     if (placements.length > MAX_PLACEMENTS) return placements;
   }
   return placements;
 }
 
 /**
- * Resolves each mounted copy separately, so a check before one mount does not become
- * a check before the same app at a second address. The normal access pass still
- * interprets refusals, exceptions and steps it could not read.
+ * Resolves each fresh factory app and each mounted copy separately. A factory starts
+ * each app with the registrations in its body, and later registrations stay with the
+ * app they were made on. A local app without a known caller or mount has an unreadable
+ * address and gets no credit for a check.
  */
 export function composeHonoRoutes(findings: BoundaryFinding[]): BoundaryFinding[] {
-  const parents = new Map<string, HonoMount[]>();
+  const parents = new Map<string, Placement[]>();
   const middleware = new Map<string, GuardFinding[]>();
+  const instances = new Map<string, HonoFactoryCall>();
+  const inheritedFrom = new Map<GuardFinding, GuardFinding>();
   const doors: (EndpointFinding & { hono: HonoRegistration })[] = [];
   const rest: BoundaryFinding[] = [];
   for (const finding of findings) {
-    if (finding.type === 'hono-mount') {
-      const mounts = parents.get(finding.child) ?? [];
+    if (finding.type === 'hono-mount' || finding.type === 'hono-factory-call') {
+      const child = finding.type === 'hono-mount' ? finding.child : finding.template.router;
+      if (finding.type === 'hono-factory-call') instances.set(finding.at.router, finding);
+      const mounts = parents.get(child) ?? [];
       mounts.push(finding);
-      parents.set(finding.child, mounts);
+      parents.set(child, mounts);
     } else if (finding.type === 'guard' && finding.hono) {
       const guards = middleware.get(finding.hono.router) ?? [];
       guards.push(finding);
@@ -90,6 +103,28 @@ export function composeHonoRoutes(findings: BoundaryFinding[]): BoundaryFinding[
     }
   }
 
+  const guardsFor = (router: string, depth = 0): GuardFinding[] => {
+    const own = middleware.get(router) ?? [];
+    const instance = instances.get(router);
+    if (!instance || depth >= MAX_PLACEMENTS) return own;
+    // Internal middleware also runs before handlers added after the factory returns.
+    // Place it at the creation call so it cannot reach back into an earlier registration.
+    const inherited = guardsFor(instance.template.router, depth + 1).map((guard) => {
+      const conditional = instance.at.conditional || guard.hono!.conditional ||
+        guard.coversFrom?.path !== instance.template.path || guard.hono!.scope !== instance.template.scope;
+      const copy = {
+        ...guard, hono: { ...instance.at, conditional },
+        coversFrom: { path: instance.path, line: guard.coversFrom?.line ?? 1 },
+      };
+      inheritedFrom.set(copy, inheritedFrom.get(guard) ?? guard);
+      return copy;
+    });
+    const guards = [...own, ...inherited];
+    middleware.set(router, guards);
+    instances.delete(router);
+    return guards;
+  };
+
   const copies = new Map<string, { original: EndpointFinding; placed: EndpointFinding }[]>();
   const byGuard = new Map<GuardFinding, Map<string, number>>();
   for (const door of doors) {
@@ -97,7 +132,8 @@ export function composeHonoRoutes(findings: BoundaryFinding[]): BoundaryFinding[
     const placements = mountPaths(local, parents);
     const tooMany = placements.length > MAX_PLACEMENTS;
     for (const steps of tooMany ? [[{ ...local, route: `…${local.route.replace(/^…/, '')}` }]] : placements) {
-      const placed = steps.at(-1)!.route;
+      const final = steps.at(-1)!;
+      const placed = final.unplaced ? `…${final.route.replace(/^…/, '')}` : final.route;
       const unread = tooMany || placed.startsWith('…');
       const paths = !door.honoDispatch || unread ? [placed]
         : [...new Set(door.honoDispatch.filter((route) => pathCoverage(placed, route) === 'all'))];
@@ -106,7 +142,7 @@ export function composeHonoRoutes(findings: BoundaryFinding[]): BoundaryFinding[
         const key = unread ? `${name}\0${door.site.path}:${door.hono.offset}` : name;
         // The lookup establishes which addresses reach a branch, but the handler's
         // combined effects and checks would attribute every branch to every address.
-        const finding = door.honoDispatch ? {
+        const finding = door.honoDispatch || final.unplaced ? {
           ...door, handlerId: null, handlerFacts: undefined, handlerUnlinked: true,
           guards: [], firstCalls: [],
         } : door;
@@ -116,14 +152,19 @@ export function composeHonoRoutes(findings: BoundaryFinding[]): BoundaryFinding[
         copies.set(id, group);
         if (unread) continue;
 
+        const covering = new Map<GuardFinding, boolean>();
         for (const step of steps) {
-          for (const guard of middleware.get(step.at.router) ?? []) {
+          for (const guard of guardsFor(step.at.router)) {
             const coverage = middlewareCoverage(guard, step, route);
             if (coverage === 'none') continue;
-            const counts = byGuard.get(guard) ?? new Map();
-            counts.set(id, (counts.get(id) ?? 0) + Number(coverage === 'all'));
-            byGuard.set(guard, counts);
+            const original = inheritedFrom.get(guard) ?? guard;
+            covering.set(original, covering.get(original) === true || coverage === 'all');
           }
+        }
+        for (const [guard, covered] of covering) {
+          const counts = byGuard.get(guard) ?? new Map();
+          counts.set(id, (counts.get(id) ?? 0) + Number(covered));
+          byGuard.set(guard, counts);
         }
       }
     }

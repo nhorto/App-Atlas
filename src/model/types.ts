@@ -301,8 +301,9 @@ export interface GuardInfo {
   basis?: 'refusal' | 'library' | 'session-read' | 'name';
   /**
    * Where the refusal itself is, when it is not at `path:line` — `requirePerson(c)` is
-   * called in the handler, and the `throw new HttpError(401)` is in `auth.ts`. This is
-   * the receipt a reader is sent to.
+   * called in the handler, and the `throw new HttpError(401)` is in `auth.ts`.
+   * On an unverified Supabase session read, it points to the branch that uses the
+   * session so the other readers do not mistake that branch for a sign-in check.
    */
   refusal?: CodeSite;
 }

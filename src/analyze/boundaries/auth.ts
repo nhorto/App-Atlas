@@ -617,6 +617,8 @@ function routerMiddleware(call: CallExpression, dotted: string, ctx: DetectorCon
   const matchers = honoApp
     ? [honoApp.prefix === null || unreadPath ? '…' : joinHonoPath(honoApp.prefix, prefix ?? '*')]
     : [scopePath ? `${scopePath}/:path*` : '/:path*'];
+  const hono = Boolean(honoApp || /Hono/.test(ctx.locals.get(hostVar)?.callee ?? '') ||
+    (ctx.packages.has('hono') && !ctx.packages.has('express')));
   for (const arg of candidates) {
     const name = dottedName(Node.isCallExpression(arg) ? arg.getExpression() : arg);
     const target = Node.isCallExpression(arg) ? arg.getExpression() : arg;
@@ -626,11 +628,10 @@ function routerMiddleware(call: CallExpression, dotted: string, ctx: DetectorCon
     // from another site and lets a caller with no origin header straight through, so it
     // is not a check on who is calling.
     const fn = middlewareFunction(arg);
-    const gate = fn ? gateStop(fn) : null;
+    const gate = fn ? gateStop(fn, 1, hono) : null;
     if (gate) {
       // Express hands a middleware mounted at `/api` a `req.path` with `/api` taken off,
       // so the allow-list it reads is relative to the mount. Hono keeps the full path.
-      const hono = honoApp || /Hono/.test(ctx.locals.get(hostVar)?.callee ?? '') || (ctx.packages.has('hono') && !ctx.packages.has('express'));
       if (scopePath && !hono) {
         gate.allow = gate.allow.map((entry) => (entry.startsWith(`${scopePath}/`) ? entry : `${scopePath}${entry}`));
       }
@@ -689,6 +690,11 @@ function routerMiddleware(call: CallExpression, dotted: string, ctx: DetectorCon
       continue;
     }
     const guard = guardFromName(name, ctx, target);
+    // The general reader does not know which argument continues a Hono request.
+    if (hono && fn && guard?.basis === 'refusal') {
+      unreadStep();
+      continue;
+    }
     if (!guard) {
       // Named like a check and demonstrably not one. It reached every door this
       // registration covers, so those doors are told what stood in front of them rather

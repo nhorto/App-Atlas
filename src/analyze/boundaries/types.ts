@@ -21,7 +21,7 @@ import type {
 } from '../../model/types.js';
 import type { ProjectInfo, SourceFileRef } from '../project.js';
 import type { ProjectSignals } from '../signals.js';
-import type { HonoMount, HonoRegistration } from './hono.js';
+import type { HonoFactoryCall, HonoMount, HonoRegistration } from './hono.js';
 
 /** A door into the app. */
 export interface EndpointFinding {
@@ -845,6 +845,7 @@ export type BoundaryFinding =
   | RouterBuildFinding
   | RouterMountFinding
   | HonoMount
+  | HonoFactoryCall
   | RouterHandoffFinding
   | RouterGuardFinding
   | HandlerDecoratorFinding

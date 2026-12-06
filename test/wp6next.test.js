@@ -136,7 +136,7 @@ test('redirect-only actions are public, with the redirect as evidence', async (t
   }
 });
 
-test('a route refuses a missing session read through two project files, including after a cached edit', async (t) => {
+test('a route requires verified identity through two project files, including after a cached edit', async (t) => {
   const root = fixture(t, {
     'factory.ts': factory,
     'session.ts': session,
@@ -150,9 +150,23 @@ test('a route refuses a missing session read through two project files, includin
     `,
   });
   const first = (await doors(root, { cache: 'use' })).get('GET /manage').access;
-  assert.equal(first.verdict, 'checked');
-  assert.equal(first.receipt[0].path, 'app/manage/route.ts');
-  assert.match(first.receipt[0].snippet, /throw Error/);
+  assert.equal(first.verdict, 'unknown');
+  assert.match(first.reason, /without verifying who is calling/);
+  assert.equal(first.receipt[0].path, 'session.ts');
+  assert.equal(first.receipt[1].path, 'app/manage/route.ts');
+  write(root, 'session.ts', session.replace('getSession()', 'getUser()').replace('return data.session;', 'return data.user;'));
+  write(root, 'app/manage/route.ts', `
+    /** @fileoverview Shows the account only after verifying the signed-in user. */
+    import { readSession } from '../../session';
+    export async function GET() {
+      const user = await readSession();
+      if (!user) throw Error('Sign in first');
+      return Response.json({ id: user.id });
+    }
+  `);
+  const verified = (await doors(root, { cache: 'use' })).get('GET /manage').access;
+  assert.equal(verified.verdict, 'checked');
+  assert.match(verified.receipt[0].snippet, /throw Error/);
   write(root, 'factory.ts', `
     /** @fileoverview Substitutes anonymous demo data for account sessions. */
     export const createClient = () => ({ auth: { getSession: () => ({ data: { session: { user: {} } } }) } });
@@ -260,7 +274,6 @@ test('server actions prove refusal, including aliases and a catch that ends the 
   const all = await doors(root);
   for (const [name, snippet] of [
     ['checkout', /throw new Error/],
-    ['portal', /return go/],
     ['welcome', /status: 401/],
     ['settings', /throw new Error/],
   ]) {
@@ -269,9 +282,80 @@ test('server actions prove refusal, including aliases and a catch that ends the 
   }
   for (const name of [
     'softFail', 'catchDoesWork', 'promiseInsteadOfUser', 'priorWork', 'namesOnly',
-    'writeWhileThrowing', 'authObjectIsNotAUser', '/',
+    'writeWhileThrowing', 'authObjectIsNotAUser', 'portal', '/',
   ]) {
     assert.equal(all.get(name)?.access.verdict, 'unknown', name);
+  }
+});
+
+test('awaited helpers must verify the identity they use to refuse access', async (t) => {
+  const root = fixture(t, {
+    'auth.ts': `
+      /** @fileoverview Supplies three sign-in readers for the synthetic actions. */
+      import { createServerClient } from '@supabase/ssr';
+      import { cookies } from 'next/headers';
+      async function client() {
+        const jar = await cookies();
+        return createServerClient('url', 'key', { cookies: jar });
+      }
+      export async function requireSession() {
+        const supabase = await client();
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session) throw new Error('Sign in first');
+      }
+      export async function requireUser() {
+        const supabase = await client();
+        const { data: { user } } = await supabase.auth.getUser();
+        if (!user) throw new Error('Sign in first');
+      }
+      export async function requireClaims() {
+        const supabase = await client();
+        const { data: { claims } } = await supabase.auth.getClaims();
+        if (!claims?.sub) throw new Error('Sign in first');
+      }
+    `,
+    'app/actions.ts': `
+      /** @fileoverview Lets a signed-in caller submit changes through three test actions. */
+      'use server';
+      import { createServerClient } from '@supabase/ssr';
+      import { requireSession, requireUser, requireClaims } from '../auth';
+      export async function saveFromCookie() { await requireSession(); return 'saved'; }
+      export async function saveForUser() { await requireUser(); return 'saved'; }
+      export async function saveFromClaims() { await requireClaims(); return 'saved'; }
+      export async function verifyAfterCookie() {
+        const supabase = createServerClient('url', 'key', {});
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session) throw new Error('Sign in first');
+        await requireUser();
+        return 'saved';
+      }
+    `,
+    'app/settings/route.ts': `
+      /** @fileoverview Tests a session-based 401 that the general refusal reader can see. */
+      import { createServerClient } from '@supabase/ssr';
+      export async function POST() {
+        const supabase = createServerClient('url', 'key', {});
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session) return Response.json({}, { status: 401 });
+        return Response.json({ saved: true });
+      }
+      export async function PUT() {
+        const supabase = createServerClient('url', 'key', {});
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session) throw new UnauthorizedError();
+        return Response.json({ saved: true });
+      }
+    `,
+  });
+  const all = await doors(root);
+  for (const name of ['saveFromCookie', 'POST /settings', 'PUT /settings']) {
+    const access = all.get(name)?.access;
+    assert.equal(access?.verdict, 'unknown', name);
+    assert.match(access.reason, /without verifying who is calling/);
+    assert.match(access.receipt[0].snippet, /getSession/);
+  }
+  for (const name of ['saveForUser', 'saveFromClaims', 'verifyAfterCookie']) {
+    assert.equal(all.get(name)?.access.verdict, 'checked', name);
   }
 });
 

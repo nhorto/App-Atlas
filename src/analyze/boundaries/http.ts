@@ -42,9 +42,9 @@ import { nextIdentityRefusal, redirectOnlyAction } from './next-auth.js';
 import { nextMetadataAddress, nextMetadataDoor } from './next-metadata.js';
 import { inlineFunction, pinnedHandler } from './handlers.js';
 import { readHandler, routeLimits } from './handlerfacts.js';
-import { honoOpenApiRoute, honoRegistration, honoRouter, honoRouterKey, joinHonoPath } from './hono.js';
+import { honoFactoryCall, honoMountTargets, honoOpenApiRoute, honoRegistration, honoRouter, honoRouterKey, joinHonoPath } from './hono.js';
 import { honoDispatchAddresses } from './hono-dispatch.js';
-import { declarationStops, handlerFunction, middlewareStop, routeStops, stopAtTop, stopGuard } from './stops.js';
+import { declarationStops, handlerFunction, middlewareFunction, middlewareStop, routeStops, stopAtTop, stopGuard } from './stops.js';
 import type {
   ArgPosition,
   BoundaryDetector,
@@ -184,10 +184,17 @@ function appPage(ctx: DetectorContext, rest: string): void {
 }
 
 function nextHandlerStops(decl: Node, ctx: DetectorContext): ReturnType<typeof declarationStops> {
-  const stops = declarationStops(decl, ctx);
-  if (stops.guards.length) return stops;
   const refusal = nextIdentityRefusal(decl, ctx);
-  return refusal ? { ...stops, guards: [refusal] } : stops;
+  const stops = declarationStops(decl, ctx);
+  if (!refusal) return stops;
+  if (refusal.basis === 'refusal') return { ...stops, guards: [refusal] };
+  const rejected = stops.guards.filter((guard) =>
+    guard.refusal?.path === refusal.refusal?.path && guard.refusal?.line === refusal.refusal?.line);
+  return {
+    ...stops,
+    guards: [...stops.guards.filter((guard) => !rejected.includes(guard)), refusal],
+    notRefusing: [...(stops.notRefusing ?? []), ...rejected.map((guard) => guard.name)],
+  };
 }
 
 function pagesRouterFile(ctx: DetectorContext, rest: string): void {
@@ -358,6 +365,10 @@ export const nodeRoutesDetector: BoundaryDetector = {
   visit(node, ctx) {
     if (Node.isCallExpression(node)) {
       if (honoRouteCall(node, ctx)) return;
+      if (serverFrameworks(ctx).includes('Hono')) {
+        const instance = honoFactoryCall(node, ctx.project.root);
+        if (instance) ctx.emit(instance);
+      }
       routeCall(node, ctx);
       honoOnCall(node, ctx);
       fastifyRouteObject(node, ctx);
@@ -1252,7 +1263,7 @@ function routeCall(call: CallExpression, ctx: DetectorContext): void {
   const httpMethod = method === 'all' ? 'ANY' : method.toUpperCase();
   // The stop-the-caller rule: middleware that refuses, or a call at the top of the
   // handler whose function refuses (`requirePerson(c)` → `throw new HttpError(401)`).
-  const stops = routeStops(call, named ? 1 : 0, ctx);
+  const stops = routeStops(call, named ? 1 : 0, ctx, framework === 'Hono');
   const args = call.getArguments();
   const pin = pinnedHandler(args[args.length - 1], call, ctx);
   const facts = pin.handlerIsScope ? null : factsFor(args[args.length - 1], ctx);
@@ -1266,7 +1277,7 @@ function routeCall(call: CallExpression, ctx: DetectorContext): void {
     route,
     framework,
     writes: WRITE_METHODS.has(httpMethod),
-    guards: mergeStops(middlewareGuards(call, ctx), stops.guards),
+    guards: mergeStops(middlewareGuards(call, ctx, framework === 'Hono'), stops.guards),
     firstCalls: stops.firstCalls,
     ...(stops.notRefusing ? { firstCallsNotRefusing: stops.notRefusing } : {}),
     site: ctx.site(call, `${dotted}('${route}', …)`),
@@ -1328,19 +1339,21 @@ function honoRouteCall(call: CallExpression, ctx: DetectorContext): boolean {
   const [first, second] = call.getArguments();
   const unread = () => ctx.emit({ type: 'route-unread', framework: 'Hono', path: ctx.ref.relPath, line: call.getStartLineNumber() });
   if (kind === 'route') {
-    const child = honoRouter(second);
-    if (!child) {
+    const children = honoMountTargets(second);
+    if (!children.length) {
       unread();
       return true;
     }
     const prefix = exactConstantString(first);
-    ctx.emit({
-      type: 'hono-mount',
-      path: ctx.ref.relPath,
-      at,
-      child: honoRouterKey(child, ctx.project.root),
-      prefix: router.prefix === null || prefix === null ? null : joinHonoPath(router.prefix, prefix),
-    });
+    for (const child of children) {
+      ctx.emit({
+        type: 'hono-mount',
+        path: ctx.ref.relPath,
+        at,
+        child: honoRouterKey(child, ctx.project.root),
+        prefix: router.prefix === null || prefix === null ? null : joinHonoPath(router.prefix, prefix),
+      });
+    }
     return true;
   }
 
@@ -1366,7 +1379,7 @@ function honoRouteCall(call: CallExpression, ctx: DetectorContext): boolean {
     ? declarationStops(handlerFunction(handler) ?? call, ctx, true)
     : routeStops(call, pathIndex, ctx, true);
   for (const arg of config?.middleware ?? []) {
-    const check = middlewareStop(arg);
+    const check = middlewareStop(arg, true);
     if (check) stops.guards.push(stopGuard(check, ctx));
   }
   const pin = pinnedHandler(docs ? undefined : handler, call, ctx);
@@ -1385,7 +1398,7 @@ function honoRouteCall(call: CallExpression, ctx: DetectorContext): boolean {
         route,
         framework: 'Hono',
         writes: WRITE_METHODS.has(method),
-        guards: mergeStops(docs || openapi ? [] : middlewareGuards(call, ctx), stops.guards),
+        guards: mergeStops(docs || openapi ? [] : middlewareGuards(call, ctx, true), stops.guards),
         firstCalls: stops.firstCalls,
         ...('notRefusing' in stops && stops.notRefusing ? { firstCallsNotRefusing: stops.notRefusing } : {}),
         site: ctx.site(call, honoSiteLabel(callee, kind, path, first)),
@@ -1418,7 +1431,7 @@ function honoOnCall(call: CallExpression, ctx: DetectorContext): void {
   const methods = stringArray(argAt(call, 0)).map((m) => m.toUpperCase()).filter((m) => HTTP_METHODS.includes(m));
   const routes = stringArray(argAt(call, 1)).filter((r) => r.startsWith('/'));
   if (methods.length === 0 || routes.length === 0 || !handsOverAHandler(call, 1)) return;
-  const stops = routeStops(call, 1, ctx);
+  const stops = routeStops(call, 1, ctx, true);
   const args = call.getArguments();
   const pin = pinnedHandler(args[args.length - 1], call, ctx);
   const facts = pin.handlerIsScope ? null : factsFor(args[args.length - 1], ctx);
@@ -1433,7 +1446,7 @@ function honoOnCall(call: CallExpression, ctx: DetectorContext): void {
         route,
         framework: 'Hono',
         writes: WRITE_METHODS.has(method),
-        guards: mergeStops(middlewareGuards(call, ctx), stops.guards),
+        guards: mergeStops(middlewareGuards(call, ctx, true), stops.guards),
         firstCalls: stops.firstCalls,
         ...(stops.notRefusing ? { firstCallsNotRefusing: stops.notRefusing } : {}),
         site: ctx.site(call, `${dotted}(…, '${route}', …)`),
@@ -2119,12 +2132,13 @@ function mergeStops(named: GuardInfo[], stops: GuardInfo[]): GuardInfo[] {
   return out;
 }
 
-function middlewareGuards(call: CallExpression, ctx: DetectorContext): GuardInfo[] {
+function middlewareGuards(call: CallExpression, ctx: DetectorContext, hono = false): GuardInfo[] {
   const guards: GuardInfo[] = [];
   for (const arg of call.getArguments().slice(1, -1)) {
     const name = dottedName(Node.isCallExpression(arg) ? arg.getExpression() : arg);
     if (!name) continue;
     const guard = guardFromName(name, ctx, Node.isCallExpression(arg) ? arg.getExpression() : arg);
+    if (hono && guard?.basis === 'refusal' && middlewareFunction(arg)) continue; // Read by routeStops with the continuation binding.
     if (guard) guards.push({ ...guardAt(guard, call.getStartLineNumber()), how: 'middleware' });
   }
   return guards;
