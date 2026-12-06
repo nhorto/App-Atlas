@@ -176,7 +176,9 @@ function problemEvidence(problem, matches, atlas) {
     return atlas.nodes.some((node) => (!table || table === node.name) &&
       node.meta?.writableEntitlements?.some((finding) => finding.receipt.some(at)));
   }
-  if (question === 3) return (atlas.meta?.secretFindings ?? []).some(at);
+  // A key sent to the browser is a trace (where it is read, where it leaves, the door);
+  // the sheet may point at any line of it.
+  if (question === 3) return (atlas.meta?.secretFindings ?? []).some((finding) => at(finding) || (finding.trace ?? []).some(at));
   if (question === 1 || kind === 'idor') return atDoor.length > 0;
   if (question === 5) return atDoor.some(({ found }) => found.nodes.some(({ meta }) => meta.endpointKind === 'webhook'));
   if (question === 4 && service) {
@@ -460,7 +462,17 @@ function scoreRepo(repo, sheet, cache, cli, buildReport) {
     const scopeFile = path.join(dir, '.app-atlas', 'scopes.json');
     if (!existsSync(scopeFile)) {
       const atlas = readJson(out);
-      return withRates(scoreAtlas(sheet, atlas, reportOf(atlas, buildReport)));
+      // One app of a monorepo (`scope`) writes its paths from the app's folder, while the
+      // sheet's lines are from the repo root: rebase the evidence a sheet line is matched
+      // against (secret findings and report receipts), and nothing else — ids stay as they are.
+      const prefix = path.relative(realpathSync(dir), realpathSync(atlas.meta.root)).split(path.sep).join('/');
+      if (!prefix || prefix.startsWith('..')) return withRates(scoreAtlas(sheet, atlas, reportOf(atlas, buildReport)));
+      const report = reportOf(atlas, buildReport);
+      const rebase = (site) => ({ ...site, path: path.posix.join(prefix, site.path) });
+      const scoped = { ...atlas, meta: { ...atlas.meta, secretFindings: (atlas.meta.secretFindings ?? [])
+        .map((finding) => ({ ...rebase(finding), ...(finding.trace ? { trace: finding.trace.map(rebase) } : {}) })) } };
+      report.items = report.items.map((item) => ({ ...item, receipt: item.receipt.map(rebase) }));
+      return withRates(scoreAtlas(sheet, scoped, report));
     }
     if (repo.scope) throw new Error('The scope matches multiple packages. Use a unique scope ID.');
     if (/^\s*! /m.test(output)) throw new Error('App Atlas reported a workspace package analysis failure.');
@@ -486,7 +498,8 @@ function readWorkspaceAtlas(dir, scopes) {
     const rebase = (file) => file ? path.posix.join(scope.dir, file) : file;
     const rebaseSite = (site) => ({ ...site, path: rebase(site.path) });
     combined.meta ??= { ...atlas.meta, secretFindings: [] };
-    combined.meta.secretFindings.push(...(atlas.meta.secretFindings ?? []).map(rebaseSite));
+    combined.meta.secretFindings.push(...(atlas.meta.secretFindings ?? [])
+      .map((finding) => ({ ...rebaseSite(finding), ...(finding.trace ? { trace: finding.trace.map(rebaseSite) } : {}) })));
     for (const node of atlas.nodes) {
       const meta = { ...node.meta };
       if (meta.sites) meta.sites = meta.sites.map(rebaseSite);
