@@ -5,7 +5,9 @@
  * have to happen before any import of ours — the Node floor and Node's own SQLite
  * warning. Nothing here may be imported statically from there.
  *
- * Six ways in, all doing the least surprising thing:
+ * Eight ways in, all doing the least surprising thing:
+ *   app-atlas check [dir]    the report: is anything wrong, how App Atlas knows, what to do
+ *   app-atlas intend <item>  record that something in the report is intended
  *   app-atlas [dir]          analyze, then open the map
  *   app-atlas analyze [dir]  analyze only
  *   app-atlas serve [dir]    open the map from a previous analysis
@@ -50,6 +52,7 @@ import { atlasDbPath, atlasJsonPath, loadAtlas, persistAtlas, readScopes, scopes
 import { startServer } from './server/index.js';
 import type { ScopeAtlas, ServerHandle } from './server/index.js';
 import { watchProject } from './watch.js';
+import { runCheck, runIntend, type Analyzed, type CheckDeps } from './check/command.js';
 
 interface SharedOptions {
   port: string;
@@ -90,6 +93,39 @@ const CACHE_IGNORE_NOTE = '  cache    .app-atlas/ has its own .gitignore for gen
 // `--json`, `-q`). Without this, commander treats the shared ones as global and
 // `app-atlas serve . --port 5000` silently keeps the default.
 program.enablePositionalOptions();
+
+// `check` is registered first so it leads `--help`: it is the command to run first.
+program
+  .command('check')
+  .description('the report: is anything wrong, what exactly and how App Atlas knows, what to do (start here)')
+  .argument('[dir]', 'project directory', '.')
+  .option('--json', 'print the report as JSON')
+  .option('--prompt <n|id>', "print one item's fix prompt, ready to paste into your agent")
+  .option('--fail-on <what>', 'exit 1 on: problem, couldnt-tell or never', 'problem')
+  .option('--since <git-ref>', 'also analyze that commit and say what is new, what is fixed and what it can no longer tell')
+  .option('--all', "list every problem and every couldn't-tell, not just the ones to look at first")
+  .option('--open', 'open the report in the browser too')
+  .option('--scope <name>', 'in a monorepo, check only this app')
+  .option('-p, --port <number>', 'port for the browser, with --open', '4477')
+  .addHelpText('after', '\nExit codes: 0 nothing to act on · 1 the --fail-on condition was met · 2 App Atlas could not answer.\n' +
+    'With --since, --fail-on counts only what is new since that commit.')
+  .action(async (dir: string, options: { json?: boolean; prompt?: string; failOn?: string; since?: string; open?: boolean; all?: boolean; scope?: string; port?: string }) => {
+    process.exitCode = await runCheck(dir, options, checkDeps(options.port));
+  });
+
+program
+  .command('intend')
+  .description('record in atlas.json that something the report raised is intended, then check again')
+  .argument('[item]', 'an item number or id from `check`, a door ("POST /api/demo") or "<name> table"')
+  .option('--reason <why>', 'why it is intended — what a reader sees instead of the warning')
+  .option('--guard <name>', "record a function as one of this project's checks (requireTeam)")
+  .option('--public <pattern>', 'record an address as public on purpose (/api/public/*)')
+  .option('--table <name>', 'record a table as shared on purpose')
+  .option('-C, --dir <dir>', 'project directory', '.')
+  .option('--scope <name>', 'in a monorepo, the app it is about')
+  .action(async (item: string | undefined, options: { reason?: string; guard?: string; public?: string; table?: string; dir: string; scope?: string }) => {
+    process.exitCode = await runIntend(options.dir, item, options, checkDeps());
+  });
 
 withAiOptions(
   program
@@ -223,6 +259,48 @@ program
     console.log(pc.dim(`    Read ${path.basename(target)} before changing code. It is the map of ${subject}.`));
     console.log('');
   });
+
+/**
+ * What `check` and `intend` need from this file: the same analysis pipeline as `analyze`
+ * (cache reused, AI never called, nothing printed but a progress line on a terminal's
+ * stderr), and `serve` for `--open`.
+ */
+function checkDeps(port = '4477'): CheckDeps {
+  const options: SharedOptions = { port, open: true, refs: true, maxFiles: '5000', quiet: true, ai: false };
+  return {
+    tty: Boolean(process.stdout.isTTY),
+    width: process.stdout.columns,
+    out: (text) => process.stdout.write(text),
+    err: (text) => process.stderr.write(`${text}\n`),
+    analyze: async (dir, scope) => {
+      const root = path.resolve(dir);
+      if (process.stderr.isTTY) process.stderr.write(pc.dim(`Reading ${root}…\n`));
+      const { atlas, scopes } = await runAnalysis(dir, { ...options, scope });
+      if (scopes.length === 0) return { kind: 'app', root: atlas.meta.root, atlas };
+      // Every app the workspace lists, so one that failed is said rather than left out.
+      const { scopes: found, repository } = await findWorkspace(root);
+      const listed = repository ? [...found, repository] : found;
+      const done = new Map(scopes.map(({ scope: s, atlas: a }) => [s.id, a]));
+      return {
+        kind: 'workspace',
+        root,
+        name: path.basename(root),
+        apps: listed.map((s) => ({
+          id: s.id, name: s.name, dir: s.dir, atlas: done.get(s.id) ?? null,
+          ...(done.has(s.id) ? {} : { reason: 'the analysis failed; run `app-atlas analyze` to see why' }),
+        })),
+      };
+    },
+    serve: async (dir: string, analyzed: Analyzed) => {
+      const scopes: ScopeAtlas[] = analyzed.kind === 'workspace'
+        ? analyzed.apps.flatMap((app) => (app.atlas ? [{ scope: { id: app.id, name: app.name, dir: app.dir, kind: 'app' as const }, atlas: app.atlas }] : []))
+        : [];
+      const atlas = analyzed.kind === 'app' ? analyzed.atlas : scopes[0]?.atlas;
+      if (!atlas) return;
+      await runServer(dir, atlas, scopes, { ...options, open: true });
+    },
+  };
+}
 
 function missingAnalysis(root: string): void {
   console.error(pc.red(`No atlas found in ${pc.bold(root)}.`));
