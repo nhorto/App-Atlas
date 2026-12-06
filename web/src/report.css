@@ -127,8 +127,7 @@
   min-width: 0;
 }
 
-.report-card,
-.report-recorded {
+.report-card {
   min-width: 0;
   background: var(--surface);
   border: 1px solid var(--line);
@@ -281,8 +280,34 @@
 }
 
 .report-recorded {
-  display: grid;
-  align-items: center;
+  display: flex;
+  align-items: end;
+}
+
+/* Start at the height of the form the reader just saved, then make room for the
+   next finding without moving the rest of the page in the save's first frame. */
+.report-recorded.is-settling {
+  animation: report-recorded-settle 220ms ease-out 350ms backwards;
+}
+
+@keyframes report-recorded-settle {
+  from { min-height: var(--recorded-height); }
+  to { min-height: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .report-recorded.is-settling {
+    animation: none;
+    min-height: var(--recorded-height);
+  }
+}
+
+.report-recorded-note {
+  width: 100%;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
 }
 
 .report-load-error {
@@ -396,7 +421,7 @@ details[open] > summary.report-row {
 }
 
 .atlas-shell :is(button, summary, input):focus-visible,
-.report-recorded:focus-visible {
+.report-recorded-note:focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: -2px;
 }
@@ -412,6 +437,10 @@ details[open] > summary.report-row {
   .atlas-shell .brand {
     height: 43px;
     flex: 1;
+  }
+
+  .atlas-shell.atlas-reading .brand {
+    display: flex;
   }
 
   .atlas-shell .tabs {
@@ -435,6 +464,20 @@ details[open] > summary.report-row {
     padding-top: 22px;
   }
 
+  .report-headline-detail {
+    display: block;
+    margin-top: 5px;
+    font-family: var(--font);
+    font-weight: 500;
+    font-size: 1rem;
+    line-height: 1.45;
+    color: var(--ink-soft);
+  }
+
+  .report-headline-divider {
+    display: none;
+  }
+
   .report-row {
     grid-template-columns: 1.1rem minmax(0, 1fr) auto 0.55rem;
     grid-template-areas: 'number question question arrow' '. chip chip .' '. answer answer .';
@@ -447,8 +490,13 @@ details[open] > summary.report-row {
     padding-inline: 0;
   }
 
+  .report-actions {
+    gap: 6px;
+  }
+
   .report-actions button {
     min-height: 38px;
+    padding-inline: 8px;
   }
 }
 

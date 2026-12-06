@@ -2,7 +2,7 @@
  * @fileoverview Answers the six launch questions, with the evidence and next action
  * beside each finding. Records the owner's intent without interrupting their reading.
  */
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { fetchReceiptSource, saveIntent } from '../api';
 import type { QuestionStatus, ReceiptLine, Report, ReportItem, SourceSlice } from '../types';
 import '../report.css';
@@ -96,14 +96,20 @@ export function ReportScreen({ report: liveReport, noDoors, onReport, onShow }: 
   }
 
   const checked = new Date(report.generatedAt);
+  const [headline, ...headlineDetails] = report.headline.split(' · ');
   return (
     <div className="report" ref={screen}>
       <header className="report-heading" ref={heading} style={{ minHeight: headingMinimum || undefined }}>
         <p className="report-byline">{report.app} <span aria-hidden="true">·</span> Checked{' '}
           <time dateTime={report.generatedAt}>{checked.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</time>
         </p>
-        <h1>{report.headline}</h1>
-        {noDoors && report.questions[0]?.status === 'no-verdict' ? <p>App Atlas didn’t find any ways into this app.</p> : null}
+        <h1 aria-label={report.headline}>
+          {headline}
+          {headlineDetails.map((part) => (
+            <span key={part} className="report-headline-detail"><span className="report-headline-divider"> · </span>{part}</span>
+          ))}
+        </h1>
+        {noDoors && report.questions[0]?.status !== 'not-applicable' ? <p>App Atlas didn’t find any ways into this app.</p> : null}
       </header>
 
       <section aria-labelledby="report-look">
@@ -172,8 +178,9 @@ function RecordedNotice({ height, focus }: { height: number | undefined; focus: 
   }, [focus]);
 
   return (
-    <div className="report-recorded" style={{ minHeight: height }} ref={notice} tabIndex={-1} role="status">
-      Recorded in atlas.json
+    <div className={height ? 'report-recorded is-settling' : 'report-recorded'}
+      style={height ? { '--recorded-height': `${height}px` } as CSSProperties : undefined}>
+      <div className="report-recorded-note" ref={notice} tabIndex={-1} role="status">Recorded in atlas.json</div>
     </div>
   );
 }

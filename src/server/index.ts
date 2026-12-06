@@ -262,7 +262,8 @@ function listen(server: http.Server, host: string, preferred: number): Promise<n
       server.once('error', onError);
       server.listen(port, host, () => {
         server.removeListener('error', onError);
-        resolve(port);
+        const address = server.address();
+        resolve(address && typeof address !== 'string' ? address.port : port);
       });
     };
     tryPort(preferred);

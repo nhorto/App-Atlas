@@ -1176,7 +1176,7 @@ function AtlasApp() {
         ) : null}
       </main>
 
-      {showPanel && view !== 'report' && view !== 'changes' ? (
+      {showPanel ? (
         <DetailPanel
           detail={detail}
           overview={overview}

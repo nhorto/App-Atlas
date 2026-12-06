@@ -972,11 +972,11 @@ export interface IntentAction {
 
 /** One line under a question. */
 export interface ReportItem {
-  /** Stable across runs while the thing it is about exists: `strangers:POST /api/favorite`. */
+  /** Stable across runs while the thing it is about exists: `strangers:POST /api/demo`. */
   id: string;
   question: QuestionId;
   kind: ItemKind;
-  /** What it is about, short: `POST /api/favorite`, `tasks table`, `STRIPE_SECRET_KEY`. */
+  /** What it is about, short: `POST /api/demo`, `tasks table`, `STRIPE_SECRET_KEY`. */
   title: string;
   /** The finding in one or two plain sentences — the stranger sentence, a table rule, a gap. */
   sentence: string;
