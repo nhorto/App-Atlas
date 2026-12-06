@@ -378,6 +378,26 @@ function calledRefusal(statement: Node, hops: number): ReturnType<typeof refusal
 }
 
 /**
+ * Finds actions that only send the caller to a page. The destination must be
+ * literal or a plain argument, with no lookup, formatting call or other work.
+ */
+export function redirectOnlyAction(fn: Node): Node | undefined {
+  if (!Node.isFunctionDeclaration(fn) && !Node.isArrowFunction(fn) && !Node.isFunctionExpression(fn)) return undefined;
+  const parameters = fn.getParameters();
+  if (parameters.some((param) => param.getInitializer() || !Node.isIdentifier(param.getNameNode()))) return undefined;
+  const body = statements(fn)?.filter((step) =>
+    !Node.isExpressionStatement(step) || literalString(step.getExpression()) !== 'use server');
+  if (body?.length !== 1) return undefined;
+  const [step] = body;
+  const expr = Node.isReturnStatement(step) || Node.isExpressionStatement(step) ? step.getExpression() : step;
+  if (!expr || !Node.isCallExpression(expr) || !imported(expr.getExpression(), 'next/navigation', 'redirect')) return undefined;
+  const [target] = expr.getArguments();
+  if (!target || expr.getArguments().length !== 1) return undefined;
+  if (literalString(target) !== null || parameters.some((param) => declarationOf(target) === param)) return step;
+  return undefined;
+}
+
+/**
  * Finds where a Next.js page, route or action stops a signed-out caller before
  * its work begins. Follows early awaited helpers and links to the actual refusal.
  */

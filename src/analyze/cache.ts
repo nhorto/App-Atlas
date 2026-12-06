@@ -48,11 +48,12 @@ export interface CachePlan {
  * same tool version — so a cache from before the change is read again rather than
  * restored without them. `stops-1` is the stop-the-caller rule (Week 1);
  * `supabase-functions-1` adds Supabase table rules and edge-function checks; `next-2`
- * adds Next.js identity and metadata findings; `handlers-1` gives inline route handlers
+ * adds Next.js identity and metadata findings; `next-3` reads awaited sign-in
+ * helpers and redirect-only actions. `handlers-1` gives inline route handlers
  * their own box and points doors at named handlers in other files (Week 2).
  * `type-only-1` lets the file map hide files that only declare types.
  */
-const DETECTION_REVISION = 'supabase-functions-1+next-2+handlers-1+type-only-1';
+const DETECTION_REVISION = 'supabase-functions-1+next-3+handlers-1+type-only-1';
 
 /** A shared key for project settings that can change the findings in any cached file. */
 export function fingerprintProject(project: ProjectInfo, toolVersion: string, options: PluginOptions): string {

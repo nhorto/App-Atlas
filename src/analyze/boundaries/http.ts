@@ -37,7 +37,7 @@ import {
 } from './ast.js';
 import { unreadHead } from './address.js';
 import { guardAt, guardFromName } from './auth.js';
-import { nextIdentityRefusal } from './next-auth.js';
+import { nextIdentityRefusal, redirectOnlyAction } from './next-auth.js';
 import { nextMetadataAddress, nextMetadataDoor } from './next-metadata.js';
 import { inlineFunction, pinnedHandler } from './handlers.js';
 import { readHandler, routeLimits } from './handlerfacts.js';
@@ -223,6 +223,7 @@ function serverActions(ctx: DetectorContext): void {
     if (!fileLevel && !hasDirective(fn, 'use server')) continue;
     const name = fn.getName() ?? 'default';
     const refusal = nextIdentityRefusal(fn, ctx);
+    const redirect = redirectOnlyAction(fn);
     ctx.emit({
       type: 'endpoint',
       endpointKind: 'server-action',
@@ -231,9 +232,10 @@ function serverActions(ctx: DetectorContext): void {
       method: 'ACTION',
       route: null,
       framework: 'Next.js',
-      writes: true,
+      writes: !redirect,
+      ...(redirect ? { declaredPublic: true } : {}),
       guards: refusal ? [refusal] : [],
-      site: ctx.site(fn, `${name}()`),
+      site: redirect ? ctx.site(redirect) : ctx.site(fn, `${name}()`),
       handlerId: ctx.enclosing(fn),
     });
   }
@@ -244,6 +246,7 @@ function serverActions(ctx: DetectorContext): void {
     if (!decl.getVariableStatement()?.isExported()) continue;
     if (!fileLevel && !hasDirective(init, 'use server')) continue;
     const refusal = nextIdentityRefusal(decl, ctx);
+    const redirect = redirectOnlyAction(init);
     ctx.emit({
       type: 'endpoint',
       endpointKind: 'server-action',
@@ -252,9 +255,10 @@ function serverActions(ctx: DetectorContext): void {
       method: 'ACTION',
       route: null,
       framework: 'Next.js',
-      writes: true,
+      writes: !redirect,
+      ...(redirect ? { declaredPublic: true } : {}),
       guards: refusal ? [refusal] : [],
-      site: ctx.site(decl, `${decl.getName()}()`),
+      site: redirect ? ctx.site(redirect) : ctx.site(decl, `${decl.getName()}()`),
       handlerId: ctx.enclosing(decl),
     });
   }
