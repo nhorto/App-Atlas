@@ -12,6 +12,8 @@ import type {
   ExplainResult,
   FlowView,
   InsightsView,
+  IntentAction,
+  Report,
   LevelView,
   NodeView,
   OverviewView,
@@ -49,6 +51,21 @@ async function get<T>(path: string): Promise<T> {
 export async function fetchScopes(): Promise<ScopeInfo[]> {
   const { scopes } = await get<{ scopes: ScopeInfo[] }>('/api/scopes');
   return scopes;
+}
+
+/** Reads the six questions and their evidence for the currently selected app. */
+export function fetchReport(): Promise<Report> {
+  return get<Report>('/api/report');
+}
+
+/** Records the owner's reason and returns the report from the completed recheck. */
+export function saveIntent(action: IntentAction): Promise<Report> {
+  return post<Report>('/api/intent', { action });
+}
+
+/** Opens the code at a cited location, which can differ from the thing shown on the Map. */
+export function fetchReceiptSource(itemId: string, index: number): Promise<SourceSlice> {
+  return get<SourceSlice>(`/api/source?item=${encodeURIComponent(itemId)}&receipt=${index}`);
 }
 
 export function fetchOverview(): Promise<OverviewView> {
@@ -99,12 +116,11 @@ export function fetchFlow(id: string): Promise<FlowView> {
 /**
  * A pasted error, matched to files and walked back to the doors.
  *
- * The only request here that sends something rather than asking for something, so it
- * is the only one that posts. The paste never leaves this machine: the server is on
+ * The paste never leaves this machine: the server is on
  * loopback and nothing in this path calls out.
  */
 export function traceError(trace: string): Promise<ErrorTraceResult> {
-  return post<ErrorTraceResult>('/api/trace', trace);
+  return post<ErrorTraceResult>('/api/trace', { trace });
 }
 
 /**
@@ -117,13 +133,13 @@ export function fetchTraceExample(): Promise<ExampleTrace | null> {
   return get<ExampleTrace | null>('/api/trace/example');
 }
 
-/** The only shape of request here that sends something rather than asking for it. */
-async function post<T>(path: string, trace: string): Promise<T> {
+/** Sends a small JSON request to the local server. */
+async function post<T>(path: string, body: object): Promise<T> {
   const url = currentScope ? `${path}?scope=${encodeURIComponent(currentScope)}` : path;
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json' },
-    body: JSON.stringify({ trace }),
+    body: JSON.stringify(body),
   });
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
@@ -139,12 +155,12 @@ async function post<T>(path: string, trace: string): Promise<T> {
  * itself, so what the model is shown is what the compiler found.
  */
 export function explainTrace(trace: string): Promise<ErrorWords> {
-  return post<ErrorWords>('/api/trace/explain', trace);
+  return post<ErrorWords>('/api/trace/explain', { trace });
 }
 
 /** Where to start when the paste had no frames in it — real nodes, chosen from a search. */
 export function suggestStart(description: string): Promise<StartingPoints> {
-  return post<StartingPoints>('/api/trace/start', description);
+  return post<StartingPoints>('/api/trace/start', { trace: description });
 }
 
 /** The code behind one walkthrough step, read from disk when the step is reached. */

@@ -24,11 +24,14 @@ interface Props {
   /** Select something, which fills the detail panel beside this screen. */
   onSelect: (id: string) => void;
   selectedId: string | null;
+  /** The way in chosen on the Report, when opening Trace directly. */
+  initialDoorId?: string | null;
   /** False under --no-ai, which hides the one button on this tab that costs anything. */
   aiEnabled: boolean;
 }
 
-export function TraceScreen({ onReveal, onSelect, selectedId, aiEnabled }: Props) {
+/** Follows one way into the app or works back from a pasted error. */
+export function TraceScreen({ onReveal, onSelect, selectedId, aiEnabled, initialDoorId }: Props) {
   const [doors, setDoors] = useState<DoorList | null>(null);
   const [doorId, setDoorId] = useState<string | null>(null);
   const [flow, setFlow] = useState<FlowView | null>(null);
@@ -58,13 +61,14 @@ export function TraceScreen({ onReveal, onSelect, selectedId, aiEnabled }: Props
         // Land on something rather than an empty stage: the first door that has code
         // behind it shows what this screen is for, and an unanswered one does not.
         const first = list.groups.flatMap((group) => group.doors).find((door) => door.answered);
-        setDoorId((current) => current ?? first?.id ?? null);
+        const requested = list.groups.flatMap((group) => group.doors).find((door) => door.id === initialDoorId);
+        setDoorId((current) => current ?? requested?.id ?? first?.id ?? null);
       })
       .catch((problem: Error) => !stale && setError(problem.message));
     return () => {
       stale = true;
     };
-  }, []);
+  }, [initialDoorId]);
 
   useEffect(() => {
     if (!doorId) return;
@@ -205,6 +209,8 @@ function Flow({
   onReveal: (id: string) => void;
   onSelect: (id: string) => void;
   selectedId: string | null;
+  /** The way in chosen on the Report, when opening Trace directly. */
+  initialDoorId?: string | null;
 }) {
   const hops = useMemo(() => byHop(flow.stops), [flow.stops]);
 

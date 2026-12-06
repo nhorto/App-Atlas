@@ -1,0 +1,311 @@
+/**
+ * @fileoverview Answers the six launch questions, with the evidence and next action
+ * beside each finding. Records the owner's intent without interrupting their reading.
+ */
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { fetchReceiptSource, saveIntent } from '../api';
+import type { QuestionStatus, ReceiptLine, Report, ReportItem, SourceSlice } from '../types';
+import '../report.css';
+
+const STATUS: Record<QuestionStatus, string> = {
+  problem: 'Problem',
+  'couldnt-tell': 'Couldn’t tell',
+  fine: 'No issue found',
+  'not-applicable': 'Doesn’t apply',
+  'no-verdict': 'Not answered',
+  info: 'For reference',
+};
+
+interface Props {
+  report: Report;
+  noDoors: boolean;
+  onReport: (report: Report) => void;
+  onShow: (id: string) => Promise<void>;
+}
+
+interface Recorded {
+  item: ReportItem;
+  featuredIndex: number;
+  questionIndex: number;
+  heights: Map<string, number>;
+  focusSlot: string | undefined;
+}
+
+/** Shows what App Atlas found, what it couldn't tell, and what the reader can do next. */
+export function ReportScreen({ report: liveReport, noDoors, onReport, onShow }: Props) {
+  const screen = useRef<HTMLDivElement>(null);
+  const [recorded, setRecorded] = useState<Recorded[]>([]);
+  // The server also sends a live update after saving. Keep the old cards mounted
+  // until the save returns so the confirmation can take their place in one render.
+  const [pending, setPending] = useState<Report | null>(null);
+  const report = pending ?? liveReport;
+  const heading = useRef<HTMLElement>(null);
+  const [headingMinimum, setHeadingMinimum] = useState(0);
+  const [hadMore, setHadMore] = useState(false);
+  const items = new Map(report.questions.flatMap((question) => question.items.map((item) => [item.id, item] as const)));
+  const completed = recorded.filter(({ item }) => !items.has(item.id));
+
+  const featured = report.lookAtThis.flatMap((id) => {
+    const item = items.get(id);
+    return item ? [item] : [];
+  });
+  const featuredSlots: (ReportItem | Recorded)[] = [...featured];
+  for (const note of completed.filter((entry) => entry.featuredIndex >= 0).sort((a, b) => a.featuredIndex - b.featuredIndex)) {
+    featuredSlots.splice(note.featuredIndex, 0, note);
+  }
+  const top = featuredSlots.slice(0, 5);
+  const more = report.problemCount - top.filter((slot) => !('item' in slot)).length;
+
+  async function record(item: ReportItem, reason: string) {
+    if (!item.intent) return;
+    const heights = new Map<string, number>();
+    let focusSlot: string | undefined;
+    for (const card of screen.current?.querySelectorAll<HTMLElement>('[data-report-item]') ?? []) {
+      if (card.dataset.reportItem !== item.id || !card.dataset.reportSlot) continue;
+      heights.set(card.dataset.reportSlot, card.getBoundingClientRect().height);
+      if (card.contains(document.activeElement)) focusSlot = card.dataset.reportSlot;
+    }
+    const question = report.questions.find((one) => one.id === item.question);
+    const note = {
+      item,
+      featuredIndex: top.findIndex((slot) => !('item' in slot) && slot.id === item.id),
+      questionIndex: question?.items.findIndex((one) => one.id === item.id) ?? 0,
+      heights,
+      focusSlot,
+    };
+    const height = heading.current?.getBoundingClientRect().height ?? 0;
+    setPending(report);
+    try {
+      const next = await saveIntent({ ...item.intent, reason });
+      setHeadingMinimum(height);
+      if (more > 0) setHadMore(true);
+      setRecorded((current) => [...current.filter((entry) => entry.item.id !== item.id), note]);
+      onReport(next);
+    } finally {
+      setPending(null);
+    }
+  }
+
+  function show(slot: ReportItem | Recorded, location: string, label?: string) {
+    return 'item' in slot ? (
+      <RecordedNotice key={slot.item.id} height={slot.heights.get(location)} focus={slot.focusSlot === location} />
+    ) : (
+      <ReportCard key={slot.id} item={slot} location={location} label={label} saving={pending !== null}
+        recorded={recorded.some(({ item }) => item.id === slot.id)} onRecord={record} onShow={onShow} />
+    );
+  }
+
+  const checked = new Date(report.generatedAt);
+  return (
+    <div className="report" ref={screen}>
+      <header className="report-heading" ref={heading} style={{ minHeight: headingMinimum || undefined }}>
+        <p className="report-byline">{report.app} <span aria-hidden="true">·</span> Checked{' '}
+          <time dateTime={report.generatedAt}>{checked.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</time>
+        </p>
+        <h1>{report.headline}</h1>
+        {noDoors && report.questions[0]?.status === 'no-verdict' ? <p>App Atlas didn’t find any ways into this app.</p> : null}
+      </header>
+
+      <section aria-labelledby="report-look">
+        <h2 id="report-look">Look at this</h2>
+        {report.problemCount === 0 && top.length === 0 ? (
+          <p className="report-empty">
+            Nothing to look at.{report.couldntTellCount > 0 ? ' The things App Atlas couldn’t tell are below.' : ''}
+          </p>
+        ) : null}
+        <div className="report-cards">
+          {top.map((slot) => {
+            const item = 'item' in slot ? slot.item : slot;
+            return show(slot, 'featured', report.questions.find((question) => question.id === item.question)?.question);
+          })}
+        </div>
+        {more > 0 || hadMore ? (
+          <p className="report-more" aria-hidden={more <= 0}>{more > 0 ? `and ${more} more in the questions below` : '\u00a0'}</p>
+        ) : null}
+      </section>
+
+      <section aria-labelledby="report-questions">
+        <h2 id="report-questions">The six questions</h2>
+        <ol className="report-questions">
+          {report.questions.map((question) => {
+            const slots: (ReportItem | Recorded)[] = [...question.items];
+            for (const note of completed.filter(({ item }) => item.question === question.id).sort((a, b) => a.questionIndex - b.questionIndex)) {
+              slots.splice(note.questionIndex, 0, note);
+            }
+            const summary = (
+              <>
+                <span className="report-number" aria-hidden="true">{question.number}</span>
+                <span className="report-question">{question.question}</span>
+                <span className="report-chip" data-status={question.status}>{STATUS[question.status]}</span>
+                <span className="report-answer">{question.status === 'no-verdict' ? (report.gate.reason ?? question.answer) : question.answer}</span>
+              </>
+            );
+            return (
+              <li key={question.id}>
+                {slots.length === 0 ? <div className="report-row">{summary}</div> : (
+                  <details>
+                    <summary className="report-row">{summary}</summary>
+                    {question.id === 'data-goes' ? (
+                      <ul className="report-destinations">
+                        {question.items.map((item) => (
+                          <li key={item.id}><p>{item.sentence}</p><Receipts item={item} /></li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <div className="report-row-items">{slots.map((slot) => show(slot, question.id))}</div>
+                    )}
+                  </details>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      </section>
+    </div>
+  );
+}
+
+function RecordedNotice({ height, focus }: { height: number | undefined; focus: boolean }) {
+  const notice = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (focus) notice.current?.focus({ preventScroll: true });
+  }, [focus]);
+
+  return (
+    <div className="report-recorded" style={{ minHeight: height }} ref={notice} tabIndex={-1} role="status">
+      Recorded in atlas.json
+    </div>
+  );
+}
+
+function ReportCard({ item, label, location, saving, recorded, onRecord, onShow }: {
+  item: ReportItem;
+  label?: string;
+  location: string;
+  saving: boolean;
+  recorded: boolean;
+  onRecord: (item: ReportItem, reason: string) => Promise<void>;
+  onShow: (id: string) => Promise<void>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [reason, setReason] = useState('');
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  const input = useRef<HTMLInputElement>(null);
+  const intentButton = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (editing) input.current?.focus();
+  }, [editing]);
+
+  async function copy() {
+    if (!item.fixPrompt) return;
+    setError('');
+    try {
+      await navigator.clipboard.writeText(item.fixPrompt);
+      setMessage('Copied — paste it into your agent');
+    } catch {
+      setError('Couldn’t copy the prompt. Allow clipboard access and try again.');
+    }
+  }
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError('');
+    if (!reason.trim()) {
+      setError('Enter a reason before saving.');
+      input.current?.focus();
+      return;
+    }
+    try {
+      await onRecord(item, reason.trim());
+      setEditing(false);
+      setReason('');
+      intentButton.current?.focus();
+    } catch (problem) {
+      setError((problem as Error).message);
+    }
+  }
+
+  async function showOnMap() {
+    if (!item.nodeId) return;
+    setError('');
+    try {
+      await onShow(item.nodeId);
+    } catch {
+      setError('App Atlas couldn’t find this on the map. Try checking the app again.');
+    }
+  }
+
+  return (
+    <article className="report-card" data-report-item={item.id} data-report-slot={location}>
+      {label ? <p className="report-card-label">{label}</p> : null}
+      <p className="report-sentence">{item.sentence}</p>
+      <Receipts item={item} />
+      <div className="report-actions">
+        {item.fixPrompt ? (
+          <button type="button" className="report-primary" onClick={() => void copy()}>
+            {item.kind === 'problem' ? 'Copy fix prompt' : 'Copy prompt'}
+          </button>
+        ) : null}
+        {item.intent ? (
+          <button type="button" ref={intentButton} aria-expanded={editing} onClick={() => { setError(''); setEditing(!editing); }}>
+            This is intended
+          </button>
+        ) : null}
+        {item.nodeId ? <button type="button" onClick={() => void showOnMap()}>Show me</button> : null}
+      </div>
+      {editing ? (
+        <form className="report-intent" onSubmit={(event) => void save(event)}>
+          <label>Why is this intended?
+            <input ref={input} required value={reason} onChange={(event) => setReason(event.target.value)} />
+          </label>
+          <button type="submit" className="report-primary" disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
+        </form>
+      ) : null}
+      <div className="report-feedback" role="status">{message || (recorded ? 'Recorded in atlas.json. App Atlas still finds this after checking again.' : '')}</div>
+      {error ? <p className="report-error" role="alert">{error}</p> : null}
+    </article>
+  );
+}
+
+function Receipts({ item }: { item: ReportItem }) {
+  if (item.receipt.length === 0) return <p className="report-unavailable">App Atlas didn’t record a line of code for this.</p>;
+  return (
+    <div className="report-receipts">
+      {item.receipt.map((receipt, index) => <Receipt key={`${receipt.path}:${receipt.line}`} item={item} receipt={receipt} index={index} />)}
+    </div>
+  );
+}
+
+function Receipt({ item, receipt, index }: { item: ReportItem; receipt: ReceiptLine; index: number }) {
+  const [source, setSource] = useState<SourceSlice | null>(null);
+  const [error, setError] = useState('');
+  const [open, setOpen] = useState(false);
+
+  async function toggle() {
+    setOpen(!open);
+    if (open || source) return;
+    setError('');
+    try {
+      setSource(await fetchReceiptSource(item.id, index));
+    } catch {
+      setError('App Atlas couldn’t open this line of code.');
+    }
+  }
+
+  return (
+    <div className="report-receipt">
+      <button type="button" aria-expanded={open} onClick={() => void toggle()}>
+        <span className="report-receipt-path">{receipt.path}:{receipt.line}</span>
+        <span className="report-receipt-toggle">{open ? 'Close source' : 'Open source'}</span>
+        {item.question !== 'secrets' && receipt.code ? <code>{receipt.code}</code> : null}
+      </button>
+      {open ? (
+        source ? <pre><code>{source.code}{source.truncated ? '…' : ''}</code></pre>
+          : <p className="report-unavailable" role="status">{error || 'Opening source…'}</p>
+      ) : null}
+    </div>
+  );
+}
+
