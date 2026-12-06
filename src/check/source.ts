@@ -6,7 +6,8 @@
  * a finding wants to see the line, not go and find it. The analyzer keeps the line for
  * most findings; where it kept only the location, this reads it from the file — never for
  * a secret, whose line is the secret. A key sent to the browser at runtime is the one
- * secret whose receipt is shown: its lines read and return the key, they don't hold it.
+ * secret whose receipt is shown: its lines read and return the key, they don't hold it,
+ * and any text written beside the key on them was hidden when the receipt was saved.
  *
  * `--since <ref>` answers "what did my agent just change": the earlier commit is checked
  * out into a temporary git worktree outside the project, analyzed there, and removed. The
@@ -37,7 +38,7 @@ export function fillReceiptCode(report: Report, root: string = report.root, find
       for (const receipt of item.receipt) {
         const { path: file, line } = receipt;
         if (!receipt.code && item.question !== 'secrets' && !files.has(file)) {
-          files.set(file, readSourceFile(root, file));
+          files.set(file, readSourceFile(root, file, findings));
         }
         const source = files.get(file);
         const code = receipt.code ?? source?.lines[line - 1]?.trim() ?? '';

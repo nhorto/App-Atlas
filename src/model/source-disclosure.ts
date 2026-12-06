@@ -14,7 +14,9 @@ function pathKey(file: string): string {
  * Indexes the lines already flagged by the analyzer, including references without a literal.
  * A credential sent to the browser at runtime is left out: its lines are the code that
  * reads and returns the value (`return c.json({ apiKey })`), never the value itself, and
- * hiding them would blank the very door line a reader needs to open.
+ * hiding them would blank the very door line a reader needs to open. Any text written on
+ * those lines (a fallback beside the key) is hidden on its own, before this runs: see
+ * `analyze/source-literals.ts`.
  */
 export function sourceDisclosure(findings: readonly (Pick<SecretFinding, 'path' | 'line'> & { kind?: SecretFinding['kind'] })[] = []) {
   const byFile = new Map<string, Set<number>>();

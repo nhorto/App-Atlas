@@ -15,6 +15,7 @@ import path from 'node:path';
 import { ts } from 'ts-morph';
 import { redactSecrets } from '../model/report.js';
 import type { SecretFinding, SentCredential } from '../model/types.js';
+import { maskNearCredential } from './source-literals.js';
 
 /** One parsed source file, as `browser-secrets.ts` reads it. */
 export interface FlowSource {
@@ -569,10 +570,26 @@ function lineOf(source: ts.SourceFile, node: ts.Node): number {
   return source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
 }
 
-function codeAt(source: ts.SourceFile, line: number): string {
-  const text = source.text.split('\n')[line - 1]?.trim() ?? '';
-  const clipped = text.length > 160 ? `${text.slice(0, 159)}…` : text;
-  return redactSecrets(clipped);
+/** Longest code line a saved receipt carries; past this it is cut with an ellipsis. */
+const MAX_CODE = 160;
+
+/**
+ * The code shown for each line of a credential's trace. Written text near the credential
+ * is hidden first (`maskNearCredential`: a fallback beside the key, text glued onto it),
+ * then anything that looks like a key's value is blanked on the whole line, and only then
+ * is the line shortened — cutting first could leave half a key that no longer looks like one.
+ */
+function receiptCode(sites: { line: number; source: ts.SourceFile }[]): string[] {
+  const masked = new Map<ts.SourceFile, string[]>();
+  for (const { source } of sites) {
+    if (masked.has(source)) continue;
+    const lines = new Set(sites.filter((site) => site.source === source).map((site) => site.line));
+    masked.set(source, maskNearCredential(source, lines).split('\n'));
+  }
+  return sites.map(({ line, source }) => {
+    const text = redactSecrets(masked.get(source)![line - 1]?.trim() ?? '');
+    return text.length > MAX_CODE ? `${text.slice(0, MAX_CODE - 1)}…` : text;
+  });
 }
 
 /** The body passed to a response helper, if this call sends one: `c.json(x)`, `res.status(200).send(x)`, `NextResponse.json(x)`. */
@@ -729,7 +746,7 @@ export function readCredentialFlows(input: FlowInput): SecretFinding[] {
         via,
         ...(door ? { door: door.title } : {}),
         ...(component ? { component } : {}),
-        trace: sites.map((site) => ({ path: site.path, line: site.line, code: codeAt(site.source, site.line) })),
+        trace: receiptCode(sites).map((code, i) => ({ path: sites[i].path, line: sites[i].line, code })),
       });
     };
     const visit = (node: ts.Node): void => {
